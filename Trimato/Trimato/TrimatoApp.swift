@@ -585,17 +585,8 @@ private struct HelpContentsCommands: Commands {
     }
 
     private func openContents() {
-        let application = Bundle.main
-        guard let bookURL = application.url(forResource: "Trimato", withExtension: "help"),
-              let book = Bundle(url: bookURL),
-              let contentsURL = book.url(forResource: "index", withExtension: "html") else {
-            showError("Trimato Help could not be found. Reinstall Trimato.")
-            return
-        }
-        // A full file URL opens this bundle's page without resolving a cached book.
-        let result = AHGotoPage(nil, contentsURL.absoluteString as CFString, nil)
-        if result != noErr {
-            showError("Trimato Help could not be opened (error \(result)). Close Help and try again.")
+        if let message = TrimatoHelp.openContents() {
+            showError(message)
         }
     }
 
