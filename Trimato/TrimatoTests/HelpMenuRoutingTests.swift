@@ -4,16 +4,15 @@ import Testing
 
 @MainActor
 struct HelpMenuRoutingTests {
-    @Test func contentsRegistersTheInstalledApplicationBeforeLookingUpItsAnchor() throws {
+    @Test func contentsRegistersTheApplicationBeforeOpeningItsTitlePage() throws {
         let bookName = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleHelpBookName") as? String)
         var calls: [String] = []
         let message = TrimatoHelp.openContents(registerBook: { url in
             #expect(url == Bundle.main.bundleURL)
             calls.append("register")
             return 0
-        }, lookupAnchor: { book, anchor in
+        }, openBook: { book in
             #expect(book == bookName)
-            #expect(anchor == "trimato-help-contents")
             #expect(calls == ["register"])
             calls.append("lookup")
             return 0
@@ -24,7 +23,7 @@ struct HelpMenuRoutingTests {
 
     @Test func registrationFailureDoesNotAttemptNavigation() {
         var lookedUp = false
-        let message = TrimatoHelp.openContents(registerBook: { _ in -50 }, lookupAnchor: { _, _ in
+        let message = TrimatoHelp.openContents(registerBook: { _ in -50 }, openBook: { _ in
             lookedUp = true
             return 0
         })
@@ -32,8 +31,8 @@ struct HelpMenuRoutingTests {
         #expect(message == "Trimato Help could not be registered (error -50). Close Help and try again.")
     }
 
-    @Test func anchorRequestFailureIsReported() {
-        let message = TrimatoHelp.openContents(registerBook: { _ in 0 }, lookupAnchor: { _, _ in -50 })
+    @Test func titlePageRequestFailureIsReported() {
+        let message = TrimatoHelp.openContents(registerBook: { _ in 0 }, openBook: { _ in -50 })
         #expect(message == "Trimato Help could not be opened (error -50). Close Help and try again.")
     }
 

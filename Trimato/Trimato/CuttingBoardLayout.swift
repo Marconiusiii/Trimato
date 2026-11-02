@@ -117,3 +117,62 @@ struct CuttingBoardPlaybackControls: View {
         }
     }
 }
+
+struct CuttingBoardMarkerControls<AdditionalControls: View>: View {
+    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
+    let inDisplay: String
+    let outDisplay: String
+    let hasIn: Bool
+    let hasOut: Bool
+    let enabled: Bool
+    let identifier: String
+    let markIn: () -> Void
+    let markOut: () -> Void
+    let clearIn: () -> Void
+    let clearOut: () -> Void
+    @ViewBuilder let additionalControls: () -> AdditionalControls
+    @State private var availableWidth: CGFloat = 460
+    private var markerRowLayout: AnyLayout {
+        availableWidth >= EditorControlLayout.markerRowWidth(inValue: inDisplay,
+            outValue: outDisplay, textSize: textSize) ? AnyLayout(HStackLayout(spacing: 8))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                markerRowLayout {
+                    Button("Mark In") { markIn() }
+                        .fixedSize()
+                    Text("In: \(inDisplay)")
+                        .monospacedDigit()
+                    Button("Clear In") { clearIn() }
+                        .fixedSize()
+                        .disabled(!hasIn)
+                }
+                markerRowLayout {
+                    Button("Mark Out") { markOut() }
+                        .fixedSize()
+                    Text("Out: \(outDisplay)")
+                        .monospacedDigit()
+                    Button("Clear Out") { clearOut() }
+                        .fixedSize()
+                        .disabled(!hasOut)
+                }
+
+                additionalControls()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+        } label: {
+            Text("Markers").accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+        .disabled(!enabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Markers")
+        .accessibilityIdentifier(identifier)
+    }
+
+}

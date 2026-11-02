@@ -55,9 +55,16 @@ struct TrackCuttingBoardWindowTests {
         let playhead = try #require(labels.firstIndex(of: "Track playhead"))
         let effects = try #require(all.firstIndex { $0 === table })
         #expect(playhead < effects)
-        for markerGroup in all where attribute(markerGroup, "accessibilityRole") as? String == "AXGroup" &&
-            ((attribute(markerGroup, "accessibilityChildren") as? [NSObject]) ?? []).contains(where: { label($0) == "Markers" }) {
-            #expect(!elements(markerGroup).contains { $0 === table })
+        for (name, controls) in [
+            ("Markers", ["Mark In", "Clear In", "Mark Out", "Clear Out"]),
+            ("Playback", ["Play", "Step backward one frame", "Step forward one frame", "Play In–Out Range"]),
+            ("Move and Edit", ["Go to start", "Previous edit point", "Next edit point", "Go to end"])
+        ] {
+            let group = try #require(all.first { label($0) == name && attribute($0, "accessibilityRole") as? String == "AXGroup" })
+            let children = elements(group)
+            for control in controls { #expect(children.contains { label($0) == control }) }
+            #expect(!children.contains { $0 === table })
+            #expect(!children.contains { label($0) == "Track playhead" })
         }
 
     }

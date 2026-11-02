@@ -99,9 +99,21 @@ extension TrimatoProject {
         var preview = self
         var auditionTrack = track
         auditionTrack.isMuted = false
-        preview.tracks = [auditionTrack]
+        // Video and its sound are separate timeline tracks. Retain associated
+        // audio tracks as authored, including their timing, mix and transitions.
+        let videoIDs = Set(track.clips.map(\.id))
+        let linkedIDs = Set(track.clips.compactMap(\.linkedClipID))
+        let associatedAudio = track.kind == .video ? tracks.filter { candidate in
+            candidate.kind == .audio && (
+                (track.role == .primaryVideo && candidate.role == .primaryAudio) ||
+                candidate.clips.contains { clip in
+                    linkedIDs.contains(clip.id) || clip.linkedClipID.map(videoIDs.contains) == true
+                })
+        } : []
+        preview.tracks = [auditionTrack] + associatedAudio
+        let previewTrackIDs = Set(preview.tracks.map(\.id))
         preview.cutaways = []
-        preview.transitions = transitions.filter { $0.trackID == trackID }
+        preview.transitions = transitions.filter { previewTrackIDs.contains($0.trackID) }
         preview.targetDuration = nil
         preview.synchronizeTracksToLegacyTimeline()
         return preview

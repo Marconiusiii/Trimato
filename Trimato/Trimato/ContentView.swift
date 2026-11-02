@@ -235,52 +235,17 @@ struct ClipExportControlsView: View {
 }
 
 struct ClipMarkerControlsView: View {
-    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @ObservedObject var viewModel: VideoPlayerViewModel
-    @State private var availableWidth: CGFloat = 460
-    private var markerRowLayout: AnyLayout {
-        availableWidth >= EditorControlLayout.markerRowWidth(inValue: viewModel.inMarkerDisplay,
-            outValue: viewModel.outMarkerDisplay, textSize: textSize) ? AnyLayout(HStackLayout(spacing: 8))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-    }
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                markerRowLayout {
-                    Button("Mark In") { viewModel.markIn() }
-                        .fixedSize()
-                    Text("In: \(viewModel.inMarkerDisplay)")
-                        .monospacedDigit()
-                    Button("Clear In") { viewModel.clearIn() }
-                        .fixedSize()
-                        .disabled(viewModel.inMarker == nil)
-                }
-                markerRowLayout {
-                    Button("Mark Out") { viewModel.markOut() }
-                        .fixedSize()
-                    Text("Out: \(viewModel.outMarkerDisplay)")
-                        .monospacedDigit()
-                    Button("Clear Out") { viewModel.clearOut() }
-                        .fixedSize()
-                        .disabled(viewModel.outMarker == nil)
-                }
-
-                Button("Delete Selection") { viewModel.deleteSelection() }
-                    .fixedSize()
-                    .disabled(!viewModel.canDeleteSelection)
+        CuttingBoardMarkerControls(inDisplay: viewModel.inMarkerDisplay, outDisplay: viewModel.outMarkerDisplay,
+            hasIn: viewModel.inMarker != nil, hasOut: viewModel.outMarker != nil,
+            enabled: viewModel.hasMedia && !viewModel.isExporting && !viewModel.isApplyingEdit,
+            identifier: "trimato.clip-editor.markers", markIn: viewModel.markIn, markOut: viewModel.markOut,
+            clearIn: viewModel.clearIn, clearOut: viewModel.clearOut) {
+                Button("Delete Selection", action: viewModel.deleteSelection)
+                    .fixedSize().disabled(!viewModel.canDeleteSelection)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-        } label: {
-            Text("Markers").accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-        .disabled(!viewModel.hasMedia || viewModel.isExporting || viewModel.isApplyingEdit)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Markers")
-        .accessibilityIdentifier("trimato.clip-editor.markers")
     }
 
 }

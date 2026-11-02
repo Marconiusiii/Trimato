@@ -510,6 +510,50 @@ struct ProjectCompositionTests {
         return try #require(Double(value))
     }
 
+    @Test(arguments: [true, false])
+    func videoTrackCuttingBoardRendersAssociatedAudio(primary: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("picture.mov")
+        let output = directory.appendingPathComponent("preview.m4a")
+        try await makeFixture(at: source, color: "blue", frequency: 440, duration: 1)
+        var record = fixtureAsset(name: "Picture", duration: 1)
+        record.originalPath = source.path
+        var project = TrimatoProject()
+        project.media = [record]
+        _ = try project.append(asset: record)
+        let videoIndex = try #require(project.tracks.firstIndex { $0.kind == .video })
+        let audioIndex = try #require(project.tracks.firstIndex { $0.kind == .audio })
+        if !primary { project.tracks[videoIndex].role = .additional }
+        project.tracks[videoIndex].clips[0].timelineStart = ProjectTime(seconds: 0.5)
+        project.tracks[audioIndex].clips[0].timelineStart = ProjectTime(seconds: 0.5)
+        project.tracks[audioIndex].clips[0].audioSettings.gainDecibels = -6
+        project.tracks[audioIndex].mix.volumeDB = -3
+        var effect = ClipFilter(kind: .tone)
+        effect.enabled = false
+        project.tracks[audioIndex].clips[0].filters = [effect]
+        let unrelated = project.createTrack(kind: .audio, name: "Unrelated")
+        let audition = try project.cuttingBoardPreview(trackID: project.tracks[videoIndex].id)
+        #expect(audition.tracks.count == 2)
+        #expect(audition.track(id: unrelated) == nil)
+        #expect(audition.track(id: project.tracks[audioIndex].id) == project.tracks[audioIndex])
+        let result = try await ProjectCompositionBuilder.build(project: audition, mediaURLs: [record.id: source])
+        defer { for url in result.temporaryMediaURLs { try? FileManager.default.removeItem(at: url) } }
+        let export = try #require(AVAssetExportSession(asset: result.playbackAsset, presetName: AVAssetExportPresetAppleM4A))
+        export.audioMix = result.audioMix
+        try await export.export(to: output, as: .m4a)
+        let helper = AudioEditorRevisionTests()
+        let rendered = try await helper.samples(output)
+        let original = try await helper.samples(source)
+        try #require(rendered.count >= 48_000)
+        let sound = helper.power(rendered, start: 0.7, end: 1.2)
+        #expect(sound > 0.00001)
+        #expect(helper.power(rendered, start: 0.1, end: 0.3) < sound * 0.001)
+        let changeDB = 10 * log10(sound / helper.power(original, start: 0.2, end: 0.7))
+        #expect(abs(changeDB - (-9)) < 1)
+    }
+
     private func makeFixture(
         at url: URL,
         color: String,

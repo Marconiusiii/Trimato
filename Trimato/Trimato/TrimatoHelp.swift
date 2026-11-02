@@ -66,11 +66,11 @@ enum TrimatoHelp {
         return Destination(bookIdentifier: identifier, page: page, pageURL: pageURL)
     }
 
-    /// Use the same registration and indexed-anchor route as QuickStart.
+    /// Open the registered title page directly; it does not require anchor lookup.
     static func openContents(
         in application: Bundle = .main,
         registerBook: (URL) -> OSStatus = { AHRegisterHelpBookWithURL($0 as CFURL) },
-        lookupAnchor: (String, String) -> OSStatus = { AHLookupAnchor($0 as CFString, $1 as CFString) }
+        openBook: (String) -> OSStatus = { AHGotoPage($0 as CFString, nil, nil) }
     ) -> String? {
         guard let bookName = application.object(forInfoDictionaryKey: "CFBundleHelpBookName") as? String,
               !bookName.isEmpty else {
@@ -80,7 +80,7 @@ enum TrimatoHelp {
         guard registration == noErr else {
             return "Trimato Help could not be registered (error \(registration)). Close Help and try again."
         }
-        let result = lookupAnchor(bookName, "trimato-help-contents")
+        let result = openBook(bookName)
         guard result == noErr else {
             return "Trimato Help could not be opened (error \(result)). Close Help and try again."
         }

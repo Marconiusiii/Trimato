@@ -201,20 +201,10 @@ struct TrackCuttingBoardView: View {
     }
 
     private var markerControls: some View {
-        GroupBox("Markers") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button("Mark In", action: player.markIn)
-                    Text("In: \(player.inMarkerDisplay)").monospacedDigit()
-                    Button("Clear In", action: player.clearIn).disabled(player.inMarker == nil)
-                }
-                HStack {
-                    Button("Mark Out", action: player.markOut)
-                    Text("Out: \(player.outMarkerDisplay)").monospacedDigit()
-                    Button("Clear Out", action: player.clearOut).disabled(player.outMarker == nil)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.disabled(!player.canControlPlayback)
+        CuttingBoardMarkerControls(inDisplay: player.inMarkerDisplay, outDisplay: player.outMarkerDisplay,
+            hasIn: player.inMarker != nil, hasOut: player.outMarker != nil, enabled: player.canControlPlayback,
+            identifier: "trimato.track-editor.markers", markIn: player.markIn, markOut: player.markOut,
+            clearIn: player.clearIn, clearOut: player.clearOut) { EmptyView() }
     }
 
     private var playbackArea: some View {
@@ -239,12 +229,18 @@ struct TrackCuttingBoardView: View {
             .accessibilityLabel("Track timecode")
             .accessibilityValue(player.accessibilityTimecodeLabel)
             .disabled(!player.canControlPlayback)
-            HStack {
-                Button("Go to start", systemImage: "backward.end.fill", action: player.goToStart)
-                Button("Previous edit point", systemImage: "chevron.left.2", action: player.goToPreviousEdit)
-                Button("Next edit point", systemImage: "chevron.right.2", action: player.goToNextEdit)
-                Button("Go to end", systemImage: "forward.end.fill", action: player.goToEnd)
-            }.disabled(!player.canControlPlayback)
+            GroupBox {
+                HStack {
+                    Button("Go to start", systemImage: "backward.end.fill", action: player.goToStart)
+                    Button("Previous edit point", systemImage: "chevron.left.2", action: player.goToPreviousEdit)
+                    Button("Next edit point", systemImage: "chevron.right.2", action: player.goToNextEdit)
+                    Button("Go to end", systemImage: "forward.end.fill", action: player.goToEnd)
+                }
+            } label: { Text("Move and Edit").accessibilityHidden(true) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Move and Edit")
+            .accessibilityIdentifier("trimato.track-editor.move-and-edit")
+            .disabled(!player.canControlPlayback)
             CuttingBoardPlaybackControls(
                 enabled: player.canControlPlayback, isPlaying: player.isPlaying,
                 waitingForPreview: false, playbackRate: player.playbackRate,
