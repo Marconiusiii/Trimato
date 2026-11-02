@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct TrackPauseResultsView: View {
@@ -12,8 +13,14 @@ struct TrackPauseResultsView: View {
     @State private var candidate: TrackSilenceEdit?
     @State private var failure: TrackSilenceNotice?
     @State private var previewRequested = false
+    @State private var generating = false
+    @State private var editPoints: [ProjectEditPoint] = []
+    private enum FocusTarget: Hashable { case generate, progress }
+    @FocusState private var keyboardFocus: FocusTarget?
+    @AccessibilityFocusState private var voiceOverFocus: FocusTarget?
     @State private var auditionRange: ProjectTimeRange?
     @StateObject private var preview = ProjectPlayerViewModel()
+    @StateObject private var pausePreview = ProjectPlayerViewModel()
 
     init(controller: ProjectController, analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope,
          applied: @escaping (SilenceTimeMap) -> Void) {
@@ -30,7 +37,7 @@ struct TrackPauseResultsView: View {
     }
 
     private var ready: Bool {
-        previewRequested && !preview.isPreparing && preview.canControlPlayback &&
+        previewRequested && !generating && !preview.isPreparing && preview.canControlPlayback &&
             preview.errorMessage == nil && !preview.preparationWasCancelled
     }
 
@@ -43,11 +50,33 @@ struct TrackPauseResultsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 pausesTable
-                Button("Prepare Trimmed Preview", action: preparePreview)
-                    .disabled(!drafts.contains(where: \.included) || preview.isPreparing)
-                if preview.isPreparing {
-                    ProgressView("Preparing preview…", value: preview.preparationProgress ?? 0)
-                    Button("Cancel Preview", action: invalidatePreview)
+                if generating {
+                    ProgressView("Preparing Preview…")
+                        .progressViewStyle(.circular)
+                        .focusable()
+                        .focused($keyboardFocus, equals: .progress)
+                        .accessibilityFocused($voiceOverFocus, equals: .progress)
+                        .task {
+                            keyboardFocus = .progress
+                            voiceOverFocus = .progress
+                            await Task.yield()
+                            guard generating, let candidate, !Task.isCancelled else { return }
+                            preview.prepare(project: candidate.project, mediaURLs: controller.resolvedMediaURLs())
+                        }
+                    Button("Cancel Generation") { invalidatePreview(); focusGenerate() }
+                } else if candidate != nil && ready {
+                    TrackCuttingBoardPlayhead(player: preview, points: editPoints, markers: [],
+                        label: "Trim preview playhead", identifier: "trimato.silence.preview-playhead",
+                        onWindowReady: activateTimeline)
+                } else {
+                    Button("Generate Trim Preview", action: preparePreview)
+                        .focused($keyboardFocus, equals: .generate)
+                        .accessibilityFocused($voiceOverFocus, equals: .generate)
+                        .disabled(!drafts.contains(where: \.included) || preview.isPreparing)
+                }
+                if pausePreview.isPreparing {
+                    ProgressView("Preparing Pause Preview…")
+                    Button("Cancel Pause Preview") { pausePreview.cancelPreparation(); auditionRange = nil }
                 }
                 if let candidate {
                     Text(summary(candidate))
@@ -56,17 +85,14 @@ struct TrackPauseResultsView: View {
                     }
                 }
                 if analysis.project.tracks.contains(where: { $0.kind == .video && !$0.clips.isEmpty }) {
-                    VideoPlayerView(player: preview.player).frame(height: 140).accessibilityHidden(true)
+                    VideoPlayerView(player: pausePreview.isPlaying ? pausePreview.player : preview.player)
+                        .frame(height: 140).accessibilityHidden(true)
                 }
-                HStack {
-                    Button(preview.isPlaying ? "Pause Preview" : "Play Preview") { preview.toggleMixerPlayback() }
-                        .disabled(!ready)
-                    Button("Go to Start", action: preview.goToStart).disabled(!ready)
-                }
+
             }
             HStack(spacing: EditorTheme.actionSpacing) {
                 Spacer()
-                Button("Back to Settings") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if !drafts.isEmpty {
                     Button("Trim Pauses", action: apply).keyboardShortcut(.defaultAction)
                         .disabled(candidate == nil || !ready)
@@ -76,13 +102,41 @@ struct TrackPauseResultsView: View {
         }
         .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 720, idealWidth: 820)
-        .sheet(item: $failure) { notice in TrackSilenceNoticeView(notice: notice) }
-        .onAppear { preview.scopeKeyboardCommands(to: { false }) }
+        .sheet(item: $failure, onDismiss: { focusGenerate() }) { notice in
+            TrackSilenceNoticeView(notice: notice)
+        }
+        .onAppear {
+            preview.scopeKeyboardCommands(to: { false })
+            pausePreview.scopeKeyboardCommands(to: { false })
+        }
         .onChange(of: preview.isPreparing) {
-            if ready, let range = auditionRange { auditionRange = nil; preview.playCaptionRange(range) }
+            if !preview.isPreparing, previewRequested, preview.canControlPlayback,
+               preview.errorMessage == nil, !preview.preparationWasCancelled {
+                if generating {
+                    preview.setPreviewEditPoints(editPoints)
+                    generating = false
+                }
+            }
+        }
+        .onChange(of: pausePreview.isPreparing) {
+            if !pausePreview.isPreparing, pausePreview.canControlPlayback, pausePreview.errorMessage == nil,
+               !pausePreview.preparationWasCancelled, let range = auditionRange {
+                auditionRange = nil
+                pausePreview.playCaptionRange(range)
+            }
+        }
+        .onChange(of: preview.isPlaying) {
+            if preview.isPlaying { pausePreview.stopMixerPlayback() }
+        }
+        .onChange(of: pausePreview.errorMessage) {
+            if let message = pausePreview.errorMessage {
+                invalidatePreview()
+                failure = TrackSilenceNotice(title: "Could Not Preview Pause", message: message)
+            }
         }
         .onChange(of: preview.errorMessage) {
             if let message = preview.errorMessage {
+                invalidatePreview()
                 failure = TrackSilenceNotice(title: "Could Not Prepare Preview", message: message)
             }
         }
@@ -90,39 +144,23 @@ struct TrackPauseResultsView: View {
     }
 
     private var pausesTable: some View {
-        Table(drafts) {
-            TableColumn("Trim") { (pause: TrackPauseDraft) in
-                Toggle("Trim pause \(pause.id + 1)", isOn: binding(pause.id, \.included))
-            }.width(min: 120, ideal: 140)
-            TableColumn(frames ? "In (Frames)" : "In (Timecode)") { (pause: TrackPauseDraft) in
-                TextField("Pause \(pause.id + 1) In", text: binding(pause.id, \.inText))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Pause \(pause.id + 1) In")
-            }.width(min: 150, ideal: 180)
-            TableColumn(frames ? "Out (Frames)" : "Out (Timecode)") { (pause: TrackPauseDraft) in
-                TextField("Pause \(pause.id + 1) Out", text: binding(pause.id, \.outText))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Pause \(pause.id + 1) Out")
-            }.width(min: 150, ideal: 180)
-            TableColumn("Preview") { (pause: TrackPauseDraft) in
-                Button("Preview pause \(pause.id + 1)") { audition(pause.id) }
-                    .disabled(preview.isPreparing)
-            }.width(min: 150, ideal: 170)
-        }
-        .accessibilityLabel("Detected Pauses")
-        .frame(minHeight: 160, idealHeight: 240)
-    }
-
-    private func binding<Value>(_ id: Int, _ keyPath: WritableKeyPath<TrackPauseDraft, Value>) -> Binding<Value> {
-        Binding(get: { drafts[id][keyPath: keyPath] }, set: { value in
-            drafts[id][keyPath: keyPath] = value
-            invalidatePreview()
-        })
+        TrackPauseTable(drafts: drafts, frames: frames,
+            previewEnabled: !pausePreview.isPreparing && !generating,
+            changed: { draft in
+                guard let index = drafts.firstIndex(where: { $0.id == draft.id }) else { return }
+                drafts[index] = draft
+                invalidatePreview()
+            }, audition: audition)
+            .frame(minHeight: 160, idealHeight: 240)
     }
 
     private func invalidatePreview() {
+        generating = false
+        preview.scopeKeyboardCommands(to: { false })
         preview.stopMixerPlayback()
         preview.cancelPreparation()
+        pausePreview.stopMixerPlayback()
+        pausePreview.cancelPreparation()
         candidate = nil
         previewRequested = false
         auditionRange = nil
@@ -134,15 +172,17 @@ struct TrackPauseResultsView: View {
     }
 
     private func audition(_ id: Int) {
-        invalidatePreview()
+        preview.stopMixerPlayback()
+        pausePreview.stopMixerPlayback()
+        pausePreview.cancelPreparation()
+        auditionRange = nil
         do {
             _ = try checkedAnalysis()
             let range = try drafts[id].range(in: analysis, frames: frames, milliseconds: milliseconds)
             let start = max(.zero, range.start - ProjectTime(seconds: 0.3))
             let end = min(analysis.project.duration, range.end + ProjectTime(seconds: 0.3))
             auditionRange = ProjectTimeRange(start: start, duration: end - start)
-            previewRequested = true
-            preview.prepare(project: analysis.project, mediaURLs: controller.resolvedMediaURLs(), initialTime: start)
+            pausePreview.prepare(project: analysis.project, mediaURLs: controller.resolvedMediaURLs(), initialTime: start)
         } catch { show(error) }
     }
 
@@ -152,9 +192,37 @@ struct TrackPauseResultsView: View {
             let reviewed = try checkedAnalysis()
             let edit = try reviewed.edit(including: Set(reviewed.pauses.indices), scope: scope)
             candidate = edit
+            editPoints = ProjectPlayerViewModel.editPoints(in: edit.project, trackID: analysis.trackID)
+            for draft in drafts where draft.included {
+                let range = try draft.range(in: analysis, frames: frames, milliseconds: milliseconds)
+                let join = edit.map.remap(range.start)
+                editPoints.removeAll { $0.time == join }
+                editPoints.append(ProjectEditPoint(time: join, hasVideo: false, hasAudio: true,
+                    markerTitle: "Pause \(draft.id + 1) edit"))
+            }
             previewRequested = true
-            preview.prepare(project: edit.project, mediaURLs: controller.resolvedMediaURLs())
+            generating = true
         } catch { show(error) }
+    }
+
+    private func focusGenerate() {
+        Task { @MainActor in
+            await Task.yield()
+            keyboardFocus = .generate
+            voiceOverFocus = .generate
+        }
+    }
+
+    private func activateTimeline(_ slider: NSSlider) {
+        guard candidate != nil, ready, let window = slider.window else { return }
+        preview.scopeCuttingBoardKeyboardCommands(to: window)
+        preview.scopeKeyboardCommands { [weak window, weak slider] in
+            guard let window, let slider else { return false }
+            return window.isKeyWindow && window.attachedSheet == nil &&
+                (window.firstResponder === slider || slider.cell?.isAccessibilityFocused() == true)
+        }
+        window.makeFirstResponder(slider)
+        slider.cell?.setAccessibilityFocused(true)
     }
 
     private func apply() {

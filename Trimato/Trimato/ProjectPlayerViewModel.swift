@@ -1147,6 +1147,10 @@ final class ProjectPlayerViewModel: ObservableObject {
         }
     }
 
+    func setPreviewEditPoints(_ points: [ProjectEditPoint]) {
+        editPoints = points.sorted { $0.time < $1.time }
+    }
+
     func selectEditPointTrack(_ trackID: UUID?, in project: TrimatoProject) {
         navigationTrackID = trackID
         editPoints = Self.editPoints(in: project, trackID: trackID)

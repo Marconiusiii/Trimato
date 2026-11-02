@@ -142,25 +142,29 @@ struct TrackCuttingBoardWindowTests {
         let results = try #require(sheet.attachedSheet)
         let content = try #require(results.contentView)
         for _ in 0..<100 {
-            if find("Prepare Trimmed Preview", content) != nil { break }
+            if find("Generate Trim Preview", content) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(find("Review 1 Pause", content) != nil)
         #expect(find("Find Pauses", content) == nil)
         #expect(find("Play Selected Pause", content) == nil)
-        #expect(find("Back to Settings", content) != nil)
+        #expect(find("Cancel", content) != nil)
         #expect(!enabled(try #require(find("Trim Pauses", content))))
         let table = try #require(elements(content).first {
             label($0) == "Detected Pauses" && ["AXTable", "AXOutline"].contains(attribute($0, "accessibilityRole") as? String ?? "")
         })
         #expect(!elements(table).contains { label($0) == "Trim Pauses" })
         #expect(controller.project == project)
-        try press(try #require(find("Prepare Trimmed Preview", content)))
+        try press(try #require(find("Generate Trim Preview", content)))
         for _ in 0..<1500 {
             if let apply = find("Trim Pauses", content), enabled(apply) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(enabled(try #require(find("Trim Pauses", content))))
+        #expect(find("Trim preview playhead", content) != nil)
+        #expect(find("Generate Trim Preview", content) == nil)
+        #expect(find("Go to Start", content) == nil)
+        #expect(find("Play Preview", content) == nil)
         let apply = try #require(find("Trim Pauses", content))
         try #require(enabled(apply))
         #expect(controller.project == project)
@@ -214,6 +218,81 @@ struct TrackCuttingBoardWindowTests {
         #expect(!names.contains("Detected Pauses"))
         #expect(!names.contains("Trim Pauses"))
         #expect(controller.project == baseline)
+    }
+
+    @Test func pausePreviewUsesExistingPlaybackCommandsAndCustomEditPoints() async throws {
+        let (controller, _, url) = try fixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let player = ProjectPlayerViewModel()
+        player.prepare(project: controller.project, mediaURLs: controller.resolvedMediaURLs())
+        for _ in 0..<500 {
+            if player.canControlPlayback && !player.isPreparing { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(player.canControlPlayback)
+        player.setPreviewEditPoints([
+            ProjectEditPoint(time: .zero, hasVideo: false, hasAudio: false),
+            ProjectEditPoint(time: ProjectTime(seconds: 0.5), hasVideo: false, hasAudio: true, markerTitle: "Pause 1 edit"),
+            ProjectEditPoint(time: ProjectTime(seconds: 1.25), hasVideo: false, hasAudio: true, markerTitle: "Pause 2 edit"),
+            ProjectEditPoint(time: ProjectTime(seconds: 2), hasVideo: false, hasAudio: false)])
+        player.scopeKeyboardCommands(to: { true })
+        defer { player.stopMixerPlayback(); player.scopeKeyboardCommands(to: { false }) }
+        func key(_ text: String, _ code: UInt16, window: NSWindow? = nil) throws -> NSEvent? {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            return player.handleEditorKeyEvent(event)
+        }
+        func expectPosition(_ seconds: Double) async throws {
+            for _ in 0..<100 {
+                if abs(player.precisePlayhead.seconds - seconds) < 0.01 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(abs(player.precisePlayhead.seconds - seconds) < 0.01)
+        }
+        #expect(try key("'", 39) == nil)
+        try await expectPosition(0.5)
+        #expect(try key("'", 39) == nil)
+        try await expectPosition(1.25)
+        #expect(try key(";", 41) == nil)
+        try await expectPosition(0.5)
+        #expect(try key("", 119) == nil)
+        try await expectPosition(2)
+        #expect(try key("", 115) == nil)
+        try await expectPosition(0)
+        func settlePlayback(_ playing: Bool) async throws {
+            for _ in 0..<100 {
+                if player.isPlaying == playing { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(player.isPlaying == playing)
+        }
+        #expect(try key("l", 37) == nil)
+        #expect(player.player.rate > 0)
+        try await settlePlayback(true)
+        _ = try key("k", 40)
+        try await settlePlayback(false)
+        #expect(player.player.rate == 0)
+        _ = try key("j", 38)
+        #expect(player.player.rate < 0)
+        try await settlePlayback(true)
+        _ = try key("k", 40)
+        try await settlePlayback(false)
+        _ = try key(" ", 49)
+        #expect(player.player.rate > 0)
+        try await settlePlayback(true)
+        _ = try key(" ", 49)
+        #expect(player.player.rate == 0)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 60))
+        window.contentView = text
+        window.makeFirstResponder(text)
+        for (character, code) in [("j", UInt16(38)), ("k", 40), ("l", 37), (";", 41), ("'", 39), (" ", 49)] {
+            #expect(try key(character, code, window: window) != nil)
+        }
+        #expect(player.player.rate == 0)
     }
 
     @Test func openedTrackWindowDispatchesPlaybackKeysAndProtectsTextAndSheets() async throws {

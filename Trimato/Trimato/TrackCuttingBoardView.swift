@@ -340,14 +340,22 @@ private struct TrackEffectParametersSheet: View {
 }
 
 // Only this view observes the live clock; effect controls remain stable during playback.
-private struct TrackCuttingBoardPlayhead: View {
+struct TrackCuttingBoardPlayhead: View {
     @AppStorage(AppPreferenceKey.timecodeFeedback) private var feedback = TimecodeFeedback.whenStopped
     let player: ProjectPlayerViewModel
     let points: [ProjectEditPoint]
     let markers: [TimelineMarker]
+    let label: String
+    let identifier: String
+    let onWindowReady: ((NSSlider) -> Void)?
     @ObservedObject private var clock: ProjectPlaybackClock
 
-    init(player: ProjectPlayerViewModel, points: [ProjectEditPoint], markers: [TimelineMarker]) {
+    init(player: ProjectPlayerViewModel, points: [ProjectEditPoint], markers: [TimelineMarker],
+         label: String = "Track playhead", identifier: String = "trimato.track-editor.playhead",
+         onWindowReady: ((NSSlider) -> Void)? = nil) {
+        self.label = label
+        self.identifier = identifier
+        self.onWindowReady = onWindowReady
         self.player = player
         self.points = points
         self.markers = markers
@@ -359,13 +367,13 @@ private struct TrackCuttingBoardPlayhead: View {
             NativePlayheadSlider(value: Binding(get: {
                 player.duration.isPositive ? clock.time.seconds / player.duration.seconds : 0
             }, set: player.seek(toFraction:)), step: player.playbackFractionStep,
-                label: "Track playhead", identifier: "trimato.track-editor.playhead",
+                label: label, identifier: identifier,
                 spokenValue: { fraction in
                     player.isPlaying
                         ? player.spokenTimecode(at: ProjectTime(seconds: fraction * player.duration.seconds))
                         : player.playheadAccessibilityValue
                 }, feedback: feedback, isMoving: { player.isPlayheadMoving },
-                announcesValueChanges: { player.announcesPlayheadValueChanges })
+                announcesValueChanges: { player.announcesPlayheadValueChanges }, onWindowReady: onWindowReady)
             Canvas { context, size in
                 let boundaries = points.filter { $0.hasAudio || $0.hasVideo }.map(\.time)
                 for time in boundaries where player.duration.isPositive {

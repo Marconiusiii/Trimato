@@ -13,6 +13,7 @@ struct NativePlayheadSlider: NSViewRepresentable {
     var isMoving: () -> Bool = { false }
     var announcesValueChanges: () -> Bool = { true }
     var clipEntry: ClipEditorEntryRequest? = nil
+    var onWindowReady: ((NSSlider) -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
@@ -27,6 +28,7 @@ struct NativePlayheadSlider: NSViewRepresentable {
         slider.action = #selector(Coordinator.changed(_:))
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         slider.configureEntry(clipEntry)
+        slider.onWindowReady = onWindowReady
         return slider
     }
 
@@ -56,6 +58,8 @@ struct NativePlayheadSlider: NSViewRepresentable {
     }
 
     final class PlayheadSlider: NSSlider {
+        var onWindowReady: ((NSSlider) -> Void)?
+        private var windowReadyTask: Task<Void, Never>?
         var frameStep = 1.0
         weak var entryFocus: ClipEditorEntryFocus?
         private var attachment: Task<Void, Never>?
@@ -83,6 +87,7 @@ struct NativePlayheadSlider: NSViewRepresentable {
 
         func dismantleEntry() {
             dismantled = true
+            windowReadyTask?.cancel()
             attachment?.cancel()
             attachment = nil
             entryFocus?.disconnect(slider: self)
@@ -121,6 +126,14 @@ struct NativePlayheadSlider: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard !dismantled else { return }
             entryFocus?.attach(window, slider: self)
+            windowReadyTask?.cancel()
+            if let window, onWindowReady != nil {
+                windowReadyTask = Task { @MainActor [weak self, weak window] in
+                    await Task.yield()
+                    guard !Task.isCancelled, let self, let window, self.window === window else { return }
+                    self.onWindowReady?(self)
+                }
+            }
             ClipEntryDiagnostics.record("slider.windowChanged \(ClipEntryDiagnostics.identity(self)) \(ClipEntryDiagnostics.window(window))")
         }
 
