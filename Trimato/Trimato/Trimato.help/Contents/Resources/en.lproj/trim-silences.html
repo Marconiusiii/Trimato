@@ -2,42 +2,61 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="description" content="Find and trim quiet pauses in audio and video clips, preview cuts, and save the shortened edit.">
-    <title>Trim silences from a clip</title>
+    <meta name="description" content="Shorten quiet pauses in clips or across a track, keep connected video in sync, and choose how other tracks follow the cuts.">
+    <title>Trim silences from clips and tracks</title>
     <link rel="stylesheet" href="trimato-help.css">
 </head>
 <body>
 <header><p><a href="index.html">Trimato Help.</a></p></header>
 <main>
     <a name="trimato-trim-silences"></a>
-    <h1>Trim silences from a clip</h1>
-    <p>In Audio Cutting Board or Video Cutting Board, choose Trim Silences to find and shorten quiet pauses. The clip must contain audio.</p>
+    <h1>Trim silences from clips and tracks</h1>
+    <p>Trim Silences finds and shortens quiet pauses. Use it in the Audio or Video Cutting Board for one clip, or in the Audio Track Cutting Board for a whole track. The original media files are unchanged.</p>
 
-    <h2>Choose the pauses to trim</h2>
-    <p>Only between In and Out starts enabled when both points are set. Turn it off to find pauses throughout the edited clip.</p>
+    <h2>Trim silences across an audio track</h2>
+    <p>Open an audio track in the Track Cutting Board and choose Trim Silences. The search checks every clip as you have edited it, keeping existing cuts, effects, and gaps between clips. Connected video receives the same cuts, keeping picture and sound together. Later clips on these tracks move earlier by the time removed, regardless of the Magnetic setting.</p>
+
+    <h3>When to trim silences</h3>
+    <p>For the easiest workflow, trim silences after assembling your clips and before adding description, voicer recordings, and captions. You can also run it after making more edits to shorten additional pauses. If you have already added other tracks, check how they line up with the shortened edit.</p>
+
+    <h3>Find and review pauses</h3>
+    <p>Choose the silence settings described below. Only between In and Out limits the search to the marked part of the track and starts enabled when both points are set.</p>
+    <ol>
+        <li>Choose Find Pauses. In the Detected Pauses table, turn off Trim for any pause you want to keep.</li>
+        <li>Select a row and choose Play Selected Pause to hear that part of the project before trimming.</li>
+        <li>Choose Prepare Trimmed Preview to review the edited project. Check quiet speech, breaths, and intentional pauses, along with any transitions reported as too short to keep.</li>
+    </ol>
+    <p>The result shows the time removed and the number of affected tracks. Changing the silence settings requires another search. Changing the selected pauses or the Other Tracks choice requires a new trimmed preview.</p>
+    <p>A pause is kept wherever another overlapping clip on the selected audio track contains sound. A completely silent clip can be removed, but some audio must remain on the selected track. If every clip would be removed, keep some pauses or lower Quiet level.</p>
+
+    <h3>Other Tracks</h3>
+    <p>Choose what happens to the other tracks when pauses are removed:</p>
+    <ul>
+        <li>Leave Alone keeps other tracks where they are. After trimming, check that voicer recordings, description, captions, and markers still line up with the edited audio and video.</li>
+        <li>Adjust to Trim makes the same cuts in other tracks and moves everything after each cut earlier. Anything entirely within a removed pause is deleted. Clips and captions that cross a cut become shorter. A marker within a removed pause moves to the point where the remaining sections meet.</li>
+    </ul>
+    <p>Tracks linked to the selected audio always follow its cuts, whichever option you choose. Trimming the primary audio also trims the primary video.</p>
+    <p>Track trimming updates the project as one edit. Undo reverses all of its cuts, including changes to other tracks. In and Out points and the Track Cutting Board playhead follow the shortened edit.</p>
+
+    <h2>Silence settings</h2>
     <ul>
         <li>Quiet level sets how quiet the audio must be to count as silence. It starts at -40 decibels (dB) and changes by 1 dB per step. Lower values preserve more quiet speech.</li>
         <li>Shortest pause to trim leaves shorter pauses alone. It starts at 0.6 seconds and changes by 0.05 seconds per step.</li>
         <li>Keep this much of each pause leaves breathing room around each cut, shared between its two sides. It starts at 0.15 seconds and changes by 0.05 seconds per step. Choose less than Shortest pause to trim.</li>
     </ul>
-    <p>Use the arrow keys to adjust a focused slider. Each value includes its unit.</p>
-    <p>Preview the detected pauses to check quiet speech, breaths, and intentional pauses. Lower Quiet level or increase Shortest pause to trim to retain more of them. Both stereo channels must be quiet to qualify.</p>
+    <p>Use the arrow keys to adjust a focused slider. Lower Quiet level or increase Shortest pause to trim to keep more quiet speech and pauses. Both stereo channels must be quiet to count as silence.</p>
+    <p>The search checks audio before effects and filters. The track preview includes the project's effects and mix.</p>
 
-    <h2>Find pauses and preview</h2>
-    <p>Choose Find Pauses to prepare a preview. The result gives the number of pauses and how much shorter the clip will become. Play Preview plays the retained audio before effects and filters; Pause Preview pauses it. Video preview shows the matching picture.</p>
-    <p>Choose Cancel Search to stop finding pauses. Changing a setting clears the result and preview; choose Find Pauses to review the new settings.</p>
+    <h2>Trim silences from one clip</h2>
+    <p>In Audio Cutting Board or Video Cutting Board, choose Trim Silences. The clip must contain audio. Only between In and Out starts enabled when both points are set; turn it off to search the whole edited clip.</p>
+    <p>Find Pauses prepares a preview and shows how many pauses were found and how much shorter the clip will become. The single-clip preview plays the remaining audio before effects and filters, with matching picture for video. Changing a setting clears the result and requires another search.</p>
+    <p>Removing a pause from video joins the remaining picture and sound at a jump cut. Review these joins in the preview.</p>
+    <p>The result stays as one clip containing the sections you kept. Existing In and Out points follow the shortened edit. Undo reverses the trimming as one operation. A later search checks only the remaining audio.</p>
+    <p>Single-clip trimming changes the Cutting Board edit. Update Clip transfers that edit to an existing timeline clip; Add to Timeline places a new clip; Export Clip creates a separate file.</p>
 
-    <h2>Video jump cuts</h2>
-    <p>Trimming pauses from video removes the matching picture and sound. The remaining sections meet at jump cuts. Review Play Preview before choosing Trim Pauses.</p>
-
-    <h2>Keep or undo the edit</h2>
-    <p>Trim Pauses keeps the cuts in the clip draft. Cancel discards the proposed cuts. Existing In and Out points follow the shortened edit. Use Edit &gt; Undo to undo Trim Silences, or Redo to reapply it while the operation remains in the undo history.</p>
-    <p>The result stays as one clip made from retained source sections. Undo reverses the trimming as one operation. Saved projects retain those sections; reopening the project starts a new undo history. A later search checks the retained audio.</p>
-    <p>Update Clip saves a timeline instance; Add to Timeline places the retained edit; Export Clip saves a separate file.</p>
-
-    <h2>Check project timing</h2>
-    <p>With Magnetic off, updating a shortened timeline clip preserves its start time and the positions of all other clips, leaving space after the shortened clip. On a magnetic track, later clips move earlier by the time removed. Other tracks, captions, and description transcripts keep their assigned times. Check the track’s Magnetic setting before updating. Resolve any placement conflict reported when updating the clip.</p>
-<p><a href="timeline-editing.html">Learn about Magnetic and absolute placement.</a></p>
+    <h3>Check project timing</h3>
+    <p>With Magnetic off, updating a shortened timeline clip keeps its start time and the positions of all other clips, leaving space after it. On a magnetic track, later clips move earlier by the time removed. Other tracks, captions, and description transcripts keep their assigned times. Check the track's Magnetic setting before updating.</p>
+    <p><a href="timeline-editing.html">Learn about Magnetic and absolute placement.</a></p>
 </main>
 <footer><p><a href="clip-editor.html">Related topic: Edit a clip.</a></p></footer>
 </body>

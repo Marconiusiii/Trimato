@@ -91,6 +91,7 @@ struct TrackCuttingBoardView: View {
     @State private var selection: UUID?
     @State private var editing: ClipFilter?
     @State private var adding = false
+    @State private var trimmingSilences = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
     @AppStorage(AppPreferenceKey.showAudioWaveforms) private var showAudioWaveforms = false
@@ -122,7 +123,11 @@ struct TrackCuttingBoardView: View {
                 } else if player.preparationWasCancelled {
                     Button("Prepare Preview", action: preparePreview)
                 }
-                Text("Track Effects").font(.headline)
+                if session.track.kind == .audio {
+                    Button("Trim Silences…") { player.stopMixerPlayback(); trimmingSilences = true }
+                        .disabled(session.track.clips.isEmpty || player.isPreparing)
+                }
+                Text("Track Effects").font(.headline).accessibilityAddTraits(.isHeader)
                 Table(session.filters, selection: $selection) {
                     TableColumn("Effect") { filter in Text(filter.kind.title) }
                     TableColumn("Status") { filter in Text(filter.enabled ? "Enabled" : "Disabled") }
@@ -149,6 +154,13 @@ struct TrackCuttingBoardView: View {
         .focusedObject(player)
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
+        }
+        .sheet(isPresented: $trimmingSilences) {
+            TrackTrimSilencesView(controller: session.controller, trackID: session.track.id,
+                markedRange: player.exportRange, applied: { map in
+                    player.remapAfterSilenceTrim(map)
+                    session.refresh()
+                })
         }
         .sheet(isPresented: $adding) {
             TrackEffectParametersSheet(kinds: available, filter: ClipFilter(kind: available.first ?? .tone), adding: true,

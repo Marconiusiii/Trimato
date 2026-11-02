@@ -1022,7 +1022,7 @@ extension TrimatoProject {
         }
     }
 
-    private func validateTransition(_ transition: TimelineTransition, on track: TimelineTrack) throws {
+    func validateTransition(_ transition: TimelineTransition, on track: TimelineTrack) throws {
         guard transition.duration.isPositive else {
             throw ProjectTimelineError.transitionNotAvailable("Enter a transition duration greater than zero.")
         }

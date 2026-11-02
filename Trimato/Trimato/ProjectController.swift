@@ -2567,6 +2567,12 @@ final class ProjectController: ObservableObject {
         isShowingProjectSettings = false
     }
 
+    func applyTrackSilenceTrim(_ edit: TrackSilenceEdit) throws {
+        guard project == edit.baseline else { throw TrackSilenceTrimError.changedProject }
+        guard projectUndoManager != nil else { throw TrackSilenceTrimError.undoUnavailable }
+        apply(edit.project, undoingTo: project, actionName: "Trim Track Silences", inheritsTrackEffects: false)
+    }
+
     func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject) throws {
         guard project == expectedProject else {
             throw TrackEffectsError.projectChanged

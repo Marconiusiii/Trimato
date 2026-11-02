@@ -920,6 +920,12 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     @Published private(set) var playsCuttingBoardRange = false
 
+    func remapAfterSilenceTrim(_ map: SilenceTimeMap) {
+        inMarker = inMarker.map(map.remap)
+        outMarker = outMarker.map(map.remap)
+        updateDisplayedTime(map.remap(precisePlayhead))
+    }
+
     func setPlaysCuttingBoardRange(_ enabled: Bool) {
         playsCuttingBoardRange = enabled && exportRange != nil
         updateCuttingBoardPlaybackBounds()
