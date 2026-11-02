@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Testing
+import SwiftUI
 @testable import Trimato
 
 @MainActor
@@ -123,20 +124,32 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let sheet = try #require(window.attachedSheet)
-        let content = try #require(sheet.contentView)
-        content.layoutSubtreeIfNeeded()
+        let setupContent = try #require(sheet.contentView)
+        setupContent.layoutSubtreeIfNeeded()
         for _ in 0..<100 {
-            if find("Find Pauses", content) != nil { break }
+            if find("Find Pauses", setupContent) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(elements(content).contains { attribute($0, "accessibilityRole") as? String == "AXPopUpButton" },
-            "Sheet hierarchy: \(elements(content).map { "\(attribute($0, "accessibilityRole") ?? "no role"): \(label($0))" }.joined(separator: "; "))")
-        #expect(!enabled(try #require(find("Trim Pauses", content))))
-        try press(try #require(find("Find Pauses", content)))
+        try #require(elements(setupContent).contains { attribute($0, "accessibilityRole") as? String == "AXPopUpButton" },
+            "Sheet hierarchy: \(elements(setupContent).map { "\(attribute($0, "accessibilityRole") ?? "no role"): \(label($0))" }.joined(separator: "; "))")
+        #expect(find("Trim Pauses", setupContent) == nil)
+        #expect(find("Detected Pauses", setupContent) == nil)
+        try press(try #require(find("Find Pauses", setupContent)))
         for _ in 0..<1000 {
+            if sheet.attachedSheet != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let results = try #require(sheet.attachedSheet)
+        let content = try #require(results.contentView)
+        for _ in 0..<100 {
             if find("Prepare Trimmed Preview", content) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
+        #expect(find("Review 1 Pause", content) != nil)
+        #expect(find("Find Pauses", content) == nil)
+        #expect(find("Play Selected Pause", content) == nil)
+        #expect(find("Back to Settings", content) != nil)
+        #expect(!enabled(try #require(find("Trim Pauses", content))))
         let table = try #require(elements(content).first {
             label($0) == "Detected Pauses" && ["AXTable", "AXOutline"].contains(attribute($0, "accessibilityRole") as? String ?? "")
         })
@@ -162,6 +175,45 @@ struct TrackCuttingBoardWindowTests {
         #expect(controller.project.duration < project.duration)
         undo.undo()
         #expect(controller.project == project)
+    }
+
+    @Test(arguments: [false, true])
+    func emptyAndFailedSearchesPresentSeparateResults(missingMedia: Bool) async throws {
+        let (controller, track, url) = try fixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        if missingMedia { controller.document.project.media[0].originalPath = "/tmp/missing-pause-fixture-\(UUID()).wav" }
+        let baseline = controller.project
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 450),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TrackTrimSilencesView(controller: controller,
+            trackID: track.id, markedRange: nil, applied: { _ in Issue.record("Unexpected edit") }))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        for _ in 0..<100 {
+            if elements(content).contains(where: { label($0) == "Find Pauses" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let button = try #require(elements(content).first { label($0) == "Find Pauses" })
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        try #require(button.responds(to: selector))
+        let press = unsafeBitCast(button.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+        try #require(press(button, selector))
+        for _ in 0..<1000 {
+            if window.attachedSheet != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let result = try #require(window.attachedSheet?.contentView)
+        for _ in 0..<100 {
+            if elements(result).contains(where: { attribute($0, "accessibilityRole") as? String == "AXHeading" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let names = elements(result).map(label)
+        #expect(names.contains(missingMedia ? "Could Not Find Pauses" : "No Pauses Found"))
+        #expect(!names.contains("Detected Pauses"))
+        #expect(!names.contains("Trim Pauses"))
+        #expect(controller.project == baseline)
     }
 
     @Test func openedTrackWindowDispatchesPlaybackKeysAndProtectsTextAndSheets() async throws {

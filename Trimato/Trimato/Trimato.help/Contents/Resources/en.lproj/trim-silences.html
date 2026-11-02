@@ -22,11 +22,12 @@
     <h3>Find and review pauses</h3>
     <p>Choose the silence settings described below. Only between In and Out limits the search to the marked part of the track and starts enabled when both points are set.</p>
     <ol>
-        <li>Choose Find Pauses. In the Detected Pauses table, turn off Trim for any pause you want to keep.</li>
-        <li>Select a row and choose Play Selected Pause to hear that part of the project before trimming.</li>
+        <li>Choose Find Pauses. When the search finishes, a separate results sheet opens. In the Detected Pauses table, uncheck Trim for any pause you want to keep.</li>
+        <li>Use Preview pause in each row to hear that pause with a little surrounding audio. Adjust its In and Out points to correct where the cut begins and ends. Each control includes the pause number.</li>
         <li>Choose Prepare Trimmed Preview to review the edited project. Check quiet speech, breaths, and intentional pauses, along with any transitions reported as too short to keep.</li>
     </ol>
-    <p>The result shows the time removed and the number of affected tracks. Changing the silence settings requires another search. Changing the selected pauses or the Other Tracks choice requires a new trimmed preview.</p>
+    <p>The result shows the time removed and the number of affected tracks. Changing the silence settings requires another search. Changing a pause’s In or Out point or its Trim checkbox requires a new trimmed preview. Return to the settings to change the search or Other Tracks choice.</p>
+    <p>In and Out use project timecode, or frame numbers when Frames is selected in Settings. In must be earlier than Out. Keep both points within the audio searched, without crossing a gap between clips. Checked pauses cannot overlap. Video cuts use frame boundaries, and connected picture and sound follow the corrected points together.</p>
     <p>A pause is kept wherever another overlapping clip on the selected audio track contains sound. A completely silent clip can be removed, but some audio must remain on the selected track. If every clip would be removed, keep some pauses or lower Quiet level.</p>
 
     <h3>Other Tracks</h3>

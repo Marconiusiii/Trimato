@@ -52,6 +52,7 @@ nonisolated struct TrackSilenceAnalysis: Sendable {
     let project: TrimatoProject
     let trackID: UUID
     let pauses: [ProjectTimeRange]
+    var selection: ProjectTimeRange? = nil
 }
 
 nonisolated enum TrackSilenceTrimmer {
@@ -100,7 +101,7 @@ nonisolated enum TrackSilenceTrimmer {
             let end = ProjectTime(seconds: floor(range.end.seconds * rate) / rate)
             return end > start ? ProjectTimeRange(start: start, duration: end - start) : nil
         }
-        return TrackSilenceAnalysis(project: project, trackID: trackID, pauses: SilenceTimeMap(aligned).removed)
+        return TrackSilenceAnalysis(project: project, trackID: trackID, pauses: SilenceTimeMap(aligned).removed, selection: selection)
     }
 }
 
