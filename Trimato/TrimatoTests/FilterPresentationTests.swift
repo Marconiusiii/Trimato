@@ -53,7 +53,7 @@ struct FilterPresentationTests {
         throw CocoaError(.coderInvalidValue)
     }
 
-    @Test(arguments: ClipFilterKind.allCases.filter { $0 != .tone })
+    @Test(arguments: ClipFilterKind.allCases)
     func everyAudioAndVideoFilterPresentsAndReopens(kind: ClipFilterKind) async throws {
         let harness = FilterSheetHarnessState()
         let window = host(FilterSheetHarness(state: harness, kind: kind))

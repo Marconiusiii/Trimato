@@ -141,6 +141,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
     var audioSettings: AudioClipSettings = .neutral
     var isIndependentAudio = false
     var filters: [ClipFilter] = []
+    var effectDefaultsTrackID: UUID? = nil
 
     var duration: ProjectTime {
         segments.reduce(.zero) { $0 + $1.duration }
@@ -213,7 +214,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, assetID, name, segments, labelOrdinal, customName
-        case timelineStart, linkedClipID, audioSettings, isIndependentAudio, filters
+        case timelineStart, linkedClipID, audioSettings, isIndependentAudio, filters, effectDefaultsTrackID
     }
 
     init(from decoder: Decoder) throws {
@@ -229,6 +230,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
         audioSettings = try container.decodeIfPresent(AudioClipSettings.self, forKey: .audioSettings) ?? .neutral
         isIndependentAudio = try container.decodeIfPresent(Bool.self, forKey: .isIndependentAudio) ?? false
         filters = try container.decodeIfPresent([ClipFilter].self, forKey: .filters) ?? []
+        effectDefaultsTrackID = try container.decodeIfPresent(UUID.self, forKey: .effectDefaultsTrackID)
     }
 
     static func letterLabel(for ordinal: Int) -> String {

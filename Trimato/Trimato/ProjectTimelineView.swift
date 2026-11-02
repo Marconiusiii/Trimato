@@ -52,6 +52,7 @@ nonisolated enum TimelineTrackDeletionConfirmation {
 struct ProjectTimelineView: View {
     @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @State private var availableWidth: CGFloat = 600
+    @State private var trackCuttingBoard: TrackEffectsSession?
     @AppStorage(AppPreferenceKey.precisionTimecode) private var precisionTimecode = true
     @ObservedObject var controller: ProjectController
     let openClipEditor: (EditorSelection) -> Void
@@ -136,6 +137,13 @@ struct ProjectTimelineView: View {
                     .focused($magneticKeyboardFocused)
                 }
                 Menu("Track Actions") {
+                    Button("Open Track in Cutting Board…") {
+                        if let track = controller.activeTimelineTrack {
+                            trackCuttingBoard = TrackEffectsSession(controller: controller, track: track)
+                        }
+                    }
+                    .disabled(controller.activeTimelineTrack?.kind != .audio && controller.activeTimelineTrack?.kind != .video)
+                    Divider()
                     Button("Add Track…") { beginAddTrack() }
                     Button("Rename Track…") { beginRenameTrack() }
                         .disabled(controller.activeTimelineTrack == nil || controller.activeTimelineTrack?.kind == .captions)
@@ -166,6 +174,10 @@ struct ProjectTimelineView: View {
             }
             .padding(8)
             .background(.bar)
+        }
+        .sheet(item: $trackCuttingBoard) { session in
+            TrackCuttingBoardView(session: session, close: { trackCuttingBoard = nil })
+                .editorAppearance()
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .accessibilityIdentifier("trimato.timeline.root")

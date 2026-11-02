@@ -212,7 +212,7 @@ nonisolated enum AddFilterChoice: Hashable, Identifiable {
         }
     }
     static func available(audio: Bool, existing: [ClipFilterKind], voice: VoiceAdjustment?) -> [Self] {
-        var choices = ClipFilterKind.allCases.filter { $0.isAudio == audio && $0 != .tone && !existing.contains($0) }.map(Self.filter)
+        var choices = ClipFilterKind.allCases.filter { $0.isAudio == audio && !existing.contains($0) }.map(Self.filter)
         if audio, let voice {
             if voice.targetLoudness == nil { choices.append(.voiceMatching) }
             if !voice.evenOut { choices.append(.voiceSmoothing) }
@@ -372,7 +372,9 @@ struct EditClipFilterView: View {
             Button("Reset \(filter.kind.title)") {
                 let id = filter.id
                 let enabled = filter.enabled
+                let postProcessing = filter.isPostProcessingEqualizer
                 filter = ClipFilter(kind: filter.kind)
+                filter.isPostProcessingEqualizer = postProcessing
                 filter.id = id
                 filter.enabled = enabled
             }
@@ -403,6 +405,19 @@ struct ClipFilterParameters: View {
     @Binding var filter: ClipFilter
 
     var body: some View {
+        if filter.kind == .tone {
+            Menu("EQ presets") {
+                ForEach(EqualizerPreset.allCases, id: \.self) { preset in
+                    Button(preset.rawValue) {
+                        var audio = filter.toneSettings
+                        preset.apply(to: &audio)
+                        filter.values["low"] = audio.lowGainDecibels
+                        filter.values["mid"] = audio.midGainDecibels
+                        filter.values["high"] = audio.highGainDecibels
+                    }
+                }
+            }
+        }
         if filter.kind == .reverb {
             Menu("Room: \(["Small room", "Medium room", "Large room"][min(max(Int(filter.value("room")), 0), 2)])") {
                 ForEach(Array(["Small room", "Medium room", "Large room"].enumerated()), id: \.offset) { index, name in
@@ -502,8 +517,13 @@ struct FilterAuditionView: View {
         var audio = context.audioSettings
         if var candidate {
             candidate.enabled = enabled
-            filters.removeAll { $0.id == candidate.id || $0.kind == candidate.kind }
-            if enabled { filters.append(candidate) }
+            if let index = filters.firstIndex(where: { $0.id == candidate.id }) {
+                if enabled { filters[index] = candidate }
+                else { filters.remove(at: index) }
+            } else {
+                filters.removeAll { $0.kind == candidate.kind && $0.isPostProcessingEqualizer == candidate.isPostProcessingEqualizer }
+                if enabled { filters.append(candidate) }
+            }
         }
         if var voice {
             if voiceMatching { voice.matchingBypassed = !enabled }

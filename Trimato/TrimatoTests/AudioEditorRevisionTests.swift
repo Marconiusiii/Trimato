@@ -52,7 +52,7 @@ struct AudioEditorRevisionTests {
             #expect(abs(change - gain) < 0.25)
         }
     }
-    @Test func oldToneMovesToMainEqualizerWithoutDoublingOrDirtyingProject() throws {
+    @Test func equalizerStaysInTheEffectsTableWithoutDoublingOrDirtyingProject() throws {
         var project = TrimatoProject()
         let record = MediaAssetRecord(name: "Voice", originalPath: "/tmp/voice.wav", duration: ProjectTime(seconds: 2), hasAudio: true, sourceEdit: [segment(2)])
         let id = project.putRecording(record, at: .zero)
@@ -63,17 +63,22 @@ struct AudioEditorRevisionTests {
         try project.setClipEffects(id: id, audio: audio, filters: [tone])
         let controller = ProjectController(document: ProjectDocument(project: project))
         let context = ClipPlacementCommandContext(controller: controller, editSelection: .timelineClip(id), segments: record.sourceEdit)
-        #expect(context.audioSettings?.lowGainDecibels == 6)
+        #expect(context.audioSettings?.lowGainDecibels == 0)
+        #expect(context.filters.first?.value("low") == 6)
         #expect(context.audioSettings?.gainDecibels == -3)
-        #expect(context.filters.isEmpty)
+        #expect(context.filters == [tone])
         #expect(!context.hasUncommittedChanges)
         context.refreshCommittedEffects()
-        #expect(context.audioSettings?.lowGainDecibels == 6)
+        #expect(context.audioSettings?.lowGainDecibels == 0)
+        #expect(context.filters.first?.value("low") == 6)
         #expect(!controller.document.hasUnsavedChanges)
         audio.lowGainDecibels = 2
         let preserved = ClipPlacementCommandContext.mainEqualizer(audio: audio, filters: [tone])
-        #expect(preserved.0 == audio)
-        #expect(preserved.1 == [tone])
+        #expect(preserved.0.lowGainDecibels == 0)
+        #expect(preserved.0.gainDecibels == audio.gainDecibels)
+        #expect(preserved.1.count == 2)
+        #expect(preserved.1.first?.value("low") == 2)
+        #expect(preserved.1.last == tone)
     }
     @Test func presetsPreserveOtherAudioSettings() {
         var audio = AudioClipSettings.neutral

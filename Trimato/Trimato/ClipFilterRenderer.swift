@@ -133,6 +133,14 @@ nonisolated enum ClipFilterRenderer {
                        segments: [SourceSegment]? = nil, audioSettings: AudioClipSettings? = nil,
                        voiceSegments: [SourceSegment]? = nil,
                        progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
+        var audioSettings = audioSettings
+        if audio, let equalizer = filters.first(where: { $0.kind == .tone && $0.isPostProcessingEqualizer == true && $0.enabled }) {
+            var settings = equalizer.toneSettings
+            settings.gainDecibels = audioSettings?.gainDecibels ?? 0
+            settings.voice = audioSettings?.voice
+            audioSettings = settings
+        }
+        let filters = filters.filter { $0.isPostProcessingEqualizer != true || $0.kind != .tone }
         if audio, let voice = audioSettings?.voice, voice.isActive {
             var originalSettings = audioSettings
             originalSettings?.voice = nil
@@ -256,8 +264,21 @@ nonisolated enum ClipFilterRenderer {
             }
             for trackIndex in prepared.tracks.indices {
                 for clipIndex in prepared.tracks[trackIndex].clips.indices {
-                    let clip = prepared.tracks[trackIndex].clips[clipIndex]
+                    var clip = prepared.tracks[trackIndex].clips[clipIndex]
                     let audio = prepared.tracks[trackIndex].kind == .audio
+                    if audio, clip.filters.contains(where: { $0.kind == .tone && $0.isPostProcessingEqualizer == true }) {
+                        if let equalizer = clip.filters.first(where: { $0.kind == .tone && $0.isPostProcessingEqualizer == true && $0.enabled }) {
+                            var settings = equalizer.toneSettings
+                            settings.gainDecibels = clip.audioSettings.gainDecibels
+                            settings.voice = clip.audioSettings.voice
+                            clip.audioSettings = settings
+                        }
+                        clip.filters.removeAll { $0.kind == .tone && $0.isPostProcessingEqualizer == true }
+                        prepared.tracks[trackIndex].clips[clipIndex] = clip
+                        if let index = prepared.primaryTimeline.firstIndex(where: { $0.id == clip.id }) {
+                            prepared.primaryTimeline[index] = clip
+                        }
+                    }
                     let hasVoice = audio && clip.audioSettings.voice?.isActive == true
                     guard hasVoice || clip.filters.contains(where: { $0.enabled && $0.kind.isAudio == audio }) else { continue }
                     guard var record = prepared.asset(id: clip.assetID), let source = resolved[clip.assetID] else { throw ProjectCompositionError.missingMedia(clip.displayName) }

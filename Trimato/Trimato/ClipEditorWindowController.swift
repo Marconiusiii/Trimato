@@ -222,14 +222,15 @@ final class ClipPlacementCommandContext: ObservableObject {
         baselineFilters = filters
     }
 
-    // Move the former Tone filter into the main EQ only when no existing EQ would be overwritten.
+    // Represent legacy EQ in the effects table without applying it twice.
     static func mainEqualizer(audio: AudioClipSettings, filters: [ClipFilter]) -> (AudioClipSettings, [ClipFilter]) {
-        guard ClipFilter.legacyTone(audio) == nil,
-              let tone = filters.first(where: { $0.kind == .tone && $0.enabled }) else { return (audio, filters) }
-        var settings = tone.toneSettings
-        settings.gainDecibels = audio.gainDecibels
-        settings.voice = audio.voice
-        return (settings, filters.filter { $0.id != tone.id })
+        guard var tone = ClipFilter.legacyTone(audio) else { return (audio, filters) }
+        // A stable migration identity keeps refreshing an unchanged draft clean.
+        tone.isPostProcessingEqualizer = true
+        tone.id = UUID(uuidString: "6E66DDC0-B06A-4315-A07F-F8718A49B4EC")!
+        var settings = audio
+        settings.clearEqualizer()
+        return (settings, [tone] + filters)
     }
 
     var canPlace: Bool {

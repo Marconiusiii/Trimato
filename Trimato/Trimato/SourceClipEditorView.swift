@@ -96,7 +96,7 @@ struct SourceClipEditorView: View {
                 .padding(.horizontal, 20)
                 .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
 
-                if commandContext.audioSettings != nil {
+                if commandContext.audioSettings != nil && !commandContext.isTimelineEntry {
                     MainEqualizerControls(context: commandContext)
                         .padding(.horizontal, 20)
                         .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)

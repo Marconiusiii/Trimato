@@ -88,6 +88,8 @@ nonisolated struct ClipFilter: Codable, Hashable, Identifiable, Sendable {
     var id = UUID()
     var kind: ClipFilterKind
     var enabled = true
+    // Legacy main EQ ran after the filter chain. Preserve that order when shown in the table.
+    var isPostProcessingEqualizer: Bool? = nil
     var values: [String: Double] = [:]
     var highPassEnabled = false
     var lowPassEnabled = false

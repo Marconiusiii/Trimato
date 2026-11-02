@@ -250,7 +250,7 @@ private struct MixerWaveform: View {
     }
 }
 
-private struct MixerPlaybackControls: View {
+struct MixerPlaybackControls: View {
     @AppStorage(AppPreferenceKey.showAudioWaveforms) private var showAudioWaveforms = false
     let player: ProjectPlayerViewModel
     @StateObject private var presentation: MixerPlaybackPresentation

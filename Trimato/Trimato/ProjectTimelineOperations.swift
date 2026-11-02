@@ -599,6 +599,7 @@ extension TrimatoProject {
 
         var copied = source
         copied.id = UUID()
+        copied.effectDefaultsTrackID = nil
         copied.linkedClipID = nil
         copied.isIndependentAudio = tracks[targetTrackIndex].role == .primaryAudio
         copied.timelineStart = .zero
@@ -622,6 +623,7 @@ extension TrimatoProject {
            let audioIndex = tracks.firstIndex(where: { $0.role == .primaryAudio }) {
             var audio = sourceAudio
             audio.id = UUID()
+            audio.effectDefaultsTrackID = nil
             audio.linkedClipID = copied.id
             audio.timelineStart = timelineClip(id: copied.id)?.timelineStart ?? .zero
             if let index = tracks[targetTrackIndex].clips.firstIndex(where: { $0.id == copied.id }) {
@@ -1363,23 +1365,27 @@ extension TrimatoProject {
 
         let additional = tracks.filter { $0.role == .additional }
         var rebuilt: [TimelineTrack] = []
-        if !videoClips.isEmpty {
+        if !videoClips.isEmpty || existingVideo?.effectDefaults.isEmpty == false {
             rebuilt.append(TimelineTrack(
                 id: existingVideo?.id ?? UUID(),
                 name: existingVideo?.name ?? "Primary Video",
                 kind: .video,
                 role: .primaryVideo,
                 clips: videoClips,
+                effectDefaults: existingVideo?.effectDefaults ?? [],
+                mix: existingVideo?.mix ?? .neutral,
                 isMuted: existingVideo?.isMuted ?? false
             ))
         }
-        if !audioClips.isEmpty {
+        if !audioClips.isEmpty || existingAudio?.effectDefaults.isEmpty == false {
             rebuilt.append(TimelineTrack(
                 id: existingAudio?.id ?? UUID(),
                 name: existingAudio?.name ?? "Primary Audio",
                 kind: .audio,
                 role: .primaryAudio,
                 clips: audioClips,
+                effectDefaults: existingAudio?.effectDefaults ?? [],
+                mix: existingAudio?.mix ?? .neutral,
                 isMuted: existingAudio?.isMuted ?? false
             ))
         }
@@ -1573,7 +1579,7 @@ extension TrimatoProject {
         return nil
     }
 
-    private func split(_ clip: TimelineClip, at offset: ProjectTime) throws -> (TimelineClip, TimelineClip) {
+    private mutating func split(_ clip: TimelineClip, at offset: ProjectTime) throws -> (TimelineClip, TimelineClip) {
         guard offset > .zero, offset < clip.duration else {
             throw ProjectTimelineError.cannotSplitAtBoundary
         }
@@ -1606,10 +1612,34 @@ extension TrimatoProject {
                                 timelineStart: clip.timelineStart, audioSettings: clip.audioSettings)
         var right = TimelineClip(assetID: clip.assetID, name: clip.name, segments: rightSegments, customName: clip.customName,
                                  timelineStart: clip.timelineStart + offset, audioSettings: clip.audioSettings)
+        let originalTrackID = tracks.first { $0.clips.contains { $0.id == clip.id } }?.id ?? clip.effectDefaultsTrackID
+        left.effectDefaultsTrackID = originalTrackID
+        right.effectDefaultsTrackID = originalTrackID
         left.filters = clip.filters
         right.filters = clip.filters
         left.isIndependentAudio = clip.isIndependentAudio
         right.isIndependentAudio = clip.isIndependentAudio
+        // Splitting video retains the linked audio's own effects and track identity.
+        if let linkedID = clip.linkedClipID,
+           let audioTrack = tracks.firstIndex(where: { $0.kind == .audio && $0.clips.contains { $0.id == linkedID } }),
+           let audioIndex = tracks[audioTrack].clips.firstIndex(where: { $0.id == linkedID }) {
+            let originalAudio = tracks[audioTrack].clips[audioIndex]
+            var leftAudio = originalAudio
+            var rightAudio = originalAudio
+            leftAudio.id = UUID()
+            rightAudio.id = UUID()
+            leftAudio.segments = leftSegments
+            rightAudio.segments = rightSegments
+            leftAudio.timelineStart = left.timelineStart
+            rightAudio.timelineStart = right.timelineStart
+            leftAudio.linkedClipID = left.id
+            rightAudio.linkedClipID = right.id
+            leftAudio.effectDefaultsTrackID = tracks[audioTrack].id
+            rightAudio.effectDefaultsTrackID = tracks[audioTrack].id
+            left.linkedClipID = leftAudio.id
+            right.linkedClipID = rightAudio.id
+            tracks[audioTrack].clips.replaceSubrange(audioIndex...audioIndex, with: [leftAudio, rightAudio])
+        }
         return (left, right)
     }
 }

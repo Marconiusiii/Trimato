@@ -2567,6 +2567,15 @@ final class ProjectController: ObservableObject {
         isShowingProjectSettings = false
     }
 
+    func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject) throws {
+        guard project == expectedProject else {
+            throw TrackEffectsError.projectChanged
+        }
+        try mutateProjectThrowing(actionName: "Apply Track Effects") {
+            try $0.setTrackEffects(trackID: trackID, filters: filters, applying: kinds)
+        }
+    }
+
     func updateClipDraft(_ selection: EditorSelection, segments: [SourceSegment], audio: AudioClipSettings?, filters: [ClipFilter]) throws {
         for filter in filters { try filter.validate() }
         try mutateProjectThrowing(actionName: "Update Clip") { project in
@@ -2952,11 +2961,12 @@ final class ProjectController: ObservableObject {
         apply(after, undoingTo: before, actionName: actionName)
     }
 
-    private func apply(_ project: TrimatoProject, undoingTo previous: TrimatoProject, actionName: String) {
+    private func apply(_ project: TrimatoProject, undoingTo previous: TrimatoProject, actionName: String, inheritsTrackEffects: Bool = true) {
         mixerAdjustmentEditing(false)
         guard project != previous else { return }
         if movingTimelineClipID != nil { clearClipMovement() }
         var located = project
+        if inheritsTrackEffects { located.inheritTrackEffects(from: previous) }
         for index in located.media.indices {
             guard let location = mediaLocationOverrides[located.media[index].id] else { continue }
             located.media[index].originalPath = location.originalPath
@@ -2973,7 +2983,7 @@ final class ProjectController: ObservableObject {
         updateCacheProtection(for: project)
         if let undoManager = projectUndoManager {
             undoManager.registerUndo(withTarget: self) { target in
-                target.apply(previous, undoingTo: project, actionName: actionName)
+                target.apply(previous, undoingTo: located, actionName: actionName, inheritsTrackEffects: false)
             }
             undoManager.setActionName(actionName)
         }

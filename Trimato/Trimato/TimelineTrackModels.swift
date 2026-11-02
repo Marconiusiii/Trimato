@@ -33,6 +33,7 @@ nonisolated struct TimelineTrack: Codable, Equatable, Hashable, Identifiable, Se
     var markers: [TimelineMarker] = []
     var nextMarkerIndex = 1
     var sortedMarkers: [TimelineMarker] { markers.sorted { $0.time == $1.time ? $0.index < $1.index : $0.time < $1.time } }
+    var effectDefaults: [ClipFilter] = []
     var mix: TrackMixSettings = .neutral
     var isMuted = false
     var magnetic = false
@@ -70,6 +71,7 @@ nonisolated enum TimelineElementSelection: Hashable, Sendable {
 // Decode older projects without requiring the newly saved mute setting.
 nonisolated extension TimelineTrack {
     private enum CodingKeys: String, CodingKey {
+        case effectDefaults
         case id, name, kind, role, clips, captionCues, isMuted, recordingPurpose, mix, magnetic, markers, nextMarkerIndex
     }
 
@@ -83,6 +85,7 @@ nonisolated extension TimelineTrack {
         captionCues = try values.decodeIfPresent([CaptionCue].self, forKey: .captionCues) ?? []
         markers = try values.decodeIfPresent([TimelineMarker].self, forKey: .markers) ?? []
         nextMarkerIndex = try values.decodeIfPresent(Int.self, forKey: .nextMarkerIndex) ?? ((markers.map(\.index).max() ?? 0) + 1)
+        effectDefaults = try values.decodeIfPresent([ClipFilter].self, forKey: .effectDefaults) ?? []
         mix = (try values.decodeIfPresent(TrackMixSettings.self, forKey: .mix) ?? .neutral).normalized
         isMuted = try values.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         magnetic = try values.decodeIfPresent(Bool.self, forKey: .magnetic) ?? false
