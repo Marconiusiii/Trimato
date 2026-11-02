@@ -15,14 +15,17 @@ struct TrimatoApp: App {
     @ObservedObject private var clipCommands = ClipEditorCommandRouter.shared
     @FocusedObject private var focusedProjectPlayer: ProjectPlayerViewModel?
     @ObservedObject private var mixer = MixerWindowRegistry.shared
-    private var projectPlayer: ProjectPlayerViewModel? { mixer.activeSession?.player ?? focusedProjectPlayer }
+    @ObservedObject private var trackCuttingBoards = TrackCuttingBoardWindowRegistry.shared
+    private var projectPlayer: ProjectPlayerViewModel? {
+        trackCuttingBoards.activePlayer ?? mixer.activeSession?.player ?? focusedProjectPlayer
+    }
     @FocusedObject private var projectController: ProjectController?
     @ObservedObject private var activeProjects = ExternalMediaOpenCoordinator.shared
     @Environment(\.openWindow) private var openWindow
     @StateObject private var supportStore = SupportStore.applicationStore()
 
     private var projectCommandController: ProjectController? {
-        mixer.activeSession?.controller ?? ProjectCommandContext.resolve(
+        trackCuttingBoards.activeEditor?.session.controller ?? mixer.activeSession?.controller ?? ProjectCommandContext.resolve(
             focused: projectController,
             active: activeProjects.activeProjectController
         )

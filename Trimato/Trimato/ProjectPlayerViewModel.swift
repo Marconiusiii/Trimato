@@ -332,6 +332,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     private var keyEventMonitor: Any?
     private var markerKeyDown: UInt16?
     private var keyboardCommandsAreActive: (() -> Bool)?
+    private weak var cuttingBoardKeyboardWindow: NSWindow?
     private var bladeAtPlayhead: (() -> Void)?
     private var standardTransition: (() -> Void)?
     private var quickCrossTransition: (() -> Void)?
@@ -409,6 +410,14 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func scopeKeyboardCommands(to isActive: @escaping () -> Bool) {
         keyboardCommandsAreActive = isActive
+    }
+
+    func scopeCuttingBoardKeyboardCommands(to window: NSWindow) {
+        cuttingBoardKeyboardWindow = window
+        scopeKeyboardCommands { [weak window] in
+            window?.isKeyWindow == true && window?.attachedSheet == nil &&
+                NSApp.modalWindow == nil && QuitReviewState.shared.coordinator == nil
+        }
     }
 
     func onPlayheadChange(_ handler: @escaping (ProjectTime) -> Void) {
@@ -1773,6 +1782,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func handleEditorKeyEvent(_ event: NSEvent) -> NSEvent? {
+        if let window = cuttingBoardKeyboardWindow, event.window !== window { return event }
+
         // Once this editor consumes a marker press, it owns its repeats and
         // release even if focus or modifiers change before the key comes up.
         if markerKeyDown == event.keyCode {

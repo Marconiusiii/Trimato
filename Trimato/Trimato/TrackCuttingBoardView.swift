@@ -7,8 +7,8 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     let id = UUID()
     let controller: ProjectController
     let scope: CuttingBoardScope
-    let track: TimelineTrack
-    let baseline: TrimatoProject
+    @Published private(set) var track: TimelineTrack
+    @Published private(set) var baseline: TrimatoProject
     @Published private(set) var filters: [ClipFilter]
     @Published private(set) var changedKinds: Set<ClipFilterKind> = []
 
@@ -18,6 +18,36 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
         self.scope = .track(track.id)
         self.baseline = controller.project
         self.filters = track.effectDefaults
+    }
+
+    // A confirmed effect edit is a single project undo transaction.
+    func commit(_ filter: ClipFilter) throws {
+        let project = controller.project
+        guard let current = project.track(id: track.id) else { throw TrackEffectsError.projectChanged }
+        var filters = current.effectDefaults
+        if let index = filters.firstIndex(where: { $0.kind == filter.kind }) { filters[index] = filter }
+        else { filters.append(filter) }
+        try controller.applyTrackEffects(trackID: track.id, filters: filters,
+                                         applying: [filter.kind], expectedProject: project)
+        refresh()
+    }
+
+    func commitRemoval(_ filter: ClipFilter) throws {
+        let project = controller.project
+        guard let current = project.track(id: track.id) else { throw TrackEffectsError.projectChanged }
+        try controller.applyTrackEffects(trackID: track.id,
+            filters: current.effectDefaults.filter { $0.kind != filter.kind },
+            applying: [filter.kind], expectedProject: project)
+        refresh()
+    }
+
+    func refresh() {
+        guard let current = controller.project.track(id: track.id) else { return }
+        let project = controller.project
+        if track != current { track = current }
+        if filters != current.effectDefaults { filters = current.effectDefaults }
+        changedKinds = []
+        if baseline != project { baseline = project }
     }
 
     var hasChanges: Bool { !changedKinds.isEmpty }
@@ -57,8 +87,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 
 struct TrackCuttingBoardView: View {
     @ObservedObject var session: TrackEffectsSession
-    let close: () -> Void
-    @StateObject private var player = ProjectPlayerViewModel()
+    @ObservedObject var player: ProjectPlayerViewModel
     @State private var selection: UUID?
     @State private var editing: ClipFilter?
     @State private var adding = false
@@ -81,11 +110,7 @@ struct TrackCuttingBoardView: View {
             } controls: {
                 playbackArea
             }
-            TabView {
-                markerControls.padding(8).tabItem { Text("Markers") }
-            }
-            .frame(height: 170)
-            .padding(.horizontal, 20)
+            markerControls.padding(.horizontal, 20)
             VStack(alignment: .leading, spacing: 12) {
                 if player.isPreparing {
                     ProgressView("Preparing Track", value: player.preparationProgress ?? 0)
@@ -109,56 +134,38 @@ struct TrackCuttingBoardView: View {
                     Button("Edit Effect…") { player.stopMixerPlayback(); editing = selected }
                         .disabled(selected == nil)
                     Button(selected?.enabled == false ? "Enable Effect" : "Disable Effect") {
-                        if var filter = selected { filter.enabled.toggle(); session.set(filter) }
+                        if var filter = selected { filter.enabled.toggle(); commit(filter) }
                     }.disabled(selected == nil)
-                    Button("Remove Effect") { if let filter = selected { session.remove(filter); selection = nil } }
+                    Button("Remove Effect") { if let filter = selected { remove(filter) } }
                         .disabled(selected == nil)
                 }
                 HStack {
-                    Button("Reapply Selected Effect") { if let filter = selected { session.set(filter) } }
-                        .disabled(selected == nil)
-                    Button("Reapply All Effects") { session.reapplyAll() }
-                        .disabled(session.filters.isEmpty)
+                    Spacer()
+                    ContextualHelpButton(topic: .filters)
                 }
-                NativeModalActions(helpTopic: .filters, primaryTitle: "Apply Track Effects", primaryEnabled: session.hasChanges,
-                    cancel: close, primary: apply)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
         .frame(minWidth: 680, idealWidth: 760, minHeight: 660, idealHeight: 840)
         .focusedObject(player)
-        .toolbar {
-            ToolbarItemGroup {
-                Group {
-                    Button("Go to start", systemImage: "backward.end.fill", action: player.goToStart)
-                    Button("Previous edit point", systemImage: "chevron.left.2", action: player.goToPreviousEdit)
-                    Button("Next edit point", systemImage: "chevron.right.2", action: player.goToNextEdit)
-                    Button("Go to end", systemImage: "forward.end.fill", action: player.goToEnd)
-                }.disabled(!player.canControlPlayback)
-            }
-        }
-        .interactiveDismissDisabled(session.hasChanges)
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
         }
         .sheet(isPresented: $adding) {
             TrackEffectParametersSheet(kinds: available, filter: ClipFilter(kind: available.first ?? .tone), adding: true,
-                save: { session.set($0); selection = $0.id; adding = false }, cancel: { adding = false })
+                save: { try session.commit($0); selection = $0.id; adding = false }, cancel: { adding = false })
         }
         .sheet(item: $editing) { filter in
             TrackEffectParametersSheet(kinds: [filter.kind], filter: filter, adding: false,
-                save: { session.set($0); editing = nil }, cancel: { editing = nil })
+                save: { try session.commit($0); editing = nil }, cancel: { editing = nil })
         }
         .applicationMessage(error) { error = nil }
         .task {
             // The document's player must not compete with this isolated audition.
-            session.registerQuitDraft(close: close)
             session.controller.projectPlayer?.stopMixerPlayback()
-            player.scopeKeyboardCommands(to: { false })
             preparePreview()
         }
-        .onChange(of: session.filters) { preparePreview() }
-        .onChange(of: session.changedKinds) { preparePreview() }
-        .onDisappear { session.unregisterQuitDraft(); player.stopMixerPlayback(); player.cancelPreparation() }
+        .onChange(of: session.baseline) { preparePreview() }
+        .onDisappear { player.stopMixerPlayback(); player.cancelPreparation() }
     }
 
     private struct WaveformRequest: Equatable {
@@ -232,6 +239,12 @@ struct TrackCuttingBoardView: View {
             .accessibilityLabel("Track timecode")
             .accessibilityValue(player.accessibilityTimecodeLabel)
             .disabled(!player.canControlPlayback)
+            HStack {
+                Button("Go to start", systemImage: "backward.end.fill", action: player.goToStart)
+                Button("Previous edit point", systemImage: "chevron.left.2", action: player.goToPreviousEdit)
+                Button("Next edit point", systemImage: "chevron.right.2", action: player.goToNextEdit)
+                Button("Go to end", systemImage: "forward.end.fill", action: player.goToEnd)
+            }.disabled(!player.canControlPlayback)
             CuttingBoardPlaybackControls(
                 enabled: player.canControlPlayback, isPlaying: player.isPlaying,
                 waitingForPreview: false, playbackRate: player.playbackRate,
@@ -262,17 +275,31 @@ struct TrackCuttingBoardView: View {
         }
     }
 
-    private func apply() {
-        do { try session.apply(); close() }
-        catch { self.error = ApplicationMessageDescriptor(title: "Track Effects Could Not Be Applied", message: error.localizedDescription) }
+    @discardableResult
+    private func commit(_ filter: ClipFilter) -> Bool {
+        do {
+            try session.commit(filter)
+            selection = filter.id
+            return true
+        } catch {
+            self.error = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription)
+            return false
+        }
     }
+
+    private func remove(_ filter: ClipFilter) {
+        do { try session.commitRemoval(filter); selection = nil }
+        catch { self.error = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Removed", message: error.localizedDescription) }
+    }
+
 }
 
 private struct TrackEffectParametersSheet: View {
     let kinds: [ClipFilterKind]
     @State var filter: ClipFilter
     let adding: Bool
-    let save: (ClipFilter) -> Void
+    let save: (ClipFilter) throws -> Void
+    @State private var failure: ApplicationMessageDescriptor?
     let cancel: () -> Void
 
     var body: some View {
@@ -293,10 +320,14 @@ private struct TrackEffectParametersSheet: View {
                 filter.enabled = enabled
             }
             NativeModalActions(helpTopic: .filters, primaryTitle: adding ? "Add" : "Apply", primaryEnabled: true,
-                cancel: cancel, primary: { save(filter) })
+                cancel: cancel, primary: {
+                    do { try filter.validate(); try save(filter) }
+                    catch { failure = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription) }
+                })
         }
         .padding(EditorTheme.dialogPadding).frame(width: 620)
-        .pendingQuitDraft(filter, validate: { try filter.validate() }, apply: { save(filter) })
+        .applicationMessage(failure) { failure = nil }
+        .pendingQuitDraft(filter, validate: { try filter.validate() }, apply: { try save(filter) })
     }
 }
 
