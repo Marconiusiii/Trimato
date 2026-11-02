@@ -152,6 +152,27 @@ struct TrackEffectsTests {
         #expect(!controller.document.hasUnsavedChanges)
     }
 
+    @Test func trackPreviewEditPointsIncludeGapsAndExcludeOtherTracks() throws {
+        var (project, _, _, source) = try fixture()
+        let trackID = project.createTrack(kind: .audio, name: "Music")
+        _ = try project.append(asset: source, toTrack: trackID)
+        _ = try project.append(asset: source, toTrack: trackID)
+        let index = try #require(project.tracks.firstIndex { $0.id == trackID })
+        project.tracks[index].clips[0].timelineStart = ProjectTime(seconds: 8)
+        project.tracks[index].clips[1].timelineStart = ProjectTime(seconds: 16)
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let session = TrackEffectsSession(controller: controller, track: project.tracks[index])
+        session.set(eq(3))
+        let preview = try session.previewProject()
+        let points = ProjectPlayerViewModel.editPoints(in: preview, trackID: trackID)
+        #expect(points.map(\.time.seconds) == [0, 8, 12, 16, 20])
+        #expect(points.filter { $0.hasAudio }.count == 4)
+        #expect(points.first { $0.time.seconds == 8 }?.spokenName == "Audio edit point: Take")
+        let displayedBoundaries = ProjectPlayerViewModel.editPoints(in: session.baseline, trackID: trackID)
+            .filter { $0.hasAudio || $0.hasVideo }.map(\.time)
+        #expect(displayedBoundaries == points.filter { $0.hasAudio || $0.hasVideo }.map(\.time))
+    }
+
     @Test func staleSessionAndIncompatibleEffectsCannotPartiallyApply() throws {
         let (project, trackID, _, _) = try fixture()
         let controller = ProjectController(document: ProjectDocument(project: project))
@@ -276,6 +297,41 @@ struct TrackEffectsTests {
         #expect(prepared.timelineClip(id: id)?.audioSettings == audio)
         #expect(prepared.timelineClip(id: id)?.segments == segments)
         #expect(prepared.timelineClip(id: id)?.filters == filters)
+    }
+
+    @Test func trackMarkedPlaybackUsesClipBoundsWithoutEnablingMixerLoop() async throws {
+        let helper = AudioEditorRevisionTests()
+        let url = try helper.fixture(duration: 1) { Float(0.04 * sin(2 * .pi * 100 * $0)) }
+        defer { try? FileManager.default.removeItem(at: url) }
+        var record = asset()
+        record.duration = ProjectTime(seconds: 1)
+        record.sourceEdit = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: record.duration))]
+        var project = TrimatoProject()
+        project.media = [record]
+        _ = try project.append(asset: record)
+        let player = ProjectPlayerViewModel()
+        player.scopeKeyboardCommands(to: { false })
+        defer { player.stopMixerPlayback(); player.cancelPreparation() }
+        player.prepare(project: project, mediaURLs: [record.id: url])
+        for _ in 0..<200 {
+            if !player.isPreparing { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(player.canControlPlayback)
+        player.stageInsertionPlayhead(ProjectTime(seconds: 0.2), duration: project.duration)
+        player.markIn()
+        player.stageInsertionPlayhead(ProjectTime(seconds: 0.8), duration: project.duration)
+        player.markOut()
+        player.setPlaysCuttingBoardRange(true)
+        let item = try #require(player.player.currentItem)
+        #expect(player.playsCuttingBoardRange)
+        #expect(!player.mixerLoopEnabled)
+        #expect(abs(item.reversePlaybackEndTime.seconds - 0.2) < 0.001)
+        #expect(abs(item.forwardPlaybackEndTime.seconds - 0.8) < 0.001)
+        player.clearOut()
+        #expect(!player.playsCuttingBoardRange)
+        #expect(!item.forwardPlaybackEndTime.isValid)
+        #expect(!item.reversePlaybackEndTime.isValid)
     }
 
     @Test func trackEffectsRenderOnceInPreviewAndExport() async throws {

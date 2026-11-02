@@ -64,6 +64,10 @@ struct TrackCuttingBoardView: View {
     @State private var adding = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
+    @AppStorage(AppPreferenceKey.showAudioWaveforms) private var showAudioWaveforms = false
+    @AppStorage(AppPreferenceKey.accentColor) private var accentChoice = EditorAccent.teal
+    @State private var waveformSamples: [Float] = []
+    @State private var waveformLoading = false
 
     private var selected: ClipFilter? { session.filters.first { $0.id == selection } }
     private var available: [ClipFilterKind] {
@@ -71,69 +75,67 @@ struct TrackCuttingBoardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(session.track.name) — Track Cutting Board")
-                .font(.title2)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if session.track.kind == .video {
-                        VideoPlayerView(player: player.player).frame(height: 180)
-                    }
-                    if player.isPreparing {
-                        ProgressView("Preparing Track", value: player.preparationProgress ?? 0)
-                        Button("Cancel Preparation") { player.cancelPreparation() }
-                    }
-                    if let message = player.errorMessage {
-                        Text(message).textSelection(.enabled)
-                        Button("Retry Preview", action: preparePreview)
-                    } else if player.preparationWasCancelled {
-                        Button("Prepare Preview", action: preparePreview)
-                    }
-                    MixerPlaybackControls(player: player, play: player.toggleMixerPlayback)
-                    Button("Jump to Time…") { jumpInput = player.prepareJumpToTime() }
-                        .disabled(!player.canControlPlayback)
-                    HStack {
-                        Button("Previous Edit Point", action: player.goToPreviousEdit)
-                        Button("Next Edit Point", action: player.goToNextEdit)
-                        Button("Reverse Playback", action: player.pressJ)
-                        Button("Forward Playback", action: player.pressL)
-                    }.disabled(!player.canControlPlayback)
+        VStack(alignment: .leading, spacing: 8) {
+            CuttingBoardLayout(heading: "\(session.track.name) — Track Cutting Board", compact: true) {
+                previewArea
+            } controls: {
+                playbackArea
+            }
+            TabView {
+                markerControls.padding(8).tabItem { Text("Markers") }
+            }
+            .frame(height: 170)
+            .padding(.horizontal, 20)
+            VStack(alignment: .leading, spacing: 12) {
+                if player.isPreparing {
+                    ProgressView("Preparing Track", value: player.preparationProgress ?? 0)
+                    Button("Cancel Preparation") { player.cancelPreparation() }
                 }
-            }
-            .frame(maxHeight: 380)
-            Text("Track Clips").font(.headline)
-            Table(session.track.sortedClips) {
-                TableColumn("Clip", value: \.displayName)
-                TableColumn("Start") { clip in Text(ProjectTimecodeFormatter.string(clip.timelineStart)) }
-                TableColumn("Duration") { clip in Text(ProjectTimecodeFormatter.string(clip.duration)) }
-            }.frame(minHeight: 80, idealHeight: 100)
-            Text("Track Effects").font(.headline)
-            Table(session.filters, selection: $selection) {
-                TableColumn("Effect") { filter in Text(filter.kind.title) }
-                TableColumn("Status") { filter in Text(filter.enabled ? "Enabled" : "Disabled") }
-            }.frame(minHeight: 90, idealHeight: 110)
-            HStack {
-                Button("Add Effect…") { player.stopMixerPlayback(); adding = true }
-                    .disabled(available.isEmpty)
-                Button("Edit Effect…") { player.stopMixerPlayback(); editing = selected }
-                    .disabled(selected == nil)
-                Button(selected?.enabled == false ? "Enable Effect" : "Disable Effect") {
-                    if var filter = selected { filter.enabled.toggle(); session.set(filter) }
-                }.disabled(selected == nil)
-                Button("Remove Effect") { if let filter = selected { session.remove(filter); selection = nil } }
-                    .disabled(selected == nil)
-            }
-            HStack {
-                Button("Reapply Selected Effect") { if let filter = selected { session.set(filter) } }
-                    .disabled(selected == nil)
-                Button("Reapply All Effects") { session.reapplyAll() }
-                    .disabled(session.filters.isEmpty)
-            }
-            NativeModalActions(helpTopic: .filters, primaryTitle: "Apply Track Effects", primaryEnabled: session.hasChanges,
-                cancel: close, primary: apply)
+                if let message = player.errorMessage {
+                    Text(message).textSelection(.enabled)
+                    Button("Retry Preview", action: preparePreview)
+                } else if player.preparationWasCancelled {
+                    Button("Prepare Preview", action: preparePreview)
+                }
+                Text("Track Effects").font(.headline)
+                Table(session.filters, selection: $selection) {
+                    TableColumn("Effect") { filter in Text(filter.kind.title) }
+                    TableColumn("Status") { filter in Text(filter.enabled ? "Enabled" : "Disabled") }
+                }.frame(minHeight: 90, idealHeight: 110)
+                    .accessibilityLabel("Track Effects")
+                HStack {
+                    Button("Add Effect…") { player.stopMixerPlayback(); adding = true }
+                        .disabled(available.isEmpty)
+                    Button("Edit Effect…") { player.stopMixerPlayback(); editing = selected }
+                        .disabled(selected == nil)
+                    Button(selected?.enabled == false ? "Enable Effect" : "Disable Effect") {
+                        if var filter = selected { filter.enabled.toggle(); session.set(filter) }
+                    }.disabled(selected == nil)
+                    Button("Remove Effect") { if let filter = selected { session.remove(filter); selection = nil } }
+                        .disabled(selected == nil)
+                }
+                HStack {
+                    Button("Reapply Selected Effect") { if let filter = selected { session.set(filter) } }
+                        .disabled(selected == nil)
+                    Button("Reapply All Effects") { session.reapplyAll() }
+                        .disabled(session.filters.isEmpty)
+                }
+                NativeModalActions(helpTopic: .filters, primaryTitle: "Apply Track Effects", primaryEnabled: session.hasChanges,
+                    cancel: close, primary: apply)
+            }.padding(.horizontal, 20).padding(.bottom, 12)
         }
-        .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 680, idealWidth: 760, minHeight: 660, idealHeight: 840)
+        .focusedObject(player)
+        .toolbar {
+            ToolbarItemGroup {
+                Group {
+                    Button("Go to start", systemImage: "backward.end.fill", action: player.goToStart)
+                    Button("Previous edit point", systemImage: "chevron.left.2", action: player.goToPreviousEdit)
+                    Button("Next edit point", systemImage: "chevron.right.2", action: player.goToNextEdit)
+                    Button("Go to end", systemImage: "forward.end.fill", action: player.goToEnd)
+                }.disabled(!player.canControlPlayback)
+            }
+        }
         .interactiveDismissDisabled(session.hasChanges)
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
@@ -157,6 +159,97 @@ struct TrackCuttingBoardView: View {
         .onChange(of: session.filters) { preparePreview() }
         .onChange(of: session.changedKinds) { preparePreview() }
         .onDisappear { session.unregisterQuitDraft(); player.stopMixerPlayback(); player.cancelPreparation() }
+    }
+
+    private struct WaveformRequest: Equatable {
+        let item: ObjectIdentifier?
+        let enabled: Bool
+    }
+
+    private var previewArea: some View {
+        ZStack {
+            EditorTheme.workspace
+            if session.track.kind == .video {
+                VideoPlayerView(player: player.player).accessibilityHidden(true)
+            } else if showAudioWaveforms {
+                AudioWaveformView(samples: waveformSamples, isLoading: waveformLoading)
+            }
+        }
+        .frame(minWidth: 640, minHeight: 120, maxHeight: 240)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(EditorTheme.separator).frame(height: 1).accessibilityHidden(true)
+        }
+        .task(id: WaveformRequest(item: player.player.currentItem.map(ObjectIdentifier.init), enabled: showAudioWaveforms)) {
+            waveformSamples = []
+            guard showAudioWaveforms, session.track.kind == .audio,
+                  let asset = player.waveformAsset() else { return }
+            waveformLoading = true
+            defer { waveformLoading = false }
+            do {
+                let waveform = try await AudioWaveformAnalyzer.analyzeProject(asset: asset, audioMix: nil)
+                try Task.checkCancellation()
+                waveformSamples = waveform.samples
+            } catch { }
+        }
+    }
+
+    private var markerControls: some View {
+        GroupBox("Markers") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Mark In", action: player.markIn)
+                    Text("In: \(player.inMarkerDisplay)").monospacedDigit()
+                    Button("Clear In", action: player.clearIn).disabled(player.inMarker == nil)
+                }
+                HStack {
+                    Button("Mark Out", action: player.markOut)
+                    Text("Out: \(player.outMarkerDisplay)").monospacedDigit()
+                    Button("Clear Out", action: player.clearOut).disabled(player.outMarker == nil)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.disabled(!player.canControlPlayback)
+    }
+
+    private var playbackArea: some View {
+        VStack(spacing: 10) {
+            TrackCuttingBoardPlayhead(player: player, points: ProjectPlayerViewModel.editPoints(in: session.baseline, trackID: session.track.id), markers: session.track.markers)
+                .disabled(!player.canControlPlayback)
+                .tint(EditorTheme.playhead)
+            Button { jumpInput = player.prepareJumpToTime() } label: {
+                VStack(spacing: 2) {
+                    ProjectLiveTimecode(clock: player.playbackClock, showingFrames: player.showingFrames)
+                        .editorFont(.title1, design: .monospaced, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(EditorTheme.accent(for: accentChoice))
+                    Text(player.showingFrames ? "Frames" : "Timecode")
+                        .editorFont(.caption1, design: .monospaced)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Track timecode")
+            .accessibilityValue(player.accessibilityTimecodeLabel)
+            .disabled(!player.canControlPlayback)
+            CuttingBoardPlaybackControls(
+                enabled: player.canControlPlayback, isPlaying: player.isPlaying,
+                waitingForPreview: false, playbackRate: player.playbackRate,
+                canPlayRange: player.exportRange != nil && player.canControlPlayback,
+                playsRange: Binding(get: { player.playsCuttingBoardRange }, set: player.setPlaysCuttingBoardRange),
+                identifier: "trimato.track-editor.playback",
+                stepBackward: { player.stepBackward() }, skipBackward: player.seekBackward,
+                togglePlayback: {
+                    if player.playsCuttingBoardRange { player.togglePlayback() }
+                    else { player.toggleMixerPlayback() }
+                }, skipForward: player.seekForward,
+                stepForward: { player.stepForward() })
+
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .background(EditorTheme.controlSurface)
     }
 
     private func preparePreview() {
@@ -204,5 +297,52 @@ private struct TrackEffectParametersSheet: View {
         }
         .padding(EditorTheme.dialogPadding).frame(width: 620)
         .pendingQuitDraft(filter, validate: { try filter.validate() }, apply: { save(filter) })
+    }
+}
+
+// Only this view observes the live clock; effect controls remain stable during playback.
+private struct TrackCuttingBoardPlayhead: View {
+    @AppStorage(AppPreferenceKey.timecodeFeedback) private var feedback = TimecodeFeedback.whenStopped
+    let player: ProjectPlayerViewModel
+    let points: [ProjectEditPoint]
+    let markers: [TimelineMarker]
+    @ObservedObject private var clock: ProjectPlaybackClock
+
+    init(player: ProjectPlayerViewModel, points: [ProjectEditPoint], markers: [TimelineMarker]) {
+        self.player = player
+        self.points = points
+        self.markers = markers
+        self.clock = player.playbackClock
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            NativePlayheadSlider(value: Binding(get: {
+                player.duration.isPositive ? clock.time.seconds / player.duration.seconds : 0
+            }, set: player.seek(toFraction:)), step: player.playbackFractionStep,
+                label: "Track playhead", identifier: "trimato.track-editor.playhead",
+                spokenValue: { fraction in
+                    player.isPlaying
+                        ? player.spokenTimecode(at: ProjectTime(seconds: fraction * player.duration.seconds))
+                        : player.playheadAccessibilityValue
+                }, feedback: feedback, isMoving: { player.isPlayheadMoving },
+                announcesValueChanges: { player.announcesPlayheadValueChanges })
+            Canvas { context, size in
+                let boundaries = points.filter { $0.hasAudio || $0.hasVideo }.map(\.time)
+                for time in boundaries where player.duration.isPositive {
+                    let fraction = min(1, max(0, time.seconds / player.duration.seconds))
+                    let x = 8 + max(0, size.width - 16) * fraction
+                    context.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: 8)), with: .color(.secondary))
+                }
+            }
+            .frame(height: 8)
+            .offset(y: -8)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            ProjectMarkerIndicators(markers: markers, duration: player.duration)
+                .frame(height: 12)
+                .offset(y: -9)
+        }
+        .padding(.top, 8)
     }
 }

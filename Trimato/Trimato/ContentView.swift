@@ -37,22 +37,11 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let editorHeading {
-                Text(editorHeading)
-                    .editorFont(.title2)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(EditorTheme.controlSurface)
-            }
+        CuttingBoardLayout(heading: editorHeading, compact: compact) {
             videoArea
+        } controls: {
             controlsArea
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minWidth: 640, minHeight: compact ? 280 : 480)
-        .background(EditorTheme.workspace)
         .editorAppearance()
         .focusedObject(viewModel)
         .toolbar {
@@ -209,81 +198,18 @@ struct ContentView: View {
     }
 
     private var playbackControls: some View {
-        GroupBox {
-            VStack(spacing: 8) {
-                speedBadge
-
-                HStack(spacing: EditorTheme.actionSpacing) {
-                    Button { viewModel.stepBackward() } label: {
-                        Image(systemName: "backward.frame.fill").font(.system(size: 17, weight: .medium)).frame(width: 28, height: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!viewModel.hasMedia)
-                    .accessibilityLabel("Step backward one frame")
-
-                    Button { viewModel.seekBackward() } label: {
-                        Image(systemName: "gobackward.10").font(.system(size: 17, weight: .medium)).frame(width: 28, height: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!viewModel.hasMedia)
-                    .accessibilityLabel("Skip back 10 seconds")
-
-                    Button { viewModel.togglePlayPause() } label: {
-                        Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 22, weight: .semibold))
-                            .frame(width: 32, height: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!viewModel.hasMedia)
-                    .accessibilityLabel(viewModel.waitingForClipPreview ? "Cancel pending playback" : viewModel.isPlaying ? "Pause" : "Play")
-
-                    Button { viewModel.seekForward() } label: {
-                        Image(systemName: "goforward.10").font(.system(size: 17, weight: .medium)).frame(width: 28, height: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!viewModel.hasMedia)
-                    .accessibilityLabel("Skip forward 10 seconds")
-
-                    Button { viewModel.stepForward() } label: {
-                        Image(systemName: "forward.frame.fill").font(.system(size: 17, weight: .medium)).frame(width: 28, height: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!viewModel.hasMedia)
-                    .accessibilityLabel("Step forward one frame")
-                }
-                .foregroundStyle(EditorTheme.accent(for: accentChoice))
-                .disabled(!viewModel.hasMedia || viewModel.isExporting || viewModel.isApplyingEdit)
-                .padding(.bottom, 8)
-                Toggle("Play In–Out Range", isOn: Binding(
-                    get: { viewModel.playsInOutRange }, set: viewModel.setPlaysInOutRange))
-                    .toggleStyle(.checkbox)
-                    .disabled(!viewModel.canPlayInOutRange || !canNavigateTimeline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.top, 4)
-        } label: {
-            Text("Playback").accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Playback")
-        .accessibilityIdentifier("trimato.clip-editor.playback")
+        CuttingBoardPlaybackControls(
+            enabled: viewModel.hasMedia && !viewModel.isExporting && !viewModel.isApplyingEdit,
+            isPlaying: viewModel.isPlaying, waitingForPreview: viewModel.waitingForClipPreview,
+            playbackRate: Float(viewModel.playbackRate),
+            canPlayRange: viewModel.canPlayInOutRange && canNavigateTimeline,
+            playsRange: Binding(get: { viewModel.playsInOutRange }, set: viewModel.setPlaysInOutRange),
+            identifier: "trimato.clip-editor.playback",
+            stepBackward: viewModel.stepBackward, skipBackward: viewModel.seekBackward,
+            togglePlayback: viewModel.togglePlayPause, skipForward: viewModel.seekForward,
+            stepForward: viewModel.stepForward)
     }
 
-    @ViewBuilder
-    private var speedBadge: some View {
-        if viewModel.isPlaying, viewModel.playbackRate != 1.0 {
-            Text(viewModel.playbackRate < 0
-                 ? "← \(Int(abs(viewModel.playbackRate)))×"
-                 : "\(Int(viewModel.playbackRate))× →")
-                .editorFont(.caption1, design: .monospaced, weight: .medium)
-                .foregroundStyle(EditorTheme.secondaryText)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(EditorTheme.raisedSurface, in: Capsule())
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 struct ClipExportControlsView: View {

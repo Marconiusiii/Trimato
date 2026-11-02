@@ -244,8 +244,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     @Published private(set) var playheadAccessibilityValue = AppPreferences.playheadValue(AppPreferences.spokenTimecode(seconds: 0, frameRate: 30))
     @Published private(set) var showingFrames = AppPreferences.timecodeStyle == .frames
     @Published private(set) var playbackRate: Float = 0
-    @Published private(set) var inMarker: ProjectTime? { didSet { refreshMixerLoop() } }
-    @Published private(set) var outMarker: ProjectTime? { didSet { refreshMixerLoop() } }
+    @Published private(set) var inMarker: ProjectTime? { didSet { refreshMixerLoop(); updateCuttingBoardPlaybackBounds() } }
+    @Published private(set) var outMarker: ProjectTime? { didSet { refreshMixerLoop(); updateCuttingBoardPlaybackBounds() } }
 
     @Published private(set) var authoringPlaybackID: UUID?
 
@@ -616,6 +616,7 @@ final class ProjectPlayerViewModel: ObservableObject {
                 mixProcessors = result.mixProcessors
                 mixBindings = result.mixBindings
                 player.replaceCurrentItem(with: item)
+                updateCuttingBoardPlaybackBounds()
                 updateMix(project: latestMixProject ?? project, refreshEnvelopes: true)
                 await player.seek(
                     to: boundedInitialTime.cmTime,
@@ -908,6 +909,20 @@ final class ProjectPlayerViewModel: ObservableObject {
         }
     }
 
+    @Published private(set) var playsCuttingBoardRange = false
+
+    func setPlaysCuttingBoardRange(_ enabled: Bool) {
+        playsCuttingBoardRange = enabled && exportRange != nil
+        updateCuttingBoardPlaybackBounds()
+    }
+
+    private func updateCuttingBoardPlaybackBounds() {
+        if playsCuttingBoardRange && exportRange == nil { playsCuttingBoardRange = false }
+        let range = playsCuttingBoardRange ? exportRange : nil
+        player.currentItem?.forwardPlaybackEndTime = range?.end.cmTime ?? .invalid
+        player.currentItem?.reversePlaybackEndTime = range?.start.cmTime ?? .invalid
+    }
+
     @Published private(set) var mixerLoopEnabled = false
     private var mixerLoopObserver: Any?
     private var mixerRestartTask: Task<Void, Never>?
@@ -996,6 +1011,13 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func togglePlayback() {
         guard canControlPlayback else { return }
+        if playsCuttingBoardRange, !isPlaying, let range = exportRange {
+            let position = player.currentTime().seconds
+            if position < range.start.seconds || VideoPlayerViewModel.shouldRestartPlayback(position: position, end: range.end.seconds) {
+                restartMixerPlayback(at: range.start)
+                return
+            }
+        }
         cancelFrameStepping()
         if captionPlaybackSettlingTime != nil {
             resumeProjectPlaybackAfterCaptionSettles = true
