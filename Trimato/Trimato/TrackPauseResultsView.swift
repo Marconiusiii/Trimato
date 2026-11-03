@@ -10,6 +10,8 @@ struct TrackPauseResultsView: View {
     let milliseconds: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var drafts: [TrackPauseDraft]
+    @State private var timeEditor: TrackPauseTimeRequest?
+    @State private var restoreTimeFocus: (() -> Void)?
     @State private var candidate: TrackSilenceEdit?
     @State private var failure: TrackSilenceNotice?
     @State private var previewRequested = false
@@ -105,6 +107,23 @@ struct TrackPauseResultsView: View {
         .sheet(item: $failure, onDismiss: { focusGenerate() }) { notice in
             TrackSilenceNoticeView(notice: notice)
         }
+        .sheet(item: $timeEditor, onDismiss: {
+            let restore = restoreTimeFocus
+            restoreTimeFocus = nil
+            Task { @MainActor in
+                await Task.yield()
+                restore?()
+            }
+        }) { request in
+            TrackPauseTimeEditor(request: request, frames: frames) { value in
+                guard let index = drafts.firstIndex(where: { $0.id == request.draftID }) else { return }
+                let previous = request.isIn ? drafts[index].inText : drafts[index].outText
+                guard previous != value else { return }
+                if request.isIn { drafts[index].inText = value }
+                else { drafts[index].outText = value }
+                invalidatePreview()
+            }
+        }
         .onAppear {
             preview.scopeKeyboardCommands(to: { false })
             pausePreview.scopeKeyboardCommands(to: { false })
@@ -150,7 +169,12 @@ struct TrackPauseResultsView: View {
                 guard let index = drafts.firstIndex(where: { $0.id == draft.id }) else { return }
                 drafts[index] = draft
                 invalidatePreview()
-            }, audition: audition)
+            }, audition: audition, editTime: { request in
+                preview.stopMixerPlayback()
+                pausePreview.stopMixerPlayback()
+                restoreTimeFocus = request.restoreFocus
+                timeEditor = request
+            })
             .frame(minHeight: 160, idealHeight: 240)
     }
 
@@ -246,5 +270,57 @@ struct TrackPauseResultsView: View {
         let tracks = edit.affectedTrackIDs.count
         let trackWord = tracks == 1 ? "track" : "tracks"
         return "\(count) \(pauseWord) selected; \(seconds) \(secondWord) removed from \(tracks) \(trackWord)."
+    }
+}
+
+struct TrackPauseTimeRequest: Identifiable {
+    let id = UUID()
+    let draftID: Int
+    let isIn: Bool
+    let value: String
+    let restoreFocus: () -> Void
+
+    var title: String { "Pause \(draftID + 1) \(isIn ? "In" : "Out")" }
+}
+
+struct TrackPauseTimeEditor: View {
+    let request: TrackPauseTimeRequest
+    let frames: Bool
+    let save: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var value: String
+    @FocusState private var fieldFocused: Bool
+    @AccessibilityFocusState private var voiceOverFocused: Bool
+
+    init(request: TrackPauseTimeRequest, frames: Bool, save: @escaping (String) -> Void) {
+        self.request = request
+        self.frames = frames
+        self.save = save
+        _value = State(initialValue: request.value)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(request.title)
+                .font(EditorTheme.dialogTitle)
+                .accessibilityAddTraits(.isHeader)
+            Form {
+                TextField(frames ? "Frame" : "Timecode", text: $value)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($fieldFocused)
+                    .accessibilityFocused($voiceOverFocused)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save(value); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(EditorTheme.dialogPadding)
+        .frame(width: 360)
+        .task {
+            fieldFocused = true
+            voiceOverFocused = true
+        }
     }
 }

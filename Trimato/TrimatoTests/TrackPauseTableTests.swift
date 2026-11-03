@@ -11,6 +11,7 @@ struct TrackPauseTableTests {
         @Published var drafts: [TrackPauseDraft]
         @Published var previewEnabled = true
         var auditioned: Int?
+        var editRequest: TrackPauseTimeRequest?
         init() {
             var project = TrimatoProject()
             project.tracks = [TimelineTrack(name: "Audio", kind: .audio, clips: [TimelineClip(assetID: UUID(), name: "Take",
@@ -29,12 +30,12 @@ struct TrackPauseTableTests {
                 changed: { draft in
                     harness.drafts[draft.id] = draft
                     harness.previewEnabled = false
-                }, audition: { harness.auditioned = $0 })
+                }, audition: { harness.auditioned = $0 }, editTime: { harness.editRequest = $0 })
         }
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
-    @Test func timeButtonsOpenEditorsAndAcceptCancelAndTab() async throws {
+    @Test func timeButtonsRequestModalEditingWithoutChangingCells() async throws {
         let harness = Harness()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 300),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -56,56 +57,32 @@ struct TrackPauseTableTests {
             for column in [1, 2] {
                 let cell = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)
                 let button = try #require(cell.subviews.first as? NSButton)
-                let label = try #require(button.accessibilityLabel())
-                #expect(label.hasPrefix("Pause \(row + 1) \(column == 1 ? "In" : "Out"), "))
-                #expect(labels.insert(label).inserted)
+                #expect(button.title.hasPrefix("Pause \(row + 1), "))
+                #expect(button.accessibilityLabel() == button.title)
+                #expect(button.accessibilityHelp() == nil)
+                #expect(button.toolTip == nil)
+                #expect(labels.insert("\(column):\(button.title)").inserted)
                 #expect(cell.subviews.count == 1)
             }
         }
         let cell = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTableCellView)
         let timeButton = try #require(cell.subviews.first as? NSButton)
-        // Activate the actual button; the test does not force focus into an editor.
         timeButton.performClick(nil)
-        let field = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
-        let editor = try #require(field.currentEditor() as? NSTextView)
-        #expect(timeButton.isHidden)
-        #expect(window.firstResponder === editor)
-        #expect(editor.selectedRange().length == (field.stringValue as NSString).length)
-        editor.insertText("00:00:01.250", replacementRange: editor.selectedRange())
-        #expect(harness.drafts[0].inText == "00:00:01.000")
-        // Unrelated table updates must not replace the active editor.
-        harness.previewEnabled = false
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(field.currentEditor() === editor)
-        #expect(editor.selectedRange().location == 12)
-        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        #expect(harness.drafts[0].inText == "00:00:01.250")
-        #expect(timeButton.title == "00:00:01.250")
+        let request = try #require(harness.editRequest)
+        #expect(request.draftID == 0)
+        #expect(request.isIn)
+        #expect(request.value == "00:00:01.000")
+        #expect(request.title == "Pause 1 In")
+        #expect(cell.subviews.count == 1)
         #expect(!timeButton.isHidden)
-        #expect(field.superview == nil)
+        #expect(harness.drafts[0].inText == "00:00:01.000")
+        request.restoreFocus()
         #expect(window.firstResponder === timeButton)
-
-        harness.previewEnabled = true
-        timeButton.performClick(nil)
-        let cancelField = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
-        let cancelEditor = try #require(cancelField.currentEditor() as? NSTextView)
-        cancelEditor.insertText("00:00:01.750", replacementRange: cancelEditor.selectedRange())
-        cancelEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        #expect(harness.drafts[0].inText == "00:00:01.250")
-        #expect(timeButton.title == "00:00:01.250")
-        #expect(harness.previewEnabled)
-        #expect(window.firstResponder === timeButton)
-
-        timeButton.performClick(nil)
-        let tabField = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
-        let tabEditor = try #require(tabField.currentEditor() as? NSTextView)
-        tabEditor.insertText("00:00:01.500", replacementRange: tabEditor.selectedRange())
-        tabEditor.doCommand(by: #selector(NSResponder.insertTab(_:)))
-        #expect(harness.drafts[0].inText == "00:00:01.500")
-        #expect(!harness.previewEnabled)
-        #expect(tabField.superview == nil)
-        #expect(window.firstResponder !== tabEditor)
-        #expect(window.firstResponder !== timeButton)
+        let outCell = try #require(table.view(atColumn: 2, row: 1, makeIfNecessary: true) as? NSTableCellView)
+        let outButton = try #require(outCell.subviews.first as? NSButton)
+        outButton.performClick(nil)
+        #expect(harness.editRequest?.title == "Pause 2 Out")
+        #expect(harness.editRequest?.value == "00:00:06.000")
         let checkCell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView)
         let checkbox = try #require(checkCell.subviews.first as? NSButton)
         #expect(checkbox.title == "Trim pause 2")
