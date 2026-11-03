@@ -34,7 +34,7 @@ struct TrackPauseTableTests {
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
-    @Test func nativeFieldsAreEditableAccessibleAndKeepTheirEditorAcrossUpdates() async throws {
+    @Test func timeButtonsOpenEditorsAndAcceptCancelAndTab() async throws {
         let harness = Harness()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 300),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -54,50 +54,58 @@ struct TrackPauseTableTests {
         var labels: Set<String> = []
         for row in 0..<2 {
             for column in [1, 2] {
-                let field = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
-                #expect(field.isEditable && field.isSelectable && field.isEnabled)
-                // Resolve the field through the table's public accessibility hierarchy,
-                // rather than inspecting the implementation's NSTextFieldCell directly.
-                // AppKit's table accessibility proxies do not conform to the Swift
-                // NSAccessibilityProtocol; read their public accessibility attributes.
-                let accessibleRows = try #require(table.accessibilityAttributeValue(.rows) as? [NSObject])
-                let accessibleRow = try #require(accessibleRows.dropFirst(row).first)
-                let children = try #require(accessibleRow.accessibilityAttributeValue(.children) as? [NSObject])
-                let accessibleColumn = try #require(children.dropFirst(column).first)
-                let accessibleField: NSObject
-                if accessibleColumn.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue {
-                    accessibleField = accessibleColumn
-                } else {
-                    let contents = try #require(accessibleColumn.accessibilityAttributeValue(.children) as? [NSObject])
-                    accessibleField = try #require(contents.first {
-                        $0.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue
-                    })
-                }
-                #expect(accessibleField.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue)
-                #expect(accessibleField.accessibilityIsAttributeSettable(.value))
-                #expect(accessibleField.accessibilityAttributeValue(.roleDescription) as? String == NSAccessibility.Role.textField.description(with: nil))
-                let label = try #require(field.accessibilityLabel())
-                #expect(label == "Pause \(row + 1) \(column == 1 ? "In" : "Out")")
+                let cell = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)
+                let button = try #require(cell.subviews.first as? NSButton)
+                let label = try #require(button.accessibilityLabel())
+                #expect(label.hasPrefix("Pause \(row + 1) \(column == 1 ? "In" : "Out"), "))
                 #expect(labels.insert(label).inserted)
+                #expect(cell.subviews.count == 1)
             }
         }
-        let field = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
-        try #require(window.makeFirstResponder(field))
+        let cell = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTableCellView)
+        let timeButton = try #require(cell.subviews.first as? NSButton)
+        // Activate the actual button; the test does not force focus into an editor.
+        timeButton.performClick(nil)
+        let field = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
         let editor = try #require(field.currentEditor() as? NSTextView)
-        editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+        #expect(timeButton.isHidden)
+        #expect(window.firstResponder === editor)
+        #expect(editor.selectedRange().length == (field.stringValue as NSString).length)
         editor.insertText("00:00:01.250", replacementRange: editor.selectedRange())
-        for _ in 0..<100 {
-            if harness.drafts[0].inText == "00:00:01.250" { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(harness.drafts[0].inText == "00:00:01.250")
+        #expect(harness.drafts[0].inText == "00:00:01.000")
+        // Unrelated table updates must not replace the active editor.
+        harness.previewEnabled = false
         try await Task.sleep(for: .milliseconds(50))
         #expect(field.currentEditor() === editor)
-        #expect(window.firstResponder === editor)
         #expect(editor.selectedRange().location == 12)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(harness.drafts[0].inText == "00:00:01.250")
+        #expect(timeButton.title == "00:00:01.250")
+        #expect(!timeButton.isHidden)
+        #expect(field.superview == nil)
+        #expect(window.firstResponder === timeButton)
+
+        harness.previewEnabled = true
+        timeButton.performClick(nil)
+        let cancelField = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
+        let cancelEditor = try #require(cancelField.currentEditor() as? NSTextView)
+        cancelEditor.insertText("00:00:01.750", replacementRange: cancelEditor.selectedRange())
+        cancelEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(harness.drafts[0].inText == "00:00:01.250")
+        #expect(timeButton.title == "00:00:01.250")
+        #expect(harness.previewEnabled)
+        #expect(window.firstResponder === timeButton)
+
+        timeButton.performClick(nil)
+        let tabField = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
+        let tabEditor = try #require(tabField.currentEditor() as? NSTextView)
+        tabEditor.insertText("00:00:01.500", replacementRange: tabEditor.selectedRange())
+        tabEditor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(harness.drafts[0].inText == "00:00:01.500")
         #expect(!harness.previewEnabled)
-        window.makeFirstResponder(table)
-        #expect(field.stringValue == "00:00:01.250")
+        #expect(tabField.superview == nil)
+        #expect(window.firstResponder !== tabEditor)
+        #expect(window.firstResponder !== timeButton)
         let checkCell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView)
         let checkbox = try #require(checkCell.subviews.first as? NSButton)
         #expect(checkbox.title == "Trim pause 2")

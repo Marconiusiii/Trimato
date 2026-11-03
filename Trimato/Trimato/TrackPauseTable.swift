@@ -50,6 +50,8 @@ struct TrackPauseTable: NSViewRepresentable {
         private var changed: ((TrackPauseDraft) -> Void)?
         private var audition: ((Int) -> Void)?
         private var previewEnabled = true
+        private weak var editingField: NSTextField?
+        private weak var editingButton: NSButton?
         private var font = NSFont.preferredFont(forTextStyle: .body)
 
         func update(from source: TrackPauseTable, table: NSTableView, scale: CGFloat) {
@@ -79,21 +81,6 @@ struct TrackPauseTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard drafts.indices.contains(row), let column = tableColumn else { return nil }
-            // Let the editable control itself be the column view. NSTableCellView's
-            // displayed-text outlet adds a separate cell presentation around the field.
-            if column.identifier.rawValue == "in" || column.identifier.rawValue == "out" {
-                let field = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTextField
-                    ?? NSTextField(string: "")
-                field.isEditable = true
-                field.isSelectable = true
-                field.isBezeled = true
-                field.bezelStyle = .roundedBezel
-                field.drawsBackground = true
-                field.delegate = self
-                field.identifier = column.identifier
-                configure(field, column: column.identifier.rawValue, draft: drafts[row])
-                return field
-            }
             let cell: NSTableCellView
             if let reused = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTableCellView {
                 cell = reused
@@ -102,6 +89,11 @@ struct TrackPauseTable: NSViewRepresentable {
                 cell.identifier = column.identifier
                 let control: NSControl
                 switch column.identifier.rawValue {
+                case "in", "out":
+                    let button = NSButton(title: "", target: self, action: #selector(editTime(_:)))
+                    button.bezelStyle = .rounded
+                    button.identifier = column.identifier
+                    control = button
                 case "trim":
                     control = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggle(_:)))
                 default:
@@ -122,17 +114,16 @@ struct TrackPauseTable: NSViewRepresentable {
         }
 
         private func configure(_ cell: NSView, column: String, draft: TrackPauseDraft) {
-            if let field = cell as? NSTextField {
-                let value = column == "in" ? draft.inText : draft.outText
-                if field.currentEditor() == nil, field.stringValue != value { field.stringValue = value }
-                field.tag = draft.id
-                field.font = font
-                field.setAccessibilityLabel("Pause \(draft.id + 1) \(column == "in" ? "In" : "Out")")
-                field.setAccessibilityIdentifier("trimato.silence.pause.\(draft.id).\(column)")
-            } else if let button = cell.subviews.first as? NSButton {
+            if let button = cell.subviews.first as? NSButton {
                 button.tag = draft.id
                 button.font = font
-                if column == "trim" {
+                if column == "in" || column == "out" {
+                    let label = "Pause \(draft.id + 1) \(column == "in" ? "In" : "Out")"
+                    let value = column == "in" ? draft.inText : draft.outText
+                    button.title = value
+                    button.setAccessibilityLabel("\(label), \(value)")
+                    button.setAccessibilityIdentifier("trimato.silence.pause.\(draft.id).\(column)")
+                } else if column == "trim" {
                     button.title = "Trim pause \(draft.id + 1)"
                     button.state = draft.included ? .on : .off
                 } else {
@@ -142,12 +133,89 @@ struct TrackPauseTable: NSViewRepresentable {
             }
         }
 
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField,
-                  let index = drafts.firstIndex(where: { $0.id == field.tag }) else { return }
-            if field.identifier?.rawValue == "in" { drafts[index].inText = field.stringValue }
-            else { drafts[index].outText = field.stringValue }
-            changed?(drafts[index])
+        @objc private func editTime(_ button: NSButton) {
+            // Finish any previous edit before opening another cell.
+            finishEditing(accept: true, restoreFocus: false)
+            guard let cell = button.superview as? NSTableCellView,
+                  let window = button.window else { return }
+            let field = NSTextField(string: button.title)
+            field.isEditable = true
+            field.isSelectable = true
+            field.isBezeled = true
+            field.bezelStyle = .roundedBezel
+            field.font = font
+            field.tag = button.tag
+            field.identifier = button.identifier
+            field.delegate = self
+            field.setAccessibilityLabel("Pause \(button.tag + 1) \(button.identifier?.rawValue == "in" ? "In" : "Out")")
+            field.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(field)
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+            button.isHidden = true
+            editingField = field
+            editingButton = button
+            window.makeFirstResponder(field)
+            field.cell?.setAccessibilityFocused(true)
+        }
+
+        private func finishEditing(accept: Bool, restoreFocus: Bool) {
+            guard let field = editingField, let button = editingButton else { return }
+            let value = field.stringValue
+            let window = field.window
+            editingField = nil
+            editingButton = nil
+            // Clear tracking before ending editing to avoid a second commit from the delegate.
+            if field.currentEditor() != nil { window?.makeFirstResponder(nil) }
+            field.removeFromSuperview()
+            button.isHidden = false
+            if accept, let index = drafts.firstIndex(where: { $0.id == field.tag }) {
+                let previous = field.identifier?.rawValue == "in" ? drafts[index].inText : drafts[index].outText
+                if previous != value {
+                    if field.identifier?.rawValue == "in" { drafts[index].inText = value }
+                    else { drafts[index].outText = value }
+                    if let cell = button.superview {
+                        configure(cell, column: field.identifier?.rawValue ?? "", draft: drafts[index])
+                    }
+                    changed?(drafts[index])
+                }
+            }
+            if restoreFocus {
+                window?.makeFirstResponder(button)
+                button.cell?.setAccessibilityFocused(true)
+            }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField, field === editingField else { return }
+            finishEditing(accept: true, restoreFocus: false)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard control === editingField else { return false }
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                finishEditing(accept: true, restoreFocus: true)
+            case #selector(NSResponder.cancelOperation(_:)):
+                finishEditing(accept: false, restoreFocus: true)
+            case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+                let button = editingButton
+                let window = control.window
+                finishEditing(accept: true, restoreFocus: false)
+                if let button {
+                    if selector == #selector(NSResponder.insertBacktab(_:)) {
+                        window?.selectKeyView(preceding: button)
+                    } else {
+                        window?.selectKeyView(following: button)
+                    }
+                    (window?.firstResponder as? NSView)?.setAccessibilityFocused(true)
+                }
+            default: return false
+            }
+            return true
         }
 
         @objc private func toggle(_ button: NSButton) {
