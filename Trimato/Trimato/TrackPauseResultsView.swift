@@ -289,8 +289,6 @@ struct TrackPauseTimeEditor: View {
     let save: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var value: String
-    @FocusState private var fieldFocused: Bool
-    @AccessibilityFocusState private var voiceOverFocused: Bool
 
     init(request: TrackPauseTimeRequest, frames: Bool, save: @escaping (String) -> Void) {
         self.request = request
@@ -307,8 +305,6 @@ struct TrackPauseTimeEditor: View {
             Form {
                 TextField(frames ? "Frame" : "Timecode", text: $value)
                     .textFieldStyle(.roundedBorder)
-                    .focused($fieldFocused)
-                    .accessibilityFocused($voiceOverFocused)
             }
             HStack {
                 Spacer()
@@ -318,9 +314,5 @@ struct TrackPauseTimeEditor: View {
         }
         .padding(EditorTheme.dialogPadding)
         .frame(width: 360)
-        .task {
-            fieldFocused = true
-            voiceOverFocused = true
-        }
     }
 }

@@ -62,9 +62,12 @@ struct TrackPauseTable: NSViewRepresentable {
             editTime = source.editTime
             previewEnabled = source.previewEnabled
             font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize * scale)
-            table.rowHeight = max(34, ceil(font.ascender - font.descender) + 16)
-            table.tableColumns[1].title = source.frames ? "In (Frames)" : "In (Timecode)"
-            table.tableColumns[2].title = source.frames ? "Out (Frames)" : "Out (Timecode)"
+            let rowHeight = max(34, ceil(font.ascender - font.descender) + 16)
+            if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
+            let inTitle = source.frames ? "In (Frames)" : "In (Timecode)"
+            let outTitle = source.frames ? "Out (Frames)" : "Out (Timecode)"
+            if table.tableColumns[1].title != inTitle { table.tableColumns[1].title = inTitle }
+            if table.tableColumns[2].title != outTitle { table.tableColumns[2].title = outTitle }
             if differentRows { table.reloadData() }
             else {
                 // Do not reload rows during typing: that would replace the active field editor.
@@ -116,19 +119,25 @@ struct TrackPauseTable: NSViewRepresentable {
 
         private func configure(_ cell: NSView, column: String, draft: TrackPauseDraft) {
             if let button = cell.subviews.first as? NSButton {
-                button.tag = draft.id
-                button.font = font
+                if button.tag != draft.id { button.tag = draft.id }
+                if button.font != font { button.font = font }
+                let title: String
                 if column == "in" || column == "out" {
                     let value = column == "in" ? draft.inText : draft.outText
-                    button.title = "Pause \(draft.id + 1), \(value)"
-                    button.setAccessibilityIdentifier("trimato.silence.pause.\(draft.id).\(column)")
+                    title = "Pause \(draft.id + 1), \(value)"
+                    let identifier = "trimato.silence.pause.\(draft.id).\(column)"
+                    if button.accessibilityIdentifier() != identifier {
+                        button.setAccessibilityIdentifier(identifier)
+                    }
                 } else if column == "trim" {
-                    button.title = "Trim pause \(draft.id + 1)"
-                    button.state = draft.included ? .on : .off
+                    title = "Trim pause \(draft.id + 1)"
+                    let state: NSControl.StateValue = draft.included ? .on : .off
+                    if button.state != state { button.state = state }
                 } else {
-                    button.title = "Preview Pause \(draft.id + 1)"
-                    button.isEnabled = previewEnabled
+                    title = "Preview Pause \(draft.id + 1)"
+                    if button.isEnabled != previewEnabled { button.isEnabled = previewEnabled }
                 }
+                if button.title != title { button.title = title }
             }
         }
 
