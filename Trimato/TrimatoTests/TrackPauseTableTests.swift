@@ -54,19 +54,34 @@ struct TrackPauseTableTests {
         var labels: Set<String> = []
         for row in 0..<2 {
             for column in [1, 2] {
-                let cell = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)
-                let field = try #require(cell.textField)
+                let field = try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
                 #expect(field.isEditable && field.isSelectable && field.isEnabled)
-                let accessibleField = try #require(field.cell as? NSTextFieldCell)
-                #expect(accessibleField.isAccessibilityElement())
-                #expect(accessibleField.accessibilityRole() == .textField)
+                // Resolve the field through the table's public accessibility hierarchy,
+                // rather than inspecting the implementation's NSTextFieldCell directly.
+                // AppKit's table accessibility proxies do not conform to the Swift
+                // NSAccessibilityProtocol; read their public accessibility attributes.
+                let accessibleRows = try #require(table.accessibilityAttributeValue(.rows) as? [NSObject])
+                let accessibleRow = try #require(accessibleRows.dropFirst(row).first)
+                let children = try #require(accessibleRow.accessibilityAttributeValue(.children) as? [NSObject])
+                let accessibleColumn = try #require(children.dropFirst(column).first)
+                let accessibleField: NSObject
+                if accessibleColumn.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue {
+                    accessibleField = accessibleColumn
+                } else {
+                    let contents = try #require(accessibleColumn.accessibilityAttributeValue(.children) as? [NSObject])
+                    accessibleField = try #require(contents.first {
+                        $0.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue
+                    })
+                }
+                #expect(accessibleField.accessibilityAttributeValue(.role) as? String == NSAccessibility.Role.textField.rawValue)
+                #expect(accessibleField.accessibilityIsAttributeSettable(.value))
+                #expect(accessibleField.accessibilityAttributeValue(.roleDescription) as? String == NSAccessibility.Role.textField.description(with: nil))
                 let label = try #require(field.accessibilityLabel())
                 #expect(label == "Pause \(row + 1) \(column == 1 ? "In" : "Out")")
                 #expect(labels.insert(label).inserted)
             }
         }
-        let cell = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTableCellView)
-        let field = try #require(cell.textField)
+        let field = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         try #require(window.makeFirstResponder(field))
         let editor = try #require(field.currentEditor() as? NSTextView)
         editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))

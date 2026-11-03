@@ -67,7 +67,7 @@ struct TrackPauseTable: NSViewRepresentable {
                 // Do not reload rows during typing: that would replace the active field editor.
                 for row in drafts.indices {
                     for column in table.tableColumns.indices {
-                        if let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTableCellView {
+                        if let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) {
                             configure(cell, column: table.tableColumns[column].identifier.rawValue, draft: drafts[row])
                         }
                     }
@@ -79,6 +79,21 @@ struct TrackPauseTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard drafts.indices.contains(row), let column = tableColumn else { return nil }
+            // Let the editable control itself be the column view. NSTableCellView's
+            // displayed-text outlet adds a separate cell presentation around the field.
+            if column.identifier.rawValue == "in" || column.identifier.rawValue == "out" {
+                let field = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTextField
+                    ?? NSTextField(string: "")
+                field.isEditable = true
+                field.isSelectable = true
+                field.isBezeled = true
+                field.bezelStyle = .roundedBezel
+                field.drawsBackground = true
+                field.delegate = self
+                field.identifier = column.identifier
+                configure(field, column: column.identifier.rawValue, draft: drafts[row])
+                return field
+            }
             let cell: NSTableCellView
             if let reused = tableView.makeView(withIdentifier: column.identifier, owner: self) as? NSTableCellView {
                 cell = reused
@@ -87,17 +102,6 @@ struct TrackPauseTable: NSViewRepresentable {
                 cell.identifier = column.identifier
                 let control: NSControl
                 switch column.identifier.rawValue {
-                case "in", "out":
-                    let field = NSTextField(string: "")
-                    field.isEditable = true
-                    field.isSelectable = true
-                    field.isBezeled = true
-                    field.bezelStyle = .roundedBezel
-                    field.drawsBackground = true
-                    field.delegate = self
-                    field.identifier = column.identifier
-                    cell.textField = field
-                    control = field
                 case "trim":
                     control = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggle(_:)))
                 default:
@@ -117,8 +121,8 @@ struct TrackPauseTable: NSViewRepresentable {
             return cell
         }
 
-        private func configure(_ cell: NSTableCellView, column: String, draft: TrackPauseDraft) {
-            if let field = cell.textField {
+        private func configure(_ cell: NSView, column: String, draft: TrackPauseDraft) {
+            if let field = cell as? NSTextField {
                 let value = column == "in" ? draft.inText : draft.outText
                 if field.currentEditor() == nil, field.stringValue != value { field.stringValue = value }
                 field.tag = draft.id
