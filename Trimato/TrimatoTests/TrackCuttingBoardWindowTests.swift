@@ -91,7 +91,7 @@ struct TrackCuttingBoardWindowTests {
 
     }
 
-    @Test func effectRowsExposeActionsAndConfirmRemoval() async throws {
+    @Test func effectButtonsExposeActionsAndConfirmRemoval() async throws {
         let (controller, track, url) = try fixture()
         let filter = ClipFilter(kind: .tone)
         try controller.applyTrackEffects(trackID: track.id, filters: [filter], applying: [.tone], expectedProject: controller.project)
@@ -102,16 +102,16 @@ struct TrackCuttingBoardWindowTests {
         window.makeKeyAndOrderFront(nil)
         let root = try #require(window.contentView)
         for _ in 0..<200 {
-            if elements(root).contains(where: { label($0) == "Remove \(filter.kind.title)" }) { break }
+            if elements(root).contains(where: { label($0) == filter.kind.title }) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         let all = elements(root)
-        #expect(all.contains { label($0) == "Edit \(filter.kind.title)" })
-        #expect(all.contains { label($0) == "\(filter.kind.title) enabled" })
-        let actions = try #require(all.compactMap {
-            attribute($0, "accessibilityCustomActions") as? [NSAccessibilityCustomAction]
-        }.first { $0.contains(where: { $0.name == "Remove…" }) })
-        #expect(Set(actions.map(\.name)) == Set(["Edit…", "Disable", "Remove…"]))
+        let button = try #require(all.first { label($0) == filter.kind.title })
+        #expect(attribute(button, "accessibilityRole") as? String == "AXButton")
+        #expect(attribute(button, "accessibilityValue") as? String == "Enabled")
+        #expect(!all.contains { ["AXOutline", "AXTable", "AXList"].contains(attribute($0, "accessibilityRole") as? String ?? "") })
+        let actions = try #require(attribute(button, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        #expect(Set(actions.map(\.name)) == Set(["Disable", "Remove…"]))
         func press(_ labelText: String, in view: NSObject) throws {
             let control = try #require(elements(view).first { label($0) == labelText })
             let selector = NSSelectorFromString("accessibilityPerformPress")
@@ -119,14 +119,27 @@ struct TrackCuttingBoardWindowTests {
             let action = unsafeBitCast(control.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
             try #require(action(control, selector))
         }
-        try press("Remove \(filter.kind.title)", in: root)
+        try press(filter.kind.title, in: root)
         for _ in 0..<100 {
             if window.attachedSheet != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
+        let settings = try #require(window.attachedSheet)
+        let settingsContent = try #require(settings.contentView)
+        #expect(elements(settingsContent).contains { label($0) == "Enable Effect" })
+        try press("Remove…", in: settingsContent)
+        for _ in 0..<100 {
+            if settings.attachedSheet != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let nestedConfirmation = try #require(settings.attachedSheet?.contentView)
+        try press("Cancel", in: nestedConfirmation)
+        for _ in 0..<100 {
+            if settings.attachedSheet == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
-        let confirmation = try #require(window.attachedSheet?.contentView)
-        try press("Cancel", in: confirmation)
+        try press("Cancel", in: settingsContent)
         for _ in 0..<100 {
             if window.attachedSheet == nil { break }
             try await Task.sleep(for: .milliseconds(10))
