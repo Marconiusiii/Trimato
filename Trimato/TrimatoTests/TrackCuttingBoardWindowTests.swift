@@ -91,6 +91,25 @@ struct TrackCuttingBoardWindowTests {
 
     }
 
+    @Test func focusedEffectKeepsDeleteOutOfPlaybackRouting() throws {
+        let player = ProjectPlayerViewModel()
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        player.scopeCuttingBoardKeyboardCommands(to: window)
+        player.cuttingBoardEffectControlFocused = true
+        player.scopeKeyboardCommands(to: { true })
+        var removedMarker = false
+        player.deleteMarkerAtPlayhead = { removedMarker = true; return true }
+        for key: UInt16 in [51, 117] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: key))
+            #expect(player.handleEditorKeyEvent(event) === event)
+        }
+        #expect(!removedMarker)
+    }
+
     @Test func effectButtonsExposeActionsAndConfirmRemoval() async throws {
         let (controller, track, url) = try fixture()
         let filter = ClipFilter(kind: .tone)
@@ -102,14 +121,17 @@ struct TrackCuttingBoardWindowTests {
         window.makeKeyAndOrderFront(nil)
         let root = try #require(window.contentView)
         for _ in 0..<200 {
-            if elements(root).contains(where: { label($0) == filter.kind.title }) { break }
+            if elements(root).contains(where: { label($0) == "\(filter.kind.title), Enabled" }) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         let all = elements(root)
-        let button = try #require(all.first { label($0) == filter.kind.title })
+        let button = try #require(all.first { label($0) == "\(filter.kind.title), Enabled" })
         #expect(attribute(button, "accessibilityRole") as? String == "AXButton")
-        #expect(attribute(button, "accessibilityValue") as? String == "Enabled")
-        #expect(!all.contains { ["AXOutline", "AXTable", "AXList"].contains(attribute($0, "accessibilityRole") as? String ?? "") })
+        #expect(attribute(button, "accessibilityValue") as? String != "Enabled")
+        let list = try #require(all.first {
+            label($0) == "Effects" && ["AXOutline", "AXTable", "AXList"].contains(attribute($0, "accessibilityRole") as? String ?? "")
+        })
+        #expect(elements(list).contains { $0 === button })
         let actions = try #require(attribute(button, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
         #expect(Set(actions.map(\.name)) == Set(["Disable", "Remove…"]))
         func press(_ labelText: String, in view: NSObject) throws {
@@ -119,7 +141,7 @@ struct TrackCuttingBoardWindowTests {
             let action = unsafeBitCast(control.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
             try #require(action(control, selector))
         }
-        try press(filter.kind.title, in: root)
+        try press("\(filter.kind.title), Enabled", in: root)
         for _ in 0..<100 {
             if window.attachedSheet != nil { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -127,6 +149,9 @@ struct TrackCuttingBoardWindowTests {
         let settings = try #require(window.attachedSheet)
         let settingsContent = try #require(settings.contentView)
         #expect(elements(settingsContent).contains { label($0) == "Enable Effect" })
+        #expect(elements(settingsContent).contains {
+            label($0) == filter.kind.title && attribute($0, "accessibilityRole") as? String == "AXHeading"
+        })
         try press("Remove…", in: settingsContent)
         for _ in 0..<100 {
             if settings.attachedSheet != nil { break }

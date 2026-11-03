@@ -88,10 +88,11 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 struct TrackCuttingBoardView: View {
     @ObservedObject var session: TrackEffectsSession
     @ObservedObject var player: ProjectPlayerViewModel
-    private enum EffectFocus: Hashable { case add, effect(UUID) }
+    private enum EffectFocus: Hashable { case add, list, effect(UUID) }
     @FocusState private var effectKeyboardFocus: EffectFocus?
     @AccessibilityFocusState private var effectVoiceOverFocus: EffectFocus?
     @State private var returnEffectFocus: EffectFocus = .add
+    @State private var selectedEffect: UUID?
     @State private var removing: ClipFilter?
     @State private var editing: ClipFilter?
     @State private var adding = false
@@ -131,20 +132,28 @@ struct TrackCuttingBoardView: View {
                         .disabled(session.track.clips.isEmpty || player.isPreparing)
                 }
                 Text("Track Effects").font(.headline).accessibilityAddTraits(.isHeader)
-                Button("Add Effect…") { returnEffectFocus = .add; clearEffectFocus(); player.stopMixerPlayback(); adding = true }
+                Button("Add Effect…") { returnEffectFocus = .add; player.stopMixerPlayback(); adding = true }
                     .disabled(available.isEmpty)
                     .focused($effectKeyboardFocus, equals: .add)
                     .accessibilityFocused($effectVoiceOverFocus, equals: .add)
-                ForEach(session.filters) { filter in
-                    Button(filter.kind.title) { beginEdit(filter) }
-                        .accessibilityValue(filter.enabled ? "Enabled" : "Disabled")
+                List(session.filters, selection: $selectedEffect) { filter in
+                    Button("\(filter.kind.title), \(filter.enabled ? "Enabled" : "Disabled")") { beginEdit(filter) }
+                        .buttonStyle(.bordered)
+                        .onDeleteCommand { beginRemoval(filter) }
                         .focused($effectKeyboardFocus, equals: .effect(filter.id))
                         .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
                         .accessibilityActions {
                             Button(filter.enabled ? "Disable" : "Enable") { toggle(filter) }
                             Button("Remove…") { beginRemoval(filter) }
                         }
+                        .tag(filter.id)
                 }
+                .focused($effectKeyboardFocus, equals: .list)
+                .onDeleteCommand {
+                    if let filter = session.filters.first(where: { $0.id == selectedEffect }) { beginRemoval(filter) }
+                }
+                .accessibilityLabel("Effects")
+                .frame(minHeight: 80, idealHeight: 120)
                 HStack {
                     Spacer()
                     ContextualHelpButton(topic: .filters)
@@ -308,14 +317,12 @@ struct TrackCuttingBoardView: View {
 
     private func beginEdit(_ filter: ClipFilter) {
         returnEffectFocus = .effect(filter.id)
-        clearEffectFocus()
         player.stopMixerPlayback()
         editing = filter
     }
 
     private func beginRemoval(_ filter: ClipFilter) {
         returnEffectFocus = .effect(filter.id)
-        clearEffectFocus()
         player.stopMixerPlayback()
         removing = filter
     }
@@ -326,13 +333,7 @@ struct TrackCuttingBoardView: View {
         commit(updated)
     }
 
-    private func clearEffectFocus() {
-        effectKeyboardFocus = nil
-        effectVoiceOverFocus = nil
-    }
-
     private func restoreEffectFocus() {
-        clearEffectFocus()
         Task { @MainActor in
             await Task.yield()
             effectKeyboardFocus = returnEffectFocus
@@ -363,7 +364,7 @@ private struct TrackEffectParametersSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(adding ? "Add Effect" : filter.kind.title).font(.title2)
+            Text(adding ? "Add Effect" : filter.kind.title).font(.title2).accessibilityAddTraits(.isHeader)
             if adding {
                 Picker("Effect", selection: Binding(get: { filter.kind }, set: { filter = ClipFilter(kind: $0) })) {
                     ForEach(kinds) { Text($0.title).tag($0) }

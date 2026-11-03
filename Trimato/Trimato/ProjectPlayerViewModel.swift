@@ -1795,6 +1795,9 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func handleEditorKeyEvent(_ event: NSEvent) -> NSEvent? {
         if let window = cuttingBoardKeyboardWindow, event.window !== window { return event }
+        // Effect buttons own Delete; it must not remove a timeline marker.
+        if cuttingBoardKeyboardWindow != nil, cuttingBoardEffectControlFocused,
+           event.keyCode == 51 || event.keyCode == 117 { return event }
         // Native controls in the Cutting Board own Space when focused.
         if cuttingBoardKeyboardWindow != nil, event.charactersIgnoringModifiers == " ",
            (cuttingBoardEffectControlFocused || ClipEditorKeyboardRouting.focusedControlReservesSpace(in: event.window)) {
