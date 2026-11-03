@@ -408,6 +408,8 @@ final class ProjectPlayerViewModel: ObservableObject {
         if let keyEventMonitor { NSEvent.removeMonitor(keyEventMonitor) }
     }
 
+    var cuttingBoardEffectControlFocused = false
+
     func scopeKeyboardCommands(to isActive: @escaping () -> Bool) {
         keyboardCommandsAreActive = isActive
     }
@@ -1793,6 +1795,11 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func handleEditorKeyEvent(_ event: NSEvent) -> NSEvent? {
         if let window = cuttingBoardKeyboardWindow, event.window !== window { return event }
+        // Native controls in the Cutting Board own Space when focused.
+        if cuttingBoardKeyboardWindow != nil, event.charactersIgnoringModifiers == " ",
+           (cuttingBoardEffectControlFocused || ClipEditorKeyboardRouting.focusedControlReservesSpace(in: event.window)) {
+            return event
+        }
 
         // Once this editor consumes a marker press, it owns its repeats and
         // release even if focus or modifiers change before the key comes up.

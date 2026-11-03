@@ -37,7 +37,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
         guard let current = project.track(id: track.id) else { throw TrackEffectsError.projectChanged }
         try controller.applyTrackEffects(trackID: track.id,
             filters: current.effectDefaults.filter { $0.kind != filter.kind },
-            applying: [filter.kind], expectedProject: project)
+            applying: [filter.kind], expectedProject: project, actionName: "Remove \(filter.kind.title)")
         refresh()
     }
 
@@ -88,7 +88,12 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 struct TrackCuttingBoardView: View {
     @ObservedObject var session: TrackEffectsSession
     @ObservedObject var player: ProjectPlayerViewModel
-    @State private var selection: UUID?
+    private enum EffectFocus: Hashable { case add, enabled(UUID), edit(UUID), remove(UUID) }
+    @FocusState private var effectKeyboardFocus: EffectFocus?
+    @AccessibilityFocusState private var effectVoiceOverFocus: EffectFocus?
+    @State private var returnEffectFocus: EffectFocus = .add
+    @State private var removing: ClipFilter?
+    @State private var removalFailure: String?
     @State private var editing: ClipFilter?
     @State private var adding = false
     @State private var trimmingSilences = false
@@ -99,7 +104,6 @@ struct TrackCuttingBoardView: View {
     @State private var waveformSamples: [Float] = []
     @State private var waveformLoading = false
 
-    private var selected: ClipFilter? { session.filters.first { $0.id == selection } }
     private var available: [ClipFilterKind] {
         ClipFilterKind.allCases.filter { $0.isAudio == (session.track.kind == .audio) && !session.filters.map(\.kind).contains($0) }
     }
@@ -128,22 +132,42 @@ struct TrackCuttingBoardView: View {
                         .disabled(session.track.clips.isEmpty || player.isPreparing)
                 }
                 Text("Track Effects").font(.headline).accessibilityAddTraits(.isHeader)
-                Table(session.filters, selection: $selection) {
-                    TableColumn("Effect") { filter in Text(filter.kind.title) }
-                    TableColumn("Status") { filter in Text(filter.enabled ? "Enabled" : "Disabled") }
-                }.frame(minHeight: 90, idealHeight: 110)
-                    .accessibilityLabel("Track Effects")
-                HStack {
-                    Button("Add Effect…") { player.stopMixerPlayback(); adding = true }
-                        .disabled(available.isEmpty)
-                    Button("Edit Effect…") { player.stopMixerPlayback(); editing = selected }
-                        .disabled(selected == nil)
-                    Button(selected?.enabled == false ? "Enable Effect" : "Disable Effect") {
-                        if var filter = selected { filter.enabled.toggle(); commit(filter) }
-                    }.disabled(selected == nil)
-                    Button("Remove Effect") { if let filter = selected { remove(filter) } }
-                        .disabled(selected == nil)
+                Button("Add Effect…") { returnEffectFocus = .add; clearEffectFocus(); player.stopMixerPlayback(); adding = true }
+                    .disabled(available.isEmpty)
+                    .focused($effectKeyboardFocus, equals: .add)
+                    .accessibilityFocused($effectVoiceOverFocus, equals: .add)
+                List(session.filters) { filter in
+                    HStack {
+                        Text(filter.kind.title)
+                        Spacer()
+                        Toggle("Enabled", isOn: Binding(get: { filter.enabled }, set: { enabled in
+                            var updated = filter
+                            updated.enabled = enabled
+                            commit(updated)
+                        }))
+                        .toggleStyle(.checkbox)
+                        .accessibilityLabel("\(filter.kind.title) enabled")
+                        .focused($effectKeyboardFocus, equals: .enabled(filter.id))
+                        .accessibilityFocused($effectVoiceOverFocus, equals: .enabled(filter.id))
+                        Button("Edit…") { beginEdit(filter, origin: .edit(filter.id)) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Edit \(filter.kind.title)")
+                            .focused($effectKeyboardFocus, equals: .edit(filter.id))
+                            .accessibilityFocused($effectVoiceOverFocus, equals: .edit(filter.id))
+                        Button("Remove…") { beginRemoval(filter, origin: .remove(filter.id)) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(filter.kind.title)")
+                            .focused($effectKeyboardFocus, equals: .remove(filter.id))
+                            .accessibilityFocused($effectVoiceOverFocus, equals: .remove(filter.id))
+                    }
+                    .accessibilityActions {
+                        Button("Edit…") { beginEdit(filter, origin: .enabled(filter.id)) }
+                        Button(filter.enabled ? "Disable" : "Enable") { toggle(filter) }
+                        Button("Remove…") { beginRemoval(filter, origin: .enabled(filter.id)) }
+                    }
                 }
+                .frame(minHeight: 90, idealHeight: 150)
+                .accessibilityLabel("Track Effects")
                 HStack {
                     Spacer()
                     ContextualHelpButton(topic: .filters)
@@ -162,22 +186,45 @@ struct TrackCuttingBoardView: View {
                     session.refresh()
                 })
         }
-        .sheet(isPresented: $adding) {
+        .sheet(isPresented: $adding, onDismiss: restoreEffectFocus) {
             TrackEffectParametersSheet(kinds: available, filter: ClipFilter(kind: available.first ?? .tone), adding: true,
-                save: { try session.commit($0); selection = $0.id; adding = false }, cancel: { adding = false })
+                save: { try session.commit($0); returnEffectFocus = .edit($0.id); adding = false }, cancel: { adding = false })
         }
-        .sheet(item: $editing) { filter in
+        .sheet(item: $editing, onDismiss: restoreEffectFocus) { filter in
             TrackEffectParametersSheet(kinds: [filter.kind], filter: filter, adding: false,
                 save: { try session.commit($0); editing = nil }, cancel: { editing = nil })
         }
-        .applicationMessage(error) { error = nil }
+        .sheet(item: $removing, onDismiss: restoreEffectFocus) { filter in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Remove \(filter.kind.title)?")
+                    .font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+                Text("Remove \(filter.kind.title) from this track and all its clips? New clips added to this track will no longer receive it.")
+                    .fixedSize(horizontal: false, vertical: true)
+                if let removalFailure { Text(removalFailure).fixedSize(horizontal: false, vertical: true) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { removing = nil }.keyboardShortcut(.cancelAction)
+                    Button("Remove", role: .destructive) { remove(filter) }
+                }
+            }
+            .padding(EditorTheme.dialogPadding)
+            .frame(width: 420)
+        }
+        .applicationMessage(error) { error = nil; restoreEffectFocus() }
         .task {
             // The document's player must not compete with this isolated audition.
             session.controller.projectPlayer?.stopMixerPlayback()
             preparePreview()
         }
         .onChange(of: session.baseline) { preparePreview() }
-        .onDisappear { player.stopMixerPlayback(); player.cancelPreparation() }
+        .onChange(of: effectKeyboardFocus) {
+            player.cuttingBoardEffectControlFocused = effectKeyboardFocus != nil
+        }
+        .onDisappear {
+            player.cuttingBoardEffectControlFocused = false
+            player.stopMixerPlayback()
+            player.cancelPreparation()
+        }
     }
 
     private struct WaveformRequest: Equatable {
@@ -287,7 +334,6 @@ struct TrackCuttingBoardView: View {
     private func commit(_ filter: ClipFilter) -> Bool {
         do {
             try session.commit(filter)
-            selection = filter.id
             return true
         } catch {
             self.error = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription)
@@ -295,9 +341,51 @@ struct TrackCuttingBoardView: View {
         }
     }
 
+    private func beginEdit(_ filter: ClipFilter, origin: EffectFocus) {
+        returnEffectFocus = origin
+        clearEffectFocus()
+        player.stopMixerPlayback()
+        editing = filter
+    }
+
+    private func beginRemoval(_ filter: ClipFilter, origin: EffectFocus) {
+        returnEffectFocus = origin
+        clearEffectFocus()
+        player.stopMixerPlayback()
+        removalFailure = nil
+        removing = filter
+    }
+
+    private func toggle(_ filter: ClipFilter) {
+        var updated = filter
+        updated.enabled.toggle()
+        commit(updated)
+    }
+
+    private func clearEffectFocus() {
+        effectKeyboardFocus = nil
+        effectVoiceOverFocus = nil
+    }
+
+    private func restoreEffectFocus() {
+        clearEffectFocus()
+        Task { @MainActor in
+            await Task.yield()
+            effectKeyboardFocus = returnEffectFocus
+            effectVoiceOverFocus = returnEffectFocus
+        }
+    }
+
     private func remove(_ filter: ClipFilter) {
-        do { try session.commitRemoval(filter); selection = nil }
-        catch { self.error = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Removed", message: error.localizedDescription) }
+        let index = session.filters.firstIndex(where: { $0.id == filter.id }) ?? 0
+        do {
+            try session.commitRemoval(filter)
+            if session.filters.isEmpty { returnEffectFocus = .add }
+            else { returnEffectFocus = .enabled(session.filters[min(index, session.filters.count - 1)].id) }
+            removing = nil
+        } catch {
+            removalFailure = "The effect could not be removed. \(error.localizedDescription)"
+        }
     }
 
 }

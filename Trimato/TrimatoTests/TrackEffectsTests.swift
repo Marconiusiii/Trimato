@@ -82,6 +82,30 @@ struct TrackEffectsTests {
         #expect(controller.project == applied)
     }
 
+    @Test func removalHasDescriptiveUndoAndRestoresClipOverrides() throws {
+        var (project, trackID, clipID, _) = try fixture()
+        try project.setTrackEffects(trackID: trackID, filters: [eq(5)], applying: [.tone])
+        var filters = try #require(project.timelineClip(id: clipID)).filters
+        filters[0].values["low"] = -3
+        try project.setClipEffects(id: clipID, audio: nil, filters: filters)
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        controller.installUndoManager(undo)
+        let session = TrackEffectsSession(controller: controller, track: try #require(project.track(id: trackID)))
+        let filter = try #require(session.filters.first)
+        undo.beginUndoGrouping()
+        try session.commitRemoval(filter)
+        undo.endUndoGrouping()
+        #expect(undo.undoActionName == "Remove \(filter.kind.title)")
+        #expect(controller.project.track(id: trackID)?.effectDefaults.isEmpty == true)
+        #expect(controller.project.timelineClip(id: clipID)?.filters.isEmpty == true)
+        undo.undo()
+        #expect(controller.project == project)
+        undo.redo()
+        #expect(controller.project.timelineClip(id: clipID)?.filters.isEmpty == true)
+    }
+
     @Test func placementReceivesDefaultsAfterSourceSettingsAndUndoRestoresExactly() throws {
         var (project, trackID, _, source) = try fixture()
         try project.setTrackEffects(trackID: trackID, filters: [eq(5)], applying: [.tone])

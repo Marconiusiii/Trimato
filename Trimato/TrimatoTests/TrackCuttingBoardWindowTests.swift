@@ -18,13 +18,20 @@ struct TrackCuttingBoardWindowTests {
     }
 
     private func attribute(_ item: NSObject, _ key: String) -> Any? {
-        item.responds(to: NSSelectorFromString(key)) ? item.value(forKey: key) : nil
+        if item.responds(to: NSSelectorFromString(key)) { return item.value(forKey: key) }
+        // AppKit table/list row proxies expose the attribute API rather than these selectors.
+        let attributes: [String: NSAccessibility.Attribute] = [
+            "accessibilityChildren": .children, "accessibilityRole": .role,
+            "accessibilityLabel": .description, "accessibilityTitle": .title
+        ]
+        guard let attribute = attributes[key] else { return nil }
+        return item.accessibilityAttributeValue(attribute)
     }
     private func elements(_ item: NSObject) -> [NSObject] {
         [item] + ((attribute(item, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(elements)
     }
     private func label(_ item: NSObject) -> String {
-        (attribute(item, "accessibilityLabel") as? String) ?? (attribute(item, "accessibilityTitle") as? String) ?? ""
+        (attribute(item, "accessibilityLabel") as? String) ?? (attribute(item, "accessibilityTitle") as? String) ?? (attribute(item, "accessibilityValue") as? String) ?? ""
     }
 
     @Test func openedTrackWindowExposesSeparateControls() async throws {
@@ -52,11 +59,11 @@ struct TrackCuttingBoardWindowTests {
         for removed in ["Reapply Selected Effect", "Reapply All Effects", "Apply Track Effects", "Cancel"] {
             #expect(!labels.contains(removed))
         }
-        let table = try #require(all.first { ["AXTable", "AXOutline"].contains(attribute($0, "accessibilityRole") as? String ?? "") },
-            "Native hierarchy: \(all.map { "\(attribute($0, "accessibilityRole") ?? "no role"): \(label($0))" }.joined(separator: "; "))")
-        #expect(label(table) == "Track Effects")
+        #expect(labels.contains("Add Effect…"))
+        #expect(!labels.contains("Edit Effect…"))
+        #expect(!labels.contains("Remove Effect"))
         let playhead = try #require(labels.firstIndex(of: "Track playhead"))
-        let effects = try #require(all.firstIndex { $0 === table })
+        let effects = try #require(labels.firstIndex(of: "Track Effects"))
         #expect(playhead < effects)
         let trim = try #require(labels.firstIndex(of: "Trim Silences…"))
         let effectsHeading = try #require(all.firstIndex {
@@ -78,10 +85,67 @@ struct TrackCuttingBoardWindowTests {
             let group = try #require(all.first { label($0) == name && attribute($0, "accessibilityRole") as? String == "AXGroup" })
             let children = elements(group)
             for control in controls { #expect(children.contains { label($0) == control }) }
-            #expect(!children.contains { $0 === table })
+            #expect(!children.contains { label($0) == "Track Effects" })
             #expect(!children.contains { label($0) == "Track playhead" })
         }
 
+    }
+
+    @Test func effectRowsExposeActionsAndConfirmRemoval() async throws {
+        let (controller, track, url) = try fixture()
+        let filter = ClipFilter(kind: .tone)
+        try controller.applyTrackEffects(trackID: track.id, filters: [filter], applying: [.tone], expectedProject: controller.project)
+        let registry = TrackCuttingBoardWindowRegistry.shared
+        defer { registry.close(for: controller); try? FileManager.default.removeItem(at: url) }
+        let editor = registry.open(controller: controller, track: try #require(controller.project.track(id: track.id)))
+        let window = try #require(editor.window)
+        window.makeKeyAndOrderFront(nil)
+        let root = try #require(window.contentView)
+        for _ in 0..<200 {
+            if elements(root).contains(where: { label($0) == "Remove \(filter.kind.title)" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let all = elements(root)
+        #expect(all.contains { label($0) == "Edit \(filter.kind.title)" })
+        #expect(all.contains { label($0) == "\(filter.kind.title) enabled" })
+        let actions = try #require(all.compactMap {
+            attribute($0, "accessibilityCustomActions") as? [NSAccessibilityCustomAction]
+        }.first { $0.contains(where: { $0.name == "Remove…" }) })
+        #expect(Set(actions.map(\.name)) == Set(["Edit…", "Disable", "Remove…"]))
+        func press(_ labelText: String, in view: NSObject) throws {
+            let control = try #require(elements(view).first { label($0) == labelText })
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            try #require(control.responds(to: selector))
+            let action = unsafeBitCast(control.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+            try #require(action(control, selector))
+        }
+        try press("Remove \(filter.kind.title)", in: root)
+        for _ in 0..<100 {
+            if window.attachedSheet != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
+        let confirmation = try #require(window.attachedSheet?.contentView)
+        try press("Cancel", in: confirmation)
+        for _ in 0..<100 {
+            if window.attachedSheet == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
+        let removeAction = try #require(actions.first { $0.name == "Remove…" })
+        let performRemoval = try #require(removeAction.handler)
+        #expect(performRemoval())
+        for _ in 0..<100 {
+            if window.attachedSheet != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try press("Remove", in: try #require(window.attachedSheet?.contentView))
+        for _ in 0..<100 {
+            if window.attachedSheet == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.project.track(id: track.id)?.effectDefaults.isEmpty == true)
+        #expect(elements(root).contains { label($0) == "Add Effect…" })
     }
 
     @Test func trackSilenceSheetFindsPreviewsAndAppliesAnUndoableEdit() async throws {

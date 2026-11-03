@@ -2573,11 +2573,11 @@ final class ProjectController: ObservableObject {
         apply(edit.project, undoingTo: project, actionName: "Trim Track Silences", inheritsTrackEffects: false)
     }
 
-    func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject) throws {
+    func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject, actionName: String = "Apply Track Effects") throws {
         guard project == expectedProject else {
             throw TrackEffectsError.projectChanged
         }
-        try mutateProjectThrowing(actionName: "Apply Track Effects") {
+        try mutateProjectThrowing(actionName: actionName) {
             try $0.setTrackEffects(trackID: trackID, filters: filters, applying: kinds)
         }
     }
