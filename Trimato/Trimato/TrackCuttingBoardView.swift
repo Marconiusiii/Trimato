@@ -88,11 +88,10 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 struct TrackCuttingBoardView: View {
     @ObservedObject var session: TrackEffectsSession
     @ObservedObject var player: ProjectPlayerViewModel
-    private enum EffectFocus: Hashable { case add, list, effect(UUID) }
+    private enum EffectFocus: Hashable { case add, effect(UUID) }
     @FocusState private var effectKeyboardFocus: EffectFocus?
     @AccessibilityFocusState private var effectVoiceOverFocus: EffectFocus?
     @State private var returnEffectFocus: EffectFocus = .add
-    @State private var selectedEffect: UUID?
     @State private var removing: ClipFilter?
     @State private var editing: ClipFilter?
     private struct EffectAddition: Identifiable {
@@ -102,7 +101,11 @@ struct TrackCuttingBoardView: View {
     }
 
     @State private var adding: EffectAddition?
-    @State private var pendingAddition: EffectAddition?
+    // Hand off the result without refreshing the presenting window while the sheet closes.
+    private final class AdditionResult {
+        var draft: EffectAddition?
+    }
+    @State private var additionResult = AdditionResult()
     @State private var trimmingSilences = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
@@ -143,19 +146,28 @@ struct TrackCuttingBoardView: View {
                     .disabled(available.isEmpty)
                     .focused($effectKeyboardFocus, equals: .add)
                     .accessibilityFocused($effectVoiceOverFocus, equals: .add)
-                List(session.filters, selection: $selectedEffect) { filter in
-                    Button("\(filter.kind.title), \(filter.enabled ? "Enabled" : "Disabled")") { beginEdit(filter) }
-                        .buttonStyle(.bordered)
-                        .onDeleteCommand { beginRemoval(filter) }
-                        .focused($effectKeyboardFocus, equals: .effect(filter.id))
-                        .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
-                        .accessibilityActions { effectActions(for: filter) }
-                        .swipeActions(allowsFullSwipe: false) { effectActions(for: filter) }
-                        .tag(filter.id)
-                }
-                .focused($effectKeyboardFocus, equals: .list)
-                .onDeleteCommand {
-                    if let filter = session.filters.first(where: { $0.id == selectedEffect }) { beginRemoval(filter) }
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(Array(session.filters.enumerated()), id: \.element.id) { index, filter in
+                            Button("\(filter.kind.title), \(filter.enabled ? "Enabled" : "Disabled")") {
+                                beginEdit(filter)
+                            }
+                            .buttonStyle(.bordered)
+                            .onDeleteCommand { beginRemoval(filter) }
+                            .focused($effectKeyboardFocus, equals: .effect(filter.id))
+                            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
+                                guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+                                let next = index + (key.key == .upArrow ? -1 : 1)
+                                if session.filters.indices.contains(next) {
+                                    effectKeyboardFocus = .effect(session.filters[next].id)
+                                }
+                                return .handled
+                            }
+                            .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
+                            .accessibilityCustomContent("Position", Text("\(index + 1) of \(session.filters.count)"), importance: .high)
+                            .accessibilityActions { effectActions(for: filter) }
+                        }
+                    }
                 }
                 .accessibilityLabel("Effects")
                 .frame(minHeight: 80, idealHeight: 120)
@@ -178,12 +190,11 @@ struct TrackCuttingBoardView: View {
                 })
         }
         .sheet(item: $adding, onDismiss: {
-            if pendingAddition == nil { restoreEffectFocus() }
+            if additionResult.draft == nil { restoreEffectFocus() }
         }) { draft in
             TrackEffectParametersSheet(kinds: draft.kinds, filter: draft.filter, adding: true,
                 save: { filter in
-                    pendingAddition = EffectAddition(filter: filter, kinds: draft.kinds)
-                    adding = nil
+                    additionResult.draft = EffectAddition(filter: filter, kinds: draft.kinds)
                 }, cancel: { adding = nil }, saveOnQuit: { filter in
                     try session.commit(filter)
                     adding = nil
@@ -194,7 +205,7 @@ struct TrackCuttingBoardView: View {
             .receive(on: RunLoop.main)) { notification in
             guard let window = notification.object as? NSWindow,
                   let editor = window.windowController as? TrackCuttingBoardWindowController,
-                  editor.session === session, pendingAddition != nil else { return }
+                  editor.session === session, additionResult.draft != nil else { return }
             finishAddition()
         }
         .sheet(item: $editing, onDismiss: restoreEffectFocus) { filter in
@@ -207,8 +218,8 @@ struct TrackCuttingBoardView: View {
         }
         .applicationMessage(error) {
             error = nil
-            if let draft = pendingAddition {
-                pendingAddition = nil
+            if let draft = additionResult.draft {
+                additionResult.draft = nil
                 adding = draft
             } else {
                 restoreEffectFocus()
@@ -353,9 +364,9 @@ struct TrackCuttingBoardView: View {
     }
 
     private func finishAddition() {
-        if let draft = pendingAddition {
+        if let draft = additionResult.draft {
             guard commit(draft.filter) else { return }
-            pendingAddition = nil
+            additionResult.draft = nil
             if available.isEmpty { returnEffectFocus = .effect(draft.filter.id) }
         }
         restoreEffectFocus()
@@ -405,6 +416,7 @@ struct TrackCuttingBoardView: View {
 }
 
 private struct TrackEffectParametersSheet: View {
+    @Environment(\.dismiss) private var dismiss
     let kinds: [ClipFilterKind]
     @State var filter: ClipFilter
     let adding: Bool
@@ -437,8 +449,11 @@ private struct TrackEffectParametersSheet: View {
             }
             NativeModalActions(helpTopic: .filters, primaryTitle: adding ? "Add" : "Apply", primaryEnabled: true,
                 cancel: cancel, primary: {
-                    do { try filter.validate(); try save(filter) }
-                    catch { failure = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription) }
+                    do {
+                        try filter.validate()
+                        try save(filter)
+                        if adding { dismiss() }
+                    } catch { failure = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription) }
                 })
         }
         .padding(EditorTheme.dialogPadding).frame(width: 620)

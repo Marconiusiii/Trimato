@@ -43,10 +43,12 @@ struct NativeDefaultButton: NSViewRepresentable {
 
     func updateNSView(_ button: DefaultActionButton, context: Context) {
         context.coordinator.action = action
-        button.title = title
-        button.isEnabled = isEnabled
-        button.font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize * textSize.scale)
-        button.bezelColor = NSColor(named: accentChoice.assetName + "Fill")
+        if button.title != title { button.title = title }
+        if button.isEnabled != isEnabled { button.isEnabled = isEnabled }
+        let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize * textSize.scale)
+        if button.font != font { button.font = font }
+        let color = NSColor(named: accentChoice.assetName + "Fill")
+        if button.bezelColor != color { button.bezelColor = color }
         button.installAsDefaultButton()
     }
 

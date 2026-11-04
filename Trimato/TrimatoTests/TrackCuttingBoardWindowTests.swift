@@ -139,7 +139,7 @@ struct TrackCuttingBoardWindowTests {
         defer { observer.cancel() }
         let addCell = try #require(elements(content).first { label($0) == "Add" } as? NSButtonCell)
         let addButton = try #require(addCell.controlView as? NSButton)
-        addButton.performClick(nil)
+        _ = addButton.accessibilityPerformPress()
         for _ in 0..<100 where sheetOpenAtAddition == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -150,7 +150,8 @@ struct TrackCuttingBoardWindowTests {
     @Test func effectButtonsExposeActionsAndConfirmRemoval() async throws {
         let (controller, track, url) = try fixture()
         let filter = ClipFilter(kind: .tone)
-        try controller.applyTrackEffects(trackID: track.id, filters: [filter], applying: [.tone], expectedProject: controller.project)
+        let other = ClipFilter(kind: .backgroundNoise)
+        try controller.applyTrackEffects(trackID: track.id, filters: [other, filter], applying: [other.kind, filter.kind], expectedProject: controller.project)
         let registry = TrackCuttingBoardWindowRegistry.shared
         defer { registry.close(for: controller); try? FileManager.default.removeItem(at: url) }
         let editor = registry.open(controller: controller, track: try #require(controller.project.track(id: track.id)))
@@ -162,19 +163,27 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let all = elements(root)
-        let button = try #require(all.first { label($0) == "\(filter.kind.title), Enabled" })
+        let collection = try #require(all.first { label($0) == "Effects" })
+        let items = try #require(attribute(collection, "accessibilityChildren") as? [NSObject])
+        let button = try #require(items.first { label($0) == "\(filter.kind.title), Enabled" },
+            "The effect button must be directly reachable from the collection.")
         #expect(attribute(button, "accessibilityRole") as? String == "AXButton")
-        #expect(attribute(button, "accessibilityValue") as? String != "Enabled")
-        let list = try #require(all.first {
-            label($0) == "Effects" && ["AXOutline", "AXTable", "AXList"].contains(attribute($0, "accessibilityRole") as? String ?? "")
+        let actions = try #require(attribute(button, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        #expect(actions.map(\.name).sorted() == ["Disable", "Remove…"])
+        #expect(!button.accessibilityActionNames().contains(.showAlternateUI))
+        let disable = try #require(actions.first { $0.name == "Disable" }?.handler)
+        #expect(disable())
+        for _ in 0..<100 {
+            if elements(collection).contains(where: { label($0) == "\(filter.kind.title), Disabled" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let disabled = try #require((attribute(collection, "accessibilityChildren") as? [NSObject])?.first {
+            label($0) == "\(filter.kind.title), Disabled"
         })
-        #expect(elements(list).contains { $0 === button })
-        let rows = try #require(list.accessibilityAttributeValue(.rows) as? [NSObject])
-        let row = try #require(rows.first)
-        let actions = try #require(attribute(row, "accessibilityCustomActions") as? [NSAccessibilityCustomAction],
-            "Enable or Disable and Remove must be available on the effect row itself.")
-        #expect(Set(actions.map(\.name)) == Set(["Disable", "Remove…"]))
-        try press("\(filter.kind.title), Enabled", in: root)
+        let disabledActions = try #require(attribute(disabled, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        #expect(disabledActions.map(\.name).sorted() == ["Enable", "Remove…"])
+        #expect(controller.project.track(id: track.id)?.effectDefaults.first(where: { $0.id == other.id }) == other)
+        try press("\(filter.kind.title), Disabled", in: collection)
         for _ in 0..<100 {
             if window.attachedSheet != nil { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -196,14 +205,14 @@ struct TrackCuttingBoardWindowTests {
             if settings.attachedSheet == nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
+        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 2)
         try press("Cancel", in: settingsContent)
         for _ in 0..<100 {
             if window.attachedSheet == nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
-        let removeAction = try #require(actions.first { $0.name == "Remove…" })
+        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 2)
+        let removeAction = try #require(disabledActions.first { $0.name == "Remove…" })
         let performRemoval = try #require(removeAction.handler)
         #expect(performRemoval())
         for _ in 0..<100 {
@@ -215,7 +224,7 @@ struct TrackCuttingBoardWindowTests {
             if window.attachedSheet == nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(controller.project.track(id: track.id)?.effectDefaults.isEmpty == true)
+        #expect(controller.project.track(id: track.id)?.effectDefaults == [other])
         #expect(elements(root).contains { label($0) == "Add Effect…" })
     }
 
