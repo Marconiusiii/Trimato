@@ -402,6 +402,11 @@ struct TimelineCollectionItemModel: Equatable {
     var sourceMissing = false
     var isPickedUp = false
 
+    var selectionTrait: AccessibilityTraits {
+        if case .clip = selection, isSelected { return .isSelected }
+        return []
+    }
+
     var selectionActionTitle: String { isSelected ? "Deselect Clip" : "Select Clip" }
 }
 
@@ -835,6 +840,7 @@ struct TimelineNativeButton: View {
                     .allowsHitTesting(false)
             }
             .accessibilityLabel(model.title + (model.sourceMissing ? ", Source Missing" : ""))
+            .accessibilityAddTraits(model.selectionTrait)
             .accessibilityValue(model.accessibilityValue)
             .accessibilityHint(model.accessibilityHint)
             .accessibilityIdentifier(identifier(model.selection))

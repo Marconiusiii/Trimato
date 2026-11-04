@@ -126,6 +126,7 @@ struct KeyboardNavigationTests {
         window.contentView = NSHostingView(rootView: SelectionTestHost(controller: controller,
             open: { opened.append($0) }, mounted: { mountedTimeline = $0 }))
         defer { window.close() }
+        window.orderBack(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         for _ in 0..<100 where mountedTimeline == nil { try await Task.sleep(for: .milliseconds(10)) }
         let timeline = try #require(mountedTimeline)
@@ -140,22 +141,56 @@ struct KeyboardNavigationTests {
                 currentKeyboardFocus: .clip(ids[index]), useLiveKeyboardFocus: true) == nil
         }
 
-        #expect(try press(0))
-        #expect(try press(2))
-        #expect(try press(2, repeating: true))
-        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
-        #expect(try !press(1, modifiers: .command))
-        #expect(try press(0))
-        #expect(controller.selectedEditingClipIDs == [ids[2]])
-        #expect(opened.isEmpty)
-        #expect(controller.movingTimelineClipID == nil)
-        #expect(controller.project == project)
         func collection(in view: NSView) -> NSCollectionView? {
             if let list = view as? NSCollectionView { return list }
             return view.subviews.lazy.compactMap { collection(in: $0) }.first
         }
         let content = try #require(window.contentView)
         let list = try #require(collection(in: content))
+        func attribute(_ element: NSObject, _ key: String, _ fallback: NSAccessibility.Attribute) -> Any? {
+            if element.responds(to: NSSelectorFromString(key)) { return element.value(forKey: key) }
+            return element.accessibilityAttributeValue(fallback)
+        }
+        func button(in element: NSObject, identifier: String) -> NSObject? {
+            if attribute(element, "accessibilityIdentifier", .identifier) as? String == identifier,
+               attribute(element, "accessibilityRole", .role) as? String == "AXButton" { return element }
+            let children = attribute(element, "accessibilityChildren", .children) as? [NSObject] ?? []
+            return children.lazy.compactMap { button(in: $0, identifier: identifier) }.first
+        }
+        func checkSelection(_ expected: Set<Int>) async throws {
+            for index in ids.indices {
+                let path = IndexPath(item: index, section: 0)
+                list.scrollToItems(at: [path], scrollPosition: .centeredHorizontally)
+                let identifier = TimelineElementAccessibilityIdentifier.clip(ids[index])
+                var found: NSObject?
+                for _ in 0..<100 {
+                    list.layoutSubtreeIfNeeded()
+                    if let view = list.item(at: path)?.view {
+                        found = button(in: view, identifier: identifier)
+                    }
+                    if let found, ((attribute(found, "isAccessibilitySelected", .selected) as? Bool) ?? false) == expected.contains(index) { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let clip = try #require(found, "Missing hosted clip button at index \(index)")
+                #expect(((attribute(clip, "isAccessibilitySelected", .selected) as? Bool) ?? false) == expected.contains(index))
+                #expect((attribute(clip, "accessibilityHelp", .help) as? String ?? "").isEmpty)
+                #expect(!(attribute(clip, "accessibilityValue", .value) as? String ?? "").contains("Selected"))
+            }
+        }
+
+        #expect(try press(0))
+        try await checkSelection([0])
+        #expect(try press(2))
+        #expect(try press(2, repeating: true))
+        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
+        try await checkSelection([0, 2])
+        #expect(try !press(1, modifiers: .command))
+        #expect(try press(0))
+        #expect(controller.selectedEditingClipIDs == [ids[2]])
+        try await checkSelection([2])
+        #expect(opened.isEmpty)
+        #expect(controller.movingTimelineClipID == nil)
+        #expect(controller.project == project)
         let menuProvider = try #require(list.dataSource as? TimelineClipsCollection.Coordinator)
         var menuItem: NSMenuItem?
         for _ in 0..<100 where menuItem == nil {
