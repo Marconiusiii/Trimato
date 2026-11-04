@@ -330,6 +330,49 @@ struct TrackCuttingBoardWindowTests {
     }
 
     @Test(arguments: [false, true])
+    func clipReviewTrimsWithOrWithoutPreview(generate: Bool) async throws {
+        let url = try AudioEditorRevisionTests().fixture(duration: 4) { t in
+            t >= 1 && t < 3 ? 0 : Float(0.2 * sin(2 * .pi * 220 * t))
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = VideoPlayerViewModel()
+        model.load(url: url)
+        defer { model.closeMedia() }
+        for _ in 0..<500 where !model.canTrimSilences { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(model.canTrimSilences)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TrimSilencesView(viewModel: model))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let undo = try #require(window.undoManager)
+        let root = try #require(window.contentView)
+        for _ in 0..<100 where !elements(root).contains(where: { label($0) == "Find Pauses" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try press("Find Pauses", in: root)
+        for _ in 0..<500 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let review = try #require(window.attachedSheet?.contentView)
+        func contains(_ name: String) -> Bool { elements(review).contains { label($0) == name } }
+        for _ in 0..<100 where !contains("Generate Trim Preview") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(contains("Review 1 Pause"))
+        #expect(!contains("Trim preview playhead"))
+        if generate {
+            try press("Generate Trim Preview", in: review)
+            for _ in 0..<1000 where !contains("Trim preview playhead") { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(contains("Trim preview playhead"))
+        }
+        try press("Trim Pauses", in: review)
+        for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(window.attachedSheet == nil)
+        #expect(model.duration > 2 && model.duration < 2.3)
+        try #require(undo.canUndo)
+        undo.undo()
+        #expect(model.duration == 4)
+    }
+
+    @Test(arguments: [false, true])
     func emptyAndFailedSearchesPresentSeparateResults(missingMedia: Bool) async throws {
         let (controller, track, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: url) }

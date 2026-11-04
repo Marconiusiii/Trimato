@@ -20,6 +20,22 @@ struct ProjectDocumentTests {
         #expect(oldProject.track(id: id)?.isMuted == false)
     }
 
+    @MainActor @Test func onlyExplicitClipDocumentsOpenInCuttingBoard() throws {
+        let source = MediaAssetRecord(name: "One clip", originalPath: "/tmp/reference.wav",
+            duration: ProjectTime(seconds: 5), hasAudio: true,
+            sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 5)))])
+        var project = TrimatoProject()
+        project.media = [source]
+        _ = try project.append(asset: source)
+        let regular = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: project))
+        #expect(regular.cuttingBoard == nil)
+        #expect(regular.timelineClip(id: project.primaryTimeline[0].id) != nil)
+        let clip = ProjectDocument(clip: ExternalMediaOpenRequest(url: URL(fileURLWithPath: source.originalPath)))
+        let package = try ProjectDocument.packageWrapper(for: clip.project)
+        let reopened = try ProjectDocument.decodeProject(from: package)
+        #expect(reopened.cuttingBoard?.source.originalPath == source.originalPath)
+    }
+
     @Test func projectDocumentWritesAVersionedPackageManifest() throws {
         let project = TrimatoProject(name: "Saved Project")
         let manifest = try ProjectDocument.manifestData(for: project)

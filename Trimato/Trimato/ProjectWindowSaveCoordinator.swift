@@ -134,7 +134,7 @@ final class ProjectWindowSaveCoordinator: NSObject, ObservableObject {
         window.isRestorable = false
         // The document workspace starts at the screen's usable size. Native
         // resizing and full-screen transitions own its geometry after attachment.
-        if !window.styleMask.contains(.fullScreen), let screen = window.screen ?? NSScreen.main {
+        if projectDocument.project.cuttingBoard == nil, !window.styleMask.contains(.fullScreen), let screen = window.screen ?? NSScreen.main {
             window.setFrame(screen.visibleFrame, display: true)
         }
         nativeDocument = NSDocumentController.shared.document(for: window)
@@ -403,7 +403,12 @@ final class ProjectWindowSaveCoordinator: NSObject, ObservableObject {
         pendingSaveCompletion = nil
         if successfully, let savingSnapshot { projectDocument.markProjectAsExplicitlySaved(savingSnapshot) }
         savingSnapshot = nil
-        if !successfully {
+        // The delegate supplies no error when a user cancels the first Save panel.
+        if !successfully, projectDocument.project.cuttingBoard != nil {
+            if let error, (error as NSError).code != NSUserCancelledError {
+                presentedError = ProjectPresentedError(title: "Clip Could Not Be Saved", message: error.localizedDescription)
+            }
+        } else if !successfully {
             presentedError = ProjectPresentedError(title: "Project Could Not Be Saved",
                 message: error?.localizedDescription ?? "The save did not complete. The project remains open with its changes.")
         }

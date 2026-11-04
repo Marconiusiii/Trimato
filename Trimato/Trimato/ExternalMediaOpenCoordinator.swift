@@ -169,7 +169,7 @@ final class ExternalMediaOpenCoordinator: ObservableObject {
 }
 
 struct ExternalMediaOpenHandler: ViewModifier {
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.newDocument) private var newDocument
     @State private var presenterID: UUID?
 
     func body(content: Content) -> some View {
@@ -177,7 +177,7 @@ struct ExternalMediaOpenHandler: ViewModifier {
             .onAppear {
                 guard presenterID == nil else { return }
                 presenterID = ExternalMediaOpenCoordinator.shared.registerStandalonePresenter { url in
-                    openWindow(value: ExternalMediaOpenRequest(url: url))
+                    newDocument { ProjectDocument(clip: ExternalMediaOpenRequest(url: url)) }
                 }
             }
             .onDisappear {

@@ -2,7 +2,14 @@ import AppKit
 import SwiftUI
 
 struct TrackPauseResultsView: View {
-    let controller: ProjectController
+    let validate: () throws -> Void
+    let mediaURLs: () -> [UUID: URL]
+    enum Destination {
+        case track((TrackSilenceEdit) throws -> Void)
+        case clip((TrackSilenceEdit) async throws -> Void)
+    }
+    let destination: Destination
+    @State private var applying = false
     let analysis: TrackSilenceAnalysis
     let scope: TrackSilenceRippleScope
     let applied: (SilenceTimeMap) -> Void
@@ -27,7 +34,17 @@ struct TrackPauseResultsView: View {
 
     init(controller: ProjectController, analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope,
          applied: @escaping (SilenceTimeMap) -> Void) {
-        self.controller = controller
+        self.init(analysis: analysis, scope: scope, validate: {
+            guard controller.project == analysis.project else { throw TrackSilenceTrimError.changedProject }
+        }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyTrackSilenceTrim), applied: applied)
+    }
+
+    init(analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope = .linkedTracks,
+         validate: @escaping () throws -> Void, mediaURLs: @escaping () -> [UUID: URL],
+         destination: Destination, applied: @escaping (SilenceTimeMap) -> Void) {
+        self.validate = validate
+        self.mediaURLs = mediaURLs
+        self.destination = destination
         self.analysis = analysis
         self.scope = scope
         self.applied = applied
@@ -64,7 +81,7 @@ struct TrackPauseResultsView: View {
                             voiceOverFocus = .progress
                             await Task.yield()
                             guard generating, let candidate, !Task.isCancelled else { return }
-                            preview.prepare(project: candidate.project, mediaURLs: controller.resolvedMediaURLs())
+                            preview.prepare(project: candidate.project, mediaURLs: mediaURLs())
                         }
                     Button("Cancel Generation") { invalidatePreview(); focusGenerate() }
                 } else if candidate != nil && ready {
@@ -104,6 +121,8 @@ struct TrackPauseResultsView: View {
                 ContextualHelpButton(topic: .trimSilences)
             }
         }
+        .disabled(applying)
+        .interactiveDismissDisabled(applying)
         .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 720, idealWidth: 820)
         .sheet(item: $failure, onDismiss: { focusGenerate() }) { notice in
@@ -206,7 +225,7 @@ struct TrackPauseResultsView: View {
     }
 
     private func checkedAnalysis() throws -> TrackSilenceAnalysis {
-        guard controller.project == analysis.project else { throw TrackSilenceTrimError.changedProject }
+        try validate()
         return try analysis.reviewed(drafts, frames: frames, milliseconds: milliseconds)
     }
 
@@ -221,7 +240,7 @@ struct TrackPauseResultsView: View {
             let start = max(.zero, range.start - ProjectTime(seconds: 0.3))
             let end = min(analysis.project.duration, range.end + ProjectTime(seconds: 0.3))
             auditionRange = ProjectTimeRange(start: start, duration: end - start)
-            pausePreview.prepare(project: analysis.project, mediaURLs: controller.resolvedMediaURLs(), initialTime: start)
+            pausePreview.prepare(project: analysis.project, mediaURLs: mediaURLs(), initialTime: start)
         } catch { show(error) }
     }
 
@@ -229,7 +248,7 @@ struct TrackPauseResultsView: View {
         invalidatePreview()
         do {
             guard let edit = candidate else { return }
-            guard controller.project == edit.baseline else { throw TrackSilenceTrimError.changedProject }
+            try validate()
             editPoints = ProjectPlayerViewModel.editPoints(in: edit.project, trackID: analysis.trackID)
             for draft in drafts where draft.included {
                 let range = try draft.range(in: analysis, frames: frames, milliseconds: milliseconds)
@@ -265,11 +284,25 @@ struct TrackPauseResultsView: View {
 
     private func apply() {
         guard let candidate else { return }
-        do {
-            try controller.applyTrackSilenceTrim(candidate)
-            applied(candidate.map)
-            dismiss()
-        } catch { show(error) }
+        switch destination {
+        case .clip(let commitClip):
+            guard !applying else { return }
+            applying = true
+            Task { @MainActor in
+                defer { applying = false }
+                do {
+                    try await commitClip(candidate)
+                    applied(candidate.map)
+                    dismiss()
+                } catch { show(error) }
+            }
+        case .track(let commitTrack):
+            do {
+                try commitTrack(candidate)
+                applied(candidate.map)
+                dismiss()
+            } catch { show(error) }
+        }
     }
 
     private func show(_ error: Error) {
@@ -281,6 +314,9 @@ struct TrackPauseResultsView: View {
         let count = drafts.filter(\.included).count
         let pauseWord = count == 1 ? "pause" : "pauses"
         let secondWord = edit.map.removedDuration.seconds == 1 ? "second" : "seconds"
+        if case .clip = destination {
+            return "\(count) \(pauseWord) selected; \(seconds) \(secondWord) removed from this clip."
+        }
         let tracks = edit.affectedTrackIDs.count
         let trackWord = tracks == 1 ? "track" : "tracks"
         return "\(count) \(pauseWord) selected; \(seconds) \(secondWord) removed from \(tracks) \(trackWord)."

@@ -12,6 +12,7 @@ nonisolated enum ProjectCommandContext {
 struct TrimatoApp: App {
     @NSApplicationDelegateAdaptor(TrimatoApplicationDelegate.self) private var appDelegate
     @FocusedObject private var viewModel: VideoPlayerViewModel?
+    @FocusedObject private var standalone: StandaloneClipCommandContext?
     @ObservedObject private var clipCommands = ClipEditorCommandRouter.shared
     @FocusedObject private var focusedProjectPlayer: ProjectPlayerViewModel?
     @ObservedObject private var mixer = MixerWindowRegistry.shared
@@ -25,7 +26,8 @@ struct TrimatoApp: App {
     @StateObject private var supportStore = SupportStore.applicationStore()
 
     private var projectCommandController: ProjectController? {
-        trackCuttingBoards.activeEditor?.session.controller ?? mixer.activeSession?.controller ?? ProjectCommandContext.resolve(
+        guard standalone == nil else { return nil }
+        return trackCuttingBoards.activeEditor?.session.controller ?? mixer.activeSession?.controller ?? ProjectCommandContext.resolve(
             focused: projectController,
             active: activeProjects.activeProjectController
         )
@@ -51,7 +53,11 @@ struct TrimatoApp: App {
         .defaultSize(width: 460, height: 190)
 
         DocumentGroup(newDocument: { ProjectDocument() }) { file in
-            EditorWorkspaceView(document: file.document).editorAppearance()
+            if file.document.project.cuttingBoard != nil {
+                StandaloneClipEditorView(document: file.document).editorAppearance().handlesTrimatoMediaOpening()
+            } else {
+                EditorWorkspaceView(document: file.document).editorAppearance()
+            }
         }
         .commands { MixerUndoCommands() }
         .commands { WorkspaceCommands() }
@@ -268,19 +274,6 @@ struct TrimatoApp: App {
             }
         }
 
-        WindowGroup("Cutting Board", for: ExternalMediaOpenRequest.self) { $request in
-            if let request {
-                StandaloneClipEditorView(request: request).editorAppearance()
-            }
-        }
-        .defaultSize(width: 940, height: 760)
-        .commandsReplaced {
-            ProjectFileCommands()
-            SupportCommands()
-            HelpContentsCommands()
-            FeedbackCommands()
-        }
-
         Window("Support Trimato", id: "support-trimato") {
             SupportTrimatoView(store: supportStore)
         }
@@ -390,14 +383,20 @@ private final class TrimatoApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let project = ExternalMediaOpenCoordinator.shared.activeProjectController else { return .terminateNow }
+        let project = ExternalMediaOpenCoordinator.shared.activeProjectController
+        let clips = StandaloneClipCommandContext.editedDocuments
+        guard project != nil || !clips.isEmpty else { return .terminateNow }
         guard !quitPending else { return .terminateLater }
-        MixerWindowRegistry.shared.activeSession?.controller.mixerAdjustmentEditing(false)
         quitPending = true
         Task { @MainActor [weak self] in
-            project.closeProjectForQuit { closed in
+            let finish: (Bool) -> Void = { closed in
                 self?.quitPending = false
                 sender.reply(toApplicationShouldTerminate: closed)
+            }
+            StandaloneClipCommandContext.reviewForQuit(clips[...]) { allowed in
+                guard allowed, let project else { finish(allowed); return }
+                MixerWindowRegistry.shared.activeSession?.controller.mixerAdjustmentEditing(false)
+                project.closeProjectForQuit(completion: finish)
             }
         }
         return .terminateLater
@@ -416,6 +415,12 @@ private final class TrimatoApplicationDelegate: NSObject, NSApplicationDelegate 
             // Keep the non-Sendable event inside this callback.
             let handled = MainActor.assumeIsolated {
                 WorkspaceCommandState.shared.recordShortcut(event)
+                if StandaloneClipCommandContext.active(for: event.window?.sheetParent) != nil { return false }
+                if let clip = StandaloneClipCommandContext.active(for: event.window),
+                   let saveAs = ProjectSaveKeyboard.saveAsCommand(event) {
+                    clip.save(as: saveAs)
+                    return true
+                }
                 return ProjectSaveKeyboard.handle(event, controller: ExternalMediaOpenCoordinator.shared.activeProjectController) == nil
             }
             return handled ? nil : event
@@ -428,13 +433,15 @@ private struct ProjectFileCommands: Commands {
     @ObservedObject private var projectOpening = SingleProjectCoordinator.shared
     @ObservedObject private var mixer = MixerWindowRegistry.shared
     @Environment(\.openWindow) private var openWindow
+    @FocusedObject private var standalone: StandaloneClipCommandContext?
     @FocusedObject private var projectController: ProjectController?
     @ObservedObject private var clipCommands = ClipEditorCommandRouter.shared
     private var clipPlacement: ClipPlacementCommandContext? { clipCommands.activeContext }
     @ObservedObject private var activeProjects = ExternalMediaOpenCoordinator.shared
 
     private var controller: ProjectController? {
-        mixer.activeSession?.controller ?? projectController ?? clipPlacement?.controller ?? activeProjects.activeProjectController
+        guard standalone == nil else { return nil }
+        return mixer.activeSession?.controller ?? projectController ?? clipPlacement?.controller ?? activeProjects.activeProjectController
     }
 
     var body: some Commands {
@@ -468,6 +475,7 @@ private struct ProjectFileCommands: Commands {
 
 private struct ProjectCloseCommands: Commands {
     @FocusedValue(\.closeToolPane) private var closeToolPane
+    @FocusedObject private var standalone: StandaloneClipCommandContext?
     @FocusedObject private var projectController: ProjectController?
     @ObservedObject private var activeProjects = ExternalMediaOpenCoordinator.shared
 
@@ -478,7 +486,7 @@ private struct ProjectCloseCommands: Commands {
             Button("Close Project") {
                 (projectController ?? activeProjects.activeProjectController)?.closeProject()
             }
-            .disabled(projectController == nil && activeProjects.activeProjectController == nil)
+            .disabled(standalone != nil || (projectController == nil && activeProjects.activeProjectController == nil))
         }
     }
 }

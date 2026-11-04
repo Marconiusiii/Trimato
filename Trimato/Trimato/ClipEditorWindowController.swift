@@ -665,7 +665,7 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
                     throw QuitDraftError(message: "Set a valid In and Out range in the cutting board before saving.")
                 }
                 guard commandContext.isTimelineEntry else {
-                    throw QuitDraftError(message: "Add the source clip to a track before saving its audio settings.")
+                    throw QuitDraftError(message: "Add the source clip to a track before saving its effects and audio settings.")
                 }
             }, apply: { [weak commandContext] in
                 guard let commandContext, commandContext.performUpdate() else {

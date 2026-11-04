@@ -135,6 +135,25 @@ import Testing
             #expect(undo.canRedo)
             undo.redo()
             #expect(abs(model.duration - duration) < 0.001)
+            undo.undo()
+            let review = try await ClipPauseReview.find(in: model, markedOnly: false, settings: SilenceTrimSettings())
+            var drafts = review.analysis.pauses.enumerated().map { TrackPauseDraft(id: $0.offset, range: $0.element,
+                project: review.analysis.project, frames: false, milliseconds: true) }
+            try #require(drafts.count == 1)
+            drafts[0].included = false
+            #expect(try review.analysis.reviewed(drafts, frames: false, milliseconds: true).pauses.isEmpty)
+            drafts[0].included = true
+            drafts[0].inText = "00:00:01.500"
+            drafts[0].outText = "00:00:02.500"
+            let corrected = try review.analysis.reviewed(drafts, frames: false, milliseconds: true)
+            let edit = try corrected.edit(including: [0], scope: .linkedTracks)
+            undo.beginUndoGrouping()
+            try await review.apply(edit, to: model, undoManager: undo)
+            undo.endUndoGrouping()
+            #expect(abs(model.duration - 3) < 0.001)
+            #expect(model.editTimeline?.sourceRanges.last?.start.seconds == 2.5)
+            undo.undo()
+            #expect(model.editTimeline == loadedTimeline)
             model.closeMedia()
         }
     }

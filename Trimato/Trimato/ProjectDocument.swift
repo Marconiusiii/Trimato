@@ -48,6 +48,14 @@ final class ProjectDocument: ReferenceFileDocument {
         unsavedChangesDidChange = CurrentValueSubject(!isExplicitlySaved)
     }
 
+    convenience init(clip request: ExternalMediaOpenRequest) {
+        var project = TrimatoProject(name: request.originalURL.deletingPathExtension().lastPathComponent)
+        project.id = request.id
+        project.cuttingBoard = CuttingBoardFile(source: MediaFileReference(originalPath: request.originalURL.path,
+            bookmarkData: request.bookmarkData))
+        self.init(project: project)
+    }
+
     required init(configuration: ReadConfiguration) throws {
         let decoded = try Self.decodeProject(from: configuration.file)
         storedProject = decoded

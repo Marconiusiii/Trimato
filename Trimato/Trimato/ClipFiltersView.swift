@@ -11,24 +11,60 @@ nonisolated enum AppliedFilterSelection: Hashable, Identifiable {
 struct ClipFiltersView: View {
     @ObservedObject var context: ClipPlacementCommandContext
     var beforePlayback: () -> Void = {}
-    @State private var selection: AppliedFilterSelection?
+    var focusChanged: (Bool) -> Void = { _ in }
+    private typealias Focus = BoardEffectFocus<AppliedFilterSelection>
     @State private var editing: AppliedFilterSelection?
+    @State private var removing: AppliedFilterSelection?
+    @State private var adding = false
     @State private var pending: ClipFilter?
     @State private var pendingVoice: VoiceAdjustment?
-    private enum FocusTarget: Hashable { case list }
-    @FocusState private var keyboardFocus: FocusTarget?
+    @State private var addition = Addition()
+    @State private var origin: Focus = .add
+    @FocusState private var keyboard: Focus?
+    @AccessibilityFocusState private var accessibility: Focus?
+
+    private final class Addition {
+        weak var sheet: NSWindow?
+        var filter: ClipFilter?
+        var voice: VoiceAdjustment?
+    }
+
+    private var canAdd: Bool {
+        !AddFilterChoice.available(audio: context.audioSettings != nil, existing: context.filters.map(\.kind),
+            voice: context.narrationTrack == nil ? nil : context.audioSettings?.voice ?? VoiceAdjustment()).isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AppliedFilterList(rows: displayedFilters, selection: $selection,
-                edit: editFilter, toggle: toggleFilter, remove: removeFilter)
-                .equatable()
-                .accessibilityLabel("Applied Filters")
-                .focused($keyboardFocus, equals: .list)
-
+            CuttingBoardEffectsView(heading: "Clip Effects", rows: displayedFilters, canAdd: canAdd,
+                keyboard: $keyboard, accessibility: $accessibility,
+                add: { beforePlayback(); origin = .add; adding = true },
+                edit: editFilter, toggle: toggleFilter, remove: { origin = .effect($0); removing = $0 })
         }
-        .onChange(of: context.audioSettings?.voice) { validateSelection() }
-        .onChange(of: context.filters) { validateSelection() }
+        .onChange(of: keyboard) { focusChanged(keyboard != nil) }
+        .onDisappear { focusChanged(false) }
+        .sheet(isPresented: $adding, onDismiss: finishAddition) {
+            AddClipFilterView(audio: context.audioSettings != nil, existing: context.filters.map(\.kind),
+                voiceContext: context, addVoice: {
+                    addition.sheet = context.hostWindow?.attachedSheet
+                    addition.voice = $0
+                }, beforePlayback: beforePlayback, add: {
+                    addition.sheet = context.hostWindow?.attachedSheet
+                    addition.filter = $0
+                }, cancel: { adding = false })
+        }
+        .sheet(item: $removing, onDismiss: restoreFocus) { target in
+            if let row = displayedFilters.first(where: { $0.id == target }) {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Remove \(row.title)?").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { removing = nil }.keyboardShortcut(.cancelAction)
+                        Button("Remove", role: .destructive) { removeFilter(target); removing = nil }
+                    }
+                }.padding(EditorTheme.dialogPadding).frame(width: 420)
+            }
+        }
         .sheet(item: $editing, onDismiss: finishEditingFilter) { request in
             switch request {
             case .filter(let id):
@@ -43,8 +79,28 @@ struct ClipFiltersView: View {
         }
     }
 
+    private func finishAddition() {
+        Task { @MainActor in
+            // SwiftUI can call onDismiss before AppKit detaches the sheet.
+            while let sheet = addition.sheet, sheet.sheetParent != nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if let filter = addition.filter {
+                addition.filter = nil
+                context.filters.append(filter)
+                if !canAdd { origin = .effect(.filter(filter.id)) }
+            } else if let voice = addition.voice {
+                addition.voice = nil
+                let matching = context.audioSettings?.voice?.targetLoudness == nil && voice.targetLoudness != nil
+                context.audioSettings?.voice = voice
+                if !canAdd { origin = .effect(matching ? .voiceMatching : .voiceSmoothing) }
+            }
+            restoreFocus()
+        }
+    }
+
     private func editFilter(_ target: AppliedFilterSelection) {
-        selection = target
+        origin = .effect(target)
         beforePlayback()
         editing = target
     }
@@ -74,19 +130,18 @@ struct ClipFiltersView: View {
             context.audioSettings?.voice?.smoothingBypassed = nil
         }
         let remaining = displayedFilters
-        selection = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)].id
-        restoreFocus()
+        origin = remaining.isEmpty ? .add : .effect(remaining[min(index, remaining.count - 1)].id)
     }
 
-    private var displayedFilters: [AppliedFilterRow] {
-        var rows = context.filters.map {
-            AppliedFilterRow(id: .filter($0.id), title: $0.kind.title, enabled: $0.enabled)
+    private var displayedFilters: [BoardEffectRow<AppliedFilterSelection>] {
+        var rows: [BoardEffectRow<AppliedFilterSelection>] = context.filters.map {
+            BoardEffectRow(id: .filter($0.id), title: $0.kind.title, enabled: $0.enabled)
         }
         if context.audioSettings?.voice?.targetLoudness != nil {
-            rows.append(AppliedFilterRow(id: .voiceMatching, title: "Match voice loudness to Primary Audio", enabled: context.audioSettings?.voice?.matchingActive == true))
+            rows.append(BoardEffectRow(id: .voiceMatching, title: "Match voice loudness to Primary Audio", enabled: context.audioSettings?.voice?.matchingActive == true))
         }
         if context.audioSettings?.voice?.evenOut == true {
-            rows.append(AppliedFilterRow(id: .voiceSmoothing, title: "Even out voice", enabled: context.audioSettings?.voice?.smoothingActive == true))
+            rows.append(BoardEffectRow(id: .voiceSmoothing, title: "Even out voice", enabled: context.audioSettings?.voice?.smoothingActive == true))
         }
         return rows
     }
@@ -98,56 +153,14 @@ struct ClipFiltersView: View {
         if let pendingVoice { context.audioSettings?.voice = pendingVoice }
         pending = nil
         pendingVoice = nil
-        validateSelection()
         restoreFocus()
-    }
-
-    private func validateSelection() {
-        switch selection {
-        case .filter(let id): if !context.filters.contains(where: { $0.id == id }) { selection = nil }
-        case .voiceMatching: if context.audioSettings?.voice?.targetLoudness == nil { selection = nil }
-        case .voiceSmoothing: if context.audioSettings?.voice?.evenOut != true { selection = nil }
-        case nil: break
-        }
     }
 
     private func restoreFocus() {
         Task { @MainActor in
             await Task.yield()
-            keyboardFocus = .list
-        }
-    }
-}
-
-private struct AppliedFilterRow: Equatable, Identifiable {
-    let id: AppliedFilterSelection
-    let title: String
-    let enabled: Bool
-}
-
-/// Keep unrelated editor and render updates out of the native collection.
-private struct AppliedFilterList: View, Equatable {
-    let rows: [AppliedFilterRow]
-    @Binding var selection: AppliedFilterSelection?
-    let edit: (AppliedFilterSelection) -> Void
-    let toggle: (AppliedFilterSelection) -> Void
-    let remove: (AppliedFilterSelection) -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rows == rhs.rows && lhs.selection == rhs.selection
-    }
-
-    var body: some View {
-        List(selection: $selection) {
-            ForEach(rows) { row in
-                Text("\(row.title), \(row.enabled ? "Enabled" : "Disabled")")
-                    .tag(row.id)
-                    .contextMenu {
-                        Button(row.enabled ? "Disable Filter" : "Enable Filter") { toggle(row.id) }
-                        Button("Edit Filter…") { edit(row.id) }
-                        Button("Remove Filter", role: .destructive) { remove(row.id) }
-                    }
-            }
+            keyboard = origin
+            accessibility = origin
         }
     }
 }
@@ -173,8 +186,8 @@ struct EditRecordedVoiceFilterView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            Text(smoothingOnly ? "Even out voice" : "Match voice loudness to Primary Audio").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             if smoothingOnly {
-                Text("Even out voice").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
                 VoiceSmoothingControls(settings: $voice)
             } else {
                 Toggle("Enable voice matching", isOn: Binding(get: { voice.matchingBypassed != true },
@@ -228,6 +241,7 @@ private struct QuitFilterDraft: Equatable {
 }
 
 struct AddClipFilterView: View {
+    @Environment(\.dismiss) private var dismiss
     let available: [AddFilterChoice]
     let add: (ClipFilter) -> Void
     let cancel: () -> Void
@@ -275,11 +289,11 @@ struct AddClipFilterView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Add Filter").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+            Text("Add Effect").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             if available.isEmpty {
-                Text("All available filters have been added to this clip.")
+                Text("All available effects have been added to this clip.")
             } else {
-                Picker("Filter", selection: $selection) {
+                Picker("Effect", selection: $selection) {
                     ForEach(available) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu)
@@ -313,6 +327,7 @@ struct AddClipFilterView: View {
                     voiceWork.cancel()
                     if case .filter = selection { add(draft) }
                     else { addVoice(voiceDraft) }
+                    dismiss()
                 }
             )
         }
@@ -494,7 +509,7 @@ struct FilterAuditionView: View {
                 VideoPlayerView(player: work.player).frame(height: 160)
             }
             Toggle("Bypass filter", isOn: $bypass).toggleStyle(.switch)
-            if context.audioSettings != nil {
+            if context.isTimelineEntry && context.audioSettings != nil {
                 Toggle("Play with Primary Audio", isOn: $withShow).toggleStyle(.switch)
             }
             Button(work.busy || work.playing ? "Stop preview" : "Play preview") {

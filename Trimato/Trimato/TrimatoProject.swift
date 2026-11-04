@@ -275,8 +275,18 @@ nonisolated struct TimelineCutaway: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+nonisolated struct CuttingBoardFile: Codable, Equatable, Sendable {
+    var source: MediaFileReference
+    // nil represents the entire original clip, including after undoing every cut.
+    var segments: [ProjectTimeRange]?
+    var inPoint: ProjectTime?
+    var outPoint: ProjectTime?
+    var effects: [ClipFilter] = []
+}
+
 nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 6
+    static let currentSchemaVersion = 7
+    var cuttingBoard: CuttingBoardFile?
 
     var schemaVersion = currentSchemaVersion
     var id = UUID()
@@ -298,13 +308,18 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, format, targetDuration, folders, media
+        case schemaVersion, documentKind, cuttingBoard, id, name, format, targetDuration, folders, media
         case primaryTimeline, cutaways, tracks, transitions, descriptionDucking, recordingsFolderBookmark, masterVolumeDB
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        switch try container.decodeIfPresent(String.self, forKey: .documentKind) {
+        case "clip": cuttingBoard = try container.decode(CuttingBoardFile.self, forKey: .cuttingBoard)
+        case nil, "project": break
+        default: throw CocoaError(.fileReadCorruptFile)
+        }
         id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Untitled Project"
         format = try container.decodeIfPresent(ProjectFormat.self, forKey: .format) ?? ProjectFormat()
@@ -343,7 +358,11 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
+        try container.encode(cuttingBoard == nil ? 6 : Self.currentSchemaVersion, forKey: .schemaVersion)
+        if let cuttingBoard {
+            try container.encode("clip", forKey: .documentKind)
+            try container.encode(cuttingBoard, forKey: .cuttingBoard)
+        }
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encode(format, forKey: .format)

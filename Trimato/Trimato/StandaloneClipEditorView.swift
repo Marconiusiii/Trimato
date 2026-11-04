@@ -1,4 +1,5 @@
 import Combine
+import AVFoundation
 import AppKit
 import Accessibility
 import SwiftUI
@@ -75,13 +76,35 @@ final class SecurityScopedResourceAccess {
 final class StandaloneClipCommandContext: ObservableObject {
     @Published private(set) var isCreatingProject = false
     @Published var creationError: String?
-    private weak var viewModel: VideoPlayerViewModel?
+    private(set) weak var viewModel: VideoPlayerViewModel?
     private var createAction: (() -> Void)?
-    private var closeAction: (() -> Void)?
+    private static let openContexts = NSHashTable<StandaloneClipCommandContext>.weakObjects()
+    weak var saveCoordinator: ProjectWindowSaveCoordinator?
+    var captureEdits: (() -> Void)?
+
+    static func active(for window: NSWindow?) -> StandaloneClipCommandContext? {
+        guard let window else { return nil }
+        return openContexts.allObjects.first { $0.saveCoordinator?.attachedWindow === window }
+    }
+
+    static var editedDocuments: [StandaloneClipCommandContext] {
+        openContexts.allObjects.filter { context in
+            context.captureEdits?()
+            return context.saveCoordinator?.attachedWindow?.isVisible == true && context.saveCoordinator?.hasUnsavedChanges == true
+        }
+    }
+    static func reviewForQuit(_ contexts: ArraySlice<StandaloneClipCommandContext>, completion: @escaping (Bool) -> Void) {
+        guard let first = contexts.first, let saves = first.saveCoordinator else { completion(true); return }
+        saves.requestClose { closed in
+            if closed { reviewForQuit(contexts.dropFirst(), completion: completion) }
+            else { completion(false) }
+        }
+    }
     private var viewModelSubscription: AnyCancellable?
 
     init(viewModel: VideoPlayerViewModel) {
         self.viewModel = viewModel
+        Self.openContexts.add(self)
         viewModelSubscription = viewModel.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -95,8 +118,11 @@ final class StandaloneClipCommandContext: ObservableObject {
         createAction = action
     }
 
-    func configureCloseAction(_ action: @escaping () -> Void) {
-        closeAction = action
+    func save(as saveAs: Bool = false) {
+        guard saveCoordinator?.attachedWindow?.attachedSheet == nil else { return }
+        captureEdits?()
+        if saveAs { saveCoordinator?.saveAs { _ in } }
+        else { saveCoordinator?.save { _ in } }
     }
 
     func createProject() {
@@ -106,8 +132,9 @@ final class StandaloneClipCommandContext: ObservableObject {
     }
 
     func close() {
-        guard NSApp.modalWindow == nil else { return }
-        closeAction?()
+        guard NSApp.modalWindow == nil, saveCoordinator?.attachedWindow?.attachedSheet == nil else { return }
+        captureEdits?()
+        saveCoordinator?.requestClose { _ in }
     }
 
     func finishCreatingProject() {
@@ -120,22 +147,104 @@ final class StandaloneClipCommandContext: ObservableObject {
     }
 }
 
+@MainActor
+final class StandaloneClipEffects {
+    let context: ClipPlacementCommandContext
+    let preview = ClipPreviewCoordinator()
+    private let model: VideoPlayerViewModel
+    private let source: URL
+
+    init(asset: MediaAssetRecord, model: VideoPlayerViewModel) {
+        self.model = model
+        source = URL(fileURLWithPath: asset.originalPath)
+        var project = TrimatoProject()
+        project.media = [asset]
+        context = ClipPlacementCommandContext(controller: ProjectController(document: ProjectDocument(project: project)),
+            editSelection: .asset(asset.id), segments: model.audioPreviewSegments)
+    }
+
+    @discardableResult
+    func refresh(force: Bool = false) -> Bool {
+        let segments = model.audioPreviewSegments
+        guard model.hasMedia, !segments.isEmpty else { return false }
+        if context.segments != segments { context.setSegments(segments) }
+        let request = ClipPreviewCoordinator.Request(source: source, filters: context.filters,
+            audio: context.audioSettings != nil, segments: segments, audioSettings: context.audioSettings)
+        if !force, preview.isReady(for: request) { return true }
+        preview.update(request, force: force, readiness: { [weak model] ready in
+            if !ready { model?.player.pause() }
+            model?.completePreviewPreparation(ready: ready)
+        }, restoreOriginal: { [model] in model.restoreUnprocessedAudioPreview() },
+           commit: { [weak model] asset, url, audio in model?.installFilteredPreview(asset: asset, url: url, audio: audio) })
+        return preview.isReady(for: request)
+    }
+}
+
+private struct StandaloneEffectControls: View {
+    let effects: StandaloneClipEffects
+    @ObservedObject var model: VideoPlayerViewModel
+    @ObservedObject var context: ClipPlacementCommandContext
+    @ObservedObject var preview: ClipPreviewCoordinator
+    let edited: () -> Void
+
+    init(effects: StandaloneClipEffects, model: VideoPlayerViewModel, edited: @escaping () -> Void) {
+        self.edited = edited
+        self.effects = effects
+        self.model = model
+        self.context = effects.context
+        self.preview = effects.preview
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ClipFiltersView(context: context, beforePlayback: {
+                model.player.pause()
+                if let window = NSApp.keyWindow { context.hostWindow = window.sheetParent ?? window }
+            }, focusChanged: { model.effectControlFocused = $0 })
+            switch preview.state {
+            case .preparing:
+                ProgressView("Applying Clip Effects", value: preview.progress)
+                Button("Cancel Preparation") { preview.cancel() }
+            case .failed(let message):
+                Text(message)
+                Button("Retry Preview") { effects.refresh(force: true) }
+            case .cancelled:
+                Button("Prepare Preview") { effects.refresh(force: true) }
+            case .ready: EmptyView()
+            }
+        }
+        .onChange(of: context.filters) { edited(); effects.refresh() }
+        .onChange(of: model.audioPreviewSegments, initial: true) { effects.refresh() }
+        .onChange(of: preview.state) {
+            if preview.state == .cancelled || preview.errorMessage != nil { model.waitingForClipPreview = false }
+        }
+    }
+}
+
 struct StandaloneClipEditorView: View {
-    let request: ExternalMediaOpenRequest
+    let document: ProjectDocument
+    @StateObject private var saves: ProjectWindowSaveCoordinator
+    @State private var needsRelink = false
     @Environment(\.newDocument) private var newDocument
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.controlActiveState) private var windowActivity
     @StateObject private var viewModel: VideoPlayerViewModel
     @StateObject private var commandContext: StandaloneClipCommandContext
     @State private var loadedRequestID: UUID?
     @State private var resourceAccess: SecurityScopedResourceAccess?
+    @State private var effects: StandaloneClipEffects?
+    @State private var effectsError: String?
     @State private var creationTask: Task<Void, Never>?
     @State private var pendingProject: TrimatoProject?
     @State private var readyAnnouncement = ClipReadyAnnouncementPolicy()
     @StateObject private var loadingPresentation = ClipLoadingPresentation()
 
     init(request: ExternalMediaOpenRequest) {
-        self.request = request
+        self.init(document: ProjectDocument(clip: request))
+    }
+
+    init(document: ProjectDocument) {
+        self.document = document
+        _saves = StateObject(wrappedValue: ProjectWindowSaveCoordinator(projectDocument: document))
         let viewModel = VideoPlayerViewModel()
         _viewModel = StateObject(wrappedValue: viewModel)
         _commandContext = StateObject(wrappedValue: StandaloneClipCommandContext(viewModel: viewModel))
@@ -151,6 +260,18 @@ struct StandaloneClipEditorView: View {
             )
 
             Divider()
+            if needsRelink {
+                Text("Locate the original media to continue editing this clip.")
+                Button("Relink Media…", action: relink)
+            }
+            if let effects {
+                StandaloneEffectControls(effects: effects, model: viewModel, edited: captureEdits)
+                    .padding(.horizontal, 20)
+                    .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
+            } else if let effectsError {
+                Text(effectsError)
+                Button("Retry Clip Effects") { Task { await prepareEffects() } }
+            }
 
             ClipExportControlsView(viewModel: viewModel)
                 .padding(.horizontal, 20)
@@ -169,6 +290,18 @@ struct StandaloneClipEditorView: View {
             .padding(.vertical, 12)
             .background(EditorTheme.controlSurface)
         }
+        .background(ProjectWindowSaveBridge(saveCoordinator: saves))
+        .onCommand(#selector(NSDocument.save(_:))) { commandContext.save() }
+        .onCommand(#selector(NSDocument.saveAs(_:))) { commandContext.save(as: true) }
+        .sheet(isPresented: $saves.isConfirmingClose, onDismiss: saves.closeConfirmationDismissed) {
+            ClipCloseConfirmation(saves: saves)
+        }
+        .applicationMessage(saves.presentedError.map {
+            ApplicationMessageDescriptor(title: "Clip Could Not Be Saved", message: $0.message)
+        }) { saves.presentedError = nil }
+        .onChange(of: viewModel.audioPreviewSegments) { captureEdits() }
+        .onChange(of: viewModel.inMarker) { captureEdits() }
+        .onChange(of: viewModel.outMarker) { captureEdits() }
         .clipPreparationSheet(
             mediaPreparationOperation,
             outcome: viewModel.mediaPreparationOutcome,
@@ -184,7 +317,10 @@ struct StandaloneClipEditorView: View {
         ) : nil, outcome: commandContext.creationError == nil ? .completed : .failed,
                            completionPending: pendingProject != nil,
                            dismissed: finishProjectPresentation)
+        .task(id: viewModel.hasMedia) { await prepareEffects() }
         .onDisappear {
+            effects?.preview.reset()
+            viewModel.preparePlayback = nil
             loadingPresentation.finish()
             creationTask?.cancel()
             resourceAccess?.end()
@@ -194,28 +330,20 @@ struct StandaloneClipEditorView: View {
         .onExitCommand {
             commandContext.close()
         }
-        .navigationTitle("\((request.displayName as NSString).deletingPathExtension) (\(editorName))")
+        .navigationTitle("\(saves.projectURL?.deletingPathExtension().lastPathComponent ?? document.project.name) (\(editorName))")
         .frame(minWidth: 700, minHeight: 600)
         .onAppear {
-            commandContext.configureCloseAction {
-                dismissWindow(value: request)
-            }
-            guard loadedRequestID != request.id else {
+            commandContext.saveCoordinator = saves
+            commandContext.captureEdits = captureEdits
+            saves.onWindowCloseRequested { [weak commandContext] in commandContext?.close() }
+            guard loadedRequestID != document.project.id else {
                 resourceAccess?.begin()
                 return
             }
-            loadedRequestID = request.id
+            loadedRequestID = document.project.id
             loadingPresentation.finish()
             readyAnnouncement = ClipReadyAnnouncementPolicy()
-            do {
-                let url = try request.resolvedURL()
-                let access = SecurityScopedResourceAccess(url: url)
-                access.begin()
-                resourceAccess = access
-                viewModel.load(url: url)
-            } catch {
-                viewModel.reportMediaOpenFailure(error)
-            }
+            loadClip()
             commandContext.configureCreateAction(createProject)
             viewModel.configureCreateProjectFromClipAction {
                 commandContext.createProject()
@@ -225,6 +353,7 @@ struct StandaloneClipEditorView: View {
             ApplicationMessageDescriptor(title: "Clip Could Not Be Opened", message: $0)
         }) {
             viewModel.dismissMediaOpenError()
+            needsRelink = true
         }
         .applicationMessage(commandContext.creationError.map {
             ApplicationMessageDescriptor(title: "Project Could Not Be Created", message: $0)
@@ -233,10 +362,73 @@ struct StandaloneClipEditorView: View {
         }
     }
 
+    private func captureEdits() {
+        guard viewModel.hasMedia, var file = document.project.cuttingBoard else { return }
+        viewModel.updateCuttingBoardFile(&file, effects: effects?.context.filters ?? file.effects)
+        if file != document.project.cuttingBoard { document.project.cuttingBoard = file }
+    }
+
+    private func loadClip(source replacement: URL? = nil) {
+        guard let file = document.project.cuttingBoard,
+              let url = replacement ?? file.source.resolve(folder: saves.projectURL?.deletingLastPathComponent()) else {
+            needsRelink = true
+            return
+        }
+        let access = SecurityScopedResourceAccess(url: url)
+        access.begin()
+        resourceAccess?.end()
+        resourceAccess = access
+        needsRelink = false
+        viewModel.load(url: url, sourceSegments: file.segments?.map { SourceSegment(sourceRange: $0) }, initialInMarker: file.inPoint,
+            initialOutMarker: file.outPoint, restoringClipFile: true, loaded: {
+                if replacement != nil {
+                    let request = ExternalMediaOpenRequest(url: url)
+                    document.project.cuttingBoard?.source = MediaFileReference(originalPath: url.path, bookmarkData: request.bookmarkData)
+                }
+            })
+    }
+
+    private func relink() {
+        guard let window = saves.attachedWindow else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Relink Clip Media"
+        MediaSelection.configure(panel)
+        panel.beginSheetModal(for: window) { response in
+            if response == .OK, let url = panel.url { loadClip(source: url) }
+        }
+    }
+
+    private func prepareEffects() async {
+        effectsError = nil
+        guard viewModel.hasMedia else {
+            effects?.preview.reset()
+            effects = nil
+            viewModel.preparePlayback = nil
+            return
+        }
+        do {
+            let session: StandaloneClipEffects
+            if let effects { session = effects }
+            else {
+                let asset = try await viewModel.standaloneSourceRecord()
+                try Task.checkCancellation()
+                session = StandaloneClipEffects(asset: asset, model: viewModel)
+                session.context.filters = document.project.cuttingBoard?.effects ?? []
+            }
+            effects = session
+            viewModel.preparePlayback = { [weak session] in session?.refresh() ?? false }
+            session.refresh()
+        } catch {
+            guard !Task.isCancelled else { return }
+            effectsError = "Clip effects could not be opened. \(error.localizedDescription)"
+        }
+    }
+
     private func createProject() {
+        let filters = effects?.context.filters ?? []
         creationTask = Task { @MainActor in
             do {
-                let project = try await viewModel.makeProjectFromCurrentClip()
+                let project = try await viewModel.makeProjectFromCurrentClip(filters: filters)
                 try Task.checkCancellation()
                 pendingProject = project
                 commandContext.finishCreatingProject()
@@ -266,7 +458,9 @@ struct StandaloneClipEditorView: View {
         SingleProjectCoordinator.prepareForReplacement { allowed in
             guard allowed else { return }
             newDocument { ProjectDocument(project: project, isExplicitlySaved: false) }
-            dismissWindow(value: request)
+            // The new timeline project contains the requested placement. Keep the
+            // full Cutting Board edit available until its normal close review finishes.
+            commandContext.close()
         }
     }
 
@@ -279,5 +473,23 @@ struct StandaloneClipEditorView: View {
         guard viewModel.isPreparingMedia, loadingPresentation.isPresented else { return nil }
         return .clipLoading(progress: viewModel.mediaProgress, stage: viewModel.mediaStatus,
                             cancel: viewModel.cancelMediaLoad)
+    }
+}
+
+private struct ClipCloseConfirmation: View {
+    @ObservedObject var saves: ProjectWindowSaveCoordinator
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Save changes to \(saves.projectName)?").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+            HStack {
+                Button("Discard Changes", role: .destructive) { saves.chooseCloseDecision(.discard) }
+                Spacer()
+                Button("Keep Editing") { saves.chooseCloseDecision(.cancel) }.keyboardShortcut(.defaultAction)
+                Button("Save") { saves.chooseCloseDecision(.save) }
+            }
+        }
+        .padding(EditorTheme.dialogPadding)
+        .frame(width: 460)
+        .onExitCommand { saves.chooseCloseDecision(.cancel) }
     }
 }

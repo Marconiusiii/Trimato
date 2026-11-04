@@ -7,139 +7,119 @@ struct TrimSilencesView: View {
     @Environment(\.undoManager) private var undoManager
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
-    @State private var busy = false
-    @State private var message = ""
-    @State private var plan: SilenceTrimPlan?
-    @State private var baseline: ClipEditTimeline?
-    @State private var previewAsset: AVAsset?
-    @State private var task: Task<Void, Never>?
-    @State private var player = AVPlayer()
-    @State private var playing = false
-    @State private var previewStart = CMTime.zero
+    @State private var search: Task<Void, Never>?
+    @State private var result: ClipPauseReview?
+    @State private var failure: TrackSilenceNotice?
+    @State private var completed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Trim Silences").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             Form {
                 Toggle("Only between In and Out", isOn: $markedOnly)
                     .disabled(viewModel.inMarker == nil || viewModel.outMarker == nil)
                 SilenceTrimSettingsControls(settings: $settings)
-            }.formStyle(.columns)
-                .disabled(busy)
-            Button(busy ? "Cancel Search" : "Find Pauses") {
-                if busy { cancel() } else { analyze() }
+            }.formStyle(.columns).disabled(search != nil)
+            if search != nil {
+                ProgressView("Finding pauses…")
+                Button("Cancel Search", action: cancelSearch)
             }
-            if busy { ProgressView("Finding pauses and preparing preview…") }
-            if !message.isEmpty {
-                Text(message).fixedSize(horizontal: false, vertical: true)
-            }
-            if viewModel.hasVideo, previewAsset != nil {
-                VideoPlayerView(player: player)
-                    .frame(height: 180)
-                    .accessibilityHidden(true)
-            }
-            Button(playing ? "Pause Preview" : "Play Preview") {
-                if playing { player.pause() }
-                else {
-                    if player.currentTime().seconds >= (player.currentItem?.forwardPlaybackEndTime.seconds ?? .infinity) - 0.02 {
-                        player.seek(to: previewStart)
-                    }
-                    player.play()
-                }
-                playing.toggle()
-            }.disabled(previewAsset == nil || busy)
-            HStack(spacing: EditorTheme.actionSpacing) {
+            HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Trim Pauses") { apply() }
-                    .buttonStyle(.borderedProminent)
-                    .editorPrimaryAction()
-                    .disabled(busy || (plan?.removedCount ?? 0) == 0 || previewAsset == nil)
-                Button("Help") {
-                    if let error = TrimatoHelp.open(.trimSilences) { message = error }
-                }
+                Button("Cancel") { cancelSearch(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Find Pauses", action: analyze).keyboardShortcut(.defaultAction).disabled(search != nil)
+                ContextualHelpButton(topic: .trimSilences)
             }
         }
         .padding(EditorTheme.dialogPadding)
-        .frame(width: 520)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 640, idealWidth: 720)
         .onAppear {
             viewModel.player.pause()
             markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
         }
-        .onChange(of: settings) { invalidate() }
-        .onChange(of: markedOnly) { invalidate() }
-        .onChange(of: message) { _, result in
-            guard !result.isEmpty, !AudioCaptureSession.suppressesAnnouncements,
-                  let application = NSApp else { return }
-            NSAccessibility.post(
-                element: application,
-                notification: .announcementRequested,
-                userInfo: [
-                    .announcement: result,
-                    .priority: NSAccessibilityPriorityLevel.medium.rawValue
-                ]
-            )
+        .sheet(item: $result, onDismiss: { if completed { dismiss() } }) { review in
+            TrackPauseResultsView(analysis: review.analysis, validate: { try review.validate(viewModel) },
+                mediaURLs: { review.mediaURLs }, destination: .clip { edit in
+                    try await review.apply(edit, to: viewModel, undoManager: undoManager ?? NSApp.keyWindow?.sheetParent?.undoManager)
+                }, applied: { _ in completed = true })
         }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
-            if notification.object as? AVPlayerItem === player.currentItem { playing = false }
-        }
-        .onDisappear { task?.cancel(); player.pause(); player.replaceCurrentItem(with: nil) }
+        .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
+        .onDisappear { cancelSearch() }
     }
 
-    private func invalidate() {
-        player.pause(); playing = false; plan = nil; previewAsset = nil; baseline = nil
-        player.replaceCurrentItem(with: nil)
-        message = ""
-    }
-
-    private func cancel() {
-        task?.cancel(); task = nil; busy = false
-        invalidate()
-        message = "Search cancelled. The clip is unchanged."
+    private func cancelSearch() {
+        search?.cancel()
+        search = nil
     }
 
     private func analyze() {
-        invalidate(); busy = true
-        task = Task { @MainActor in
+        search = Task { @MainActor in
             do {
-                let (url, timeline, selection, asset) = try viewModel.silenceTrimInput(markedOnly: markedOnly)
-                let result = try await ClipSilenceTrimmer.analyze(url: url, timeline: timeline,
-                    selection: selection, settings: settings,
-                    frameRate: viewModel.silenceTrimFrameRate)
+                let review = try await ClipPauseReview.find(in: viewModel, markedOnly: markedOnly, settings: settings)
                 try Task.checkCancellation()
-                let preview = try await EditedCompositionBuilder.playbackAsset(asset: asset, sourceRanges: result.sourceRanges, includeVideo: viewModel.hasVideo)
-                try Task.checkCancellation()
-                baseline = timeline; plan = result; previewAsset = preview
-                let item = AVPlayerItem(asset: preview)
-                previewStart = result.remap(selection.start)
-                item.forwardPlaybackEndTime = result.remap(selection.end)
-                player.replaceCurrentItem(with: item)
-                await player.seek(to: previewStart, toleranceBefore: .zero, toleranceAfter: .zero)
-                try Task.checkCancellation()
-                if result.removedCount == 0 {
-                    message = "No pauses to trim were found with these settings."
-                } else {
-                    let pauses = result.removedCount == 1 ? "1 pause" : "\(result.removedCount) pauses"
-                    let seconds = result.removedSeconds.formatted(.number.precision(.fractionLength(0...2)))
-                    message = "Found \(pauses). Trimming will make this clip \(seconds) seconds shorter."
-                }
-                busy = false; task = nil
-            } catch is CancellationError {
-                // Cancellation owns its status; a replaced task must not alter a new analysis.
+                try review.validate(viewModel)
+                result = review
+                search = nil
             } catch {
                 guard !Task.isCancelled else { return }
-                message = error.localizedDescription; busy = false; task = nil
+                failure = TrackSilenceNotice(title: "Could Not Find Pauses", message: error.localizedDescription)
+                search = nil
             }
         }
     }
+}
 
-    private func apply() {
-        guard let plan, let baseline, let previewAsset else { return }
-        do {
-            try viewModel.applySilenceTrim(plan, previewAsset: previewAsset,
-                expectedTimeline: baseline, undoManager: undoManager ?? NSApp.keyWindow?.sheetParent?.undoManager ?? NSApp.keyWindow?.undoManager)
-            dismiss()
-        } catch { message = error.localizedDescription }
+// The review player uses an isolated timeline containing only the edited clip.
+struct ClipPauseReview: Identifiable {
+    let id = UUID()
+    let analysis: TrackSilenceAnalysis
+    let mediaURLs: [UUID: URL]
+    let generation: UUID
+    let baseline: ClipEditTimeline
+    let playbackAsset: AVAsset
+
+    static func find(in model: VideoPlayerViewModel, markedOnly: Bool, settings: SilenceTrimSettings) async throws -> Self {
+        let generation = model.silenceEditGeneration
+        let (url, timeline, selection, asset) = try model.silenceTrimInput(markedOnly: markedOnly)
+        let frameRate = model.silenceTrimFrameRate
+        let plan = try await ClipSilenceTrimmer.analyze(url: url, timeline: timeline, selection: selection,
+            settings: settings, frameRate: frameRate)
+        let duration = try await asset.load(.duration)
+        let video = try await asset.loadTracks(withMediaType: .video).first
+        let size = try await video?.load(.naturalSize)
+        let transform = try await video?.load(.preferredTransform)
+        let displayed = size.map { $0.applying(transform ?? .identity) }
+        let segments = timeline.sourceRanges.map { SourceSegment(sourceRange: ProjectTimeRange($0)) }
+        let media = MediaAssetRecord(name: url.lastPathComponent, originalPath: url.path, duration: ProjectTime(duration),
+            naturalWidth: displayed.map { Int(abs($0.width.rounded())) }, naturalHeight: displayed.map { Int(abs($0.height.rounded())) },
+            frameRate: frameRate > 0 ? frameRate : nil, hasAudio: true, sourceEdit: segments)
+        var project = TrimatoProject()
+        project.media = [media]
+        _ = try project.append(asset: media)
+        guard let track = project.tracks.first(where: { $0.kind == .audio && !$0.clips.isEmpty }) else {
+            throw SilenceTrimError.noAudio
+        }
+        let analysis = TrackSilenceAnalysis(project: project, trackID: track.id,
+            pauses: plan.removedRanges.reversed().map { ProjectTimeRange($0) }, selection: ProjectTimeRange(selection))
+        let playbackURL = (asset as? AVURLAsset)?.url ?? url
+        return Self(analysis: analysis, mediaURLs: [media.id: playbackURL], generation: generation,
+            baseline: timeline, playbackAsset: asset)
+    }
+
+    func validate(_ model: VideoPlayerViewModel) throws {
+        guard model.canTrimSilences, model.silenceEditGeneration == generation,
+              model.editTimeline == baseline else { throw SilenceTrimError.changedClip }
+    }
+
+    func apply(_ edit: TrackSilenceEdit, to model: VideoPlayerViewModel, undoManager: UndoManager?) async throws {
+        try validate(model)
+        guard let clip = edit.project.track(id: analysis.trackID)?.clips.first else { throw SilenceTrimError.entirelySilent }
+        let ranges = clip.segments.map { $0.sourceRange.cmTimeRange }
+        let plan = SilenceTrimPlan(sourceRanges: ranges, removedCount: edit.map.removed.count,
+            removedSeconds: edit.map.removedDuration.seconds, removedRanges: edit.map.removed.map(\.cmTimeRange))
+        let playback = try await EditedCompositionBuilder.playbackAsset(asset: playbackAsset, sourceRanges: ranges,
+            includeVideo: model.hasVideo)
+        try validate(model)
+        try model.applySilenceTrim(plan, previewAsset: playback, expectedTimeline: baseline, undoManager: undoManager)
     }
 }

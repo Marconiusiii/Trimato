@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct ProjectLauncherView: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.newDocument) private var newDocument
     @Environment(\.dismissWindow) private var dismissWindow
 
     @ObservedObject private var projectOpening = SingleProjectCoordinator.shared
@@ -137,7 +138,7 @@ struct ProjectLauncherView: View {
                 presentedError = ProjectLauncherError(title: "Clip Could Not Be Opened", message: "Select a supported audio or video file.")
                 return
             }
-            openWindow(value: ExternalMediaOpenRequest(url: url))
+            newDocument { ProjectDocument(clip: ExternalMediaOpenRequest(url: url)) }
         }
     }
 

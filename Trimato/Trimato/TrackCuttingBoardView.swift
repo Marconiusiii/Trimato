@@ -88,7 +88,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 struct TrackCuttingBoardView: View {
     @ObservedObject var session: TrackEffectsSession
     @ObservedObject var player: ProjectPlayerViewModel
-    private enum EffectFocus: Hashable { case add, effect(UUID) }
+    private typealias EffectFocus = BoardEffectFocus<UUID>
     @FocusState private var effectKeyboardFocus: EffectFocus?
     @AccessibilityFocusState private var effectVoiceOverFocus: EffectFocus?
     @State private var returnEffectFocus: EffectFocus = .add
@@ -141,36 +141,11 @@ struct TrackCuttingBoardView: View {
                     Button("Trim Silences…") { player.stopMixerPlayback(); trimmingSilences = true }
                         .disabled(session.track.clips.isEmpty || player.isPreparing)
                 }
-                Text("Track Effects").font(.headline).accessibilityAddTraits(.isHeader)
-                Button("Add Effect…", action: beginAddition)
-                    .disabled(available.isEmpty)
-                    .focused($effectKeyboardFocus, equals: .add)
-                    .accessibilityFocused($effectVoiceOverFocus, equals: .add)
-                ScrollView {
-                    VStack(alignment: .leading) {
-                        ForEach(Array(session.filters.enumerated()), id: \.element.id) { index, filter in
-                            Button("\(filter.kind.title), \(filter.enabled ? "Enabled" : "Disabled")") {
-                                beginEdit(filter)
-                            }
-                            .buttonStyle(.bordered)
-                            .onDeleteCommand { beginRemoval(filter) }
-                            .focused($effectKeyboardFocus, equals: .effect(filter.id))
-                            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
-                                guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-                                let next = index + (key.key == .upArrow ? -1 : 1)
-                                if session.filters.indices.contains(next) {
-                                    effectKeyboardFocus = .effect(session.filters[next].id)
-                                }
-                                return .handled
-                            }
-                            .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
-                            .accessibilityCustomContent("Position", Text("\(index + 1) of \(session.filters.count)"), importance: .default)
-                            .accessibilityActions { effectActions(for: filter) }
-                        }
-                    }
-                }
-                .accessibilityLabel("Effects")
-                .frame(minHeight: 80, idealHeight: 120)
+                CuttingBoardEffectsView(heading: "Track Effects", rows: session.filters.map {
+                    BoardEffectRow(id: $0.id, title: $0.kind.title, enabled: $0.enabled)
+                }, canAdd: !available.isEmpty, keyboard: $effectKeyboardFocus, accessibility: $effectVoiceOverFocus,
+                    add: beginAddition, edit: { id in effect(id).map(beginEdit) },
+                    toggle: { id in effect(id).map(toggle) }, remove: { id in effect(id).map(beginRemoval) })
                 HStack {
                     Spacer()
                     ContextualHelpButton(topic: .filters)
@@ -384,10 +359,8 @@ struct TrackCuttingBoardView: View {
         removing = filter
     }
 
-    @ViewBuilder
-    private func effectActions(for filter: ClipFilter) -> some View {
-        Button(filter.enabled ? "Disable" : "Enable") { toggle(filter) }
-        Button("Remove…") { beginRemoval(filter) }
+    private func effect(_ id: UUID) -> ClipFilter? {
+        session.filters.first { $0.id == id }
     }
 
     private func toggle(_ filter: ClipFilter) {

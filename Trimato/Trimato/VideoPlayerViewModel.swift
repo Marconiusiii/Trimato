@@ -89,11 +89,12 @@ nonisolated enum ClipEditorAccessibilityIdentifier {
 enum StandaloneClipProjectBuilder {
     static func build(
         asset: MediaAssetRecord,
-        timelineSegments: [SourceSegment]
+        timelineSegments: [SourceSegment], filters: [ClipFilter] = []
     ) throws -> TrimatoProject {
         var project = TrimatoProject(name: "\(asset.name) Project")
         project.media.append(asset)
-        _ = try project.append(asset: asset, segments: timelineSegments)
+        let id = try project.append(asset: asset, segments: timelineSegments)
+        if !filters.isEmpty { try project.setClipEffects(id: id, audio: nil, filters: filters) }
         return project
     }
 }
@@ -197,10 +198,11 @@ final class VideoPlayerViewModel: ObservableObject {
     private var minFrameDuration: CMTime = .invalid  // exact frame duration from track
     private var mediaDuration: CMTime = .zero
     private var originalMediaDuration: CMTime = .zero
-    private var silenceEditGeneration = UUID()
+    var effectControlFocused = false
+    private(set) var silenceEditGeneration = UUID()
     private var mediaSource: MediaSource?
     private var hasSpatialAudio = false
-    private var editTimeline: ClipEditTimeline?
+    private(set) var editTimeline: ClipEditTimeline?
     private var basePlaybackAsset: AVAsset?
     private var activeAudioPreviewURL: URL?
     private var filteredPreviewIsAudio: Bool?
@@ -340,11 +342,18 @@ final class VideoPlayerViewModel: ObservableObject {
         projectSourceSegments
     }
 
-    func makeProjectFromCurrentClip() async throws -> TrimatoProject {
-        guard canCreateProjectFromClip, let mediaSource else {
-            throw StandaloneProjectCreationError.clipNotReady
-        }
+    func updateCuttingBoardFile(_ file: inout CuttingBoardFile, effects: [ClipFilter]) {
+        guard hasMedia else { return }
+        let full = ProjectTimeRange(start: .zero, duration: ProjectTime(originalMediaDuration))
+        let ranges = projectSourceSegments.map(\.sourceRange)
+        file.segments = ranges == [full] ? nil : ranges
+        file.inPoint = inMarker.map(ProjectTime.init)
+        file.outPoint = outMarker.map(ProjectTime.init)
+        file.effects = effects
+    }
 
+    func standaloneSourceRecord() async throws -> MediaAssetRecord {
+        guard hasMedia, let mediaSource else { throw StandaloneProjectCreationError.clipNotReady }
         let originalURL = mediaSource.originalURL
         let originalAsset = mediaSource.originalAsset
         let duration = try await originalAsset.load(.duration)
@@ -363,6 +372,18 @@ final class VideoPlayerViewModel: ObservableObject {
             displayedSize = nil
             sourceFrameRate = nil
         }
+        return MediaAssetRecord(name: originalURL.deletingPathExtension().lastPathComponent,
+            originalPath: originalURL.path, duration: ProjectTime(duration),
+            naturalWidth: displayedSize.map { Int(abs($0.width.rounded())) },
+            naturalHeight: displayedSize.map { Int(abs($0.height.rounded())) },
+            frameRate: sourceFrameRate.flatMap { $0 > 0 ? Double($0) : nil },
+            hasAudio: mediaSource.hasAudio, sourceEdit: projectSourceSegments)
+    }
+
+    func makeProjectFromCurrentClip(filters: [ClipFilter] = []) async throws -> TrimatoProject {
+        guard canCreateProjectFromClip, let mediaSource else { throw StandaloneProjectCreationError.clipNotReady }
+        let originalURL = mediaSource.originalURL
+        var asset = try await standaloneSourceRecord()
         let fingerprint = try MediaCacheManager.sourceFingerprint(for: originalURL)
         let bookmark = try? originalURL.bookmarkData(
             options: [.withSecurityScope],
@@ -390,23 +411,13 @@ final class VideoPlayerViewModel: ObservableObject {
             proxyCacheKey = cacheKey
         }
 
-        let asset = MediaAssetRecord(
-            name: originalURL.deletingPathExtension().lastPathComponent,
-            originalPath: originalURL.path,
-            bookmarkData: bookmark,
-            duration: ProjectTime(duration),
-            naturalWidth: displayedSize.map { Int(abs($0.width.rounded())) },
-            naturalHeight: displayedSize.map { Int(abs($0.height.rounded())) },
-            frameRate: sourceFrameRate.flatMap { $0 > 0 ? Double($0) : nil },
-            hasAudio: mediaSource.hasAudio,
-            sourceEdit: projectSourceSegments,
-            playbackMode: playbackMode,
-            proxyCacheKey: proxyCacheKey,
-            sourceFingerprint: fingerprint
-        )
+        asset.bookmarkData = bookmark
+        asset.playbackMode = playbackMode
+        asset.proxyCacheKey = proxyCacheKey
+        asset.sourceFingerprint = fingerprint
         return try StandaloneClipProjectBuilder.build(
             asset: asset,
-            timelineSegments: placementSourceSegments
+            timelineSegments: placementSourceSegments, filters: filters
         )
     }
 
@@ -426,6 +437,7 @@ final class VideoPlayerViewModel: ObservableObject {
         preparedSource: MediaSource? = nil,
         initialInMarker: ProjectTime? = nil,
         initialOutMarker: ProjectTime? = nil,
+        restoringClipFile: Bool = false,
         audioOnly: Bool = false,
         loaded: (@MainActor () -> Void)? = nil
     ) {
@@ -521,6 +533,13 @@ final class VideoPlayerViewModel: ObservableObject {
                 let timeline = requestedRanges.isEmpty
                     ? ClipEditTimeline(sourceDuration: loadedDuration)
                     : ClipEditTimeline(sourceRanges: requestedRanges)
+                if restoringClipFile {
+                    let end = ProjectTime(loadedDuration)
+                    guard sourceSegments?.contains(where: { !$0.sourceRange.isValid || $0.sourceRange.end > end }) != true,
+                          [initialInMarker, initialOutMarker].compactMap({ $0 }).allSatisfy({ $0 >= .zero && $0 <= ProjectTime(timeline.duration) }) else {
+                        throw MediaSourceError.unreadable("The saved clip extends beyond this media. Relink the original file.")
+                    }
+                }
                 let playbackAsset: AVAsset
                 if requestedRanges.isEmpty && source.hasVideo {
                     playbackAsset = editingAsset
@@ -603,6 +622,7 @@ final class VideoPlayerViewModel: ObservableObject {
         originalMediaDuration = .zero
         silenceEditGeneration = UUID()
         waitingForClipPreview = false
+        pendingShuttle = nil
         preparePlayback = nil
         pendingPlaybackStart = nil
         loadID = nil
@@ -668,7 +688,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     func togglePlayPause() {
         cancelScrub()
-        if waitingForClipPreview { waitingForClipPreview = false; return }
+        if waitingForClipPreview { waitingForClipPreview = false; pendingShuttle = nil; return }
         if player.rate != 0 || pendingPlaybackStart != nil {
             pendingPlaybackStart = nil
             jklIndex = 0
@@ -677,6 +697,7 @@ final class VideoPlayerViewModel: ObservableObject {
             synchronizePlaybackState()
             return
         }
+        pendingShuttle = nil
         if preparePlayback?() == false { waitingForClipPreview = true; return }
         guard let item = player.currentItem else { return }
         let range = markedPlaybackRange
@@ -1021,6 +1042,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     @Published var clipEffectsReady = true
+    private var pendingShuttle: Int?
     @Published var waitingForClipPreview = false
     var preparePlayback: (() -> Bool)?
 
@@ -1028,15 +1050,29 @@ final class VideoPlayerViewModel: ObservableObject {
         clipEffectsReady = ready
         if ready && waitingForClipPreview {
             waitingForClipPreview = false
-            togglePlayPause()
+            if let speed = pendingShuttle {
+                pendingShuttle = nil
+                jklIndex = speed
+                applyJKLRate()
+            } else {
+                togglePlayPause()
+            }
         }
     }
     var clipExportBaseName: String? {
         mediaSource.map { $0.originalURL.deletingPathExtension().lastPathComponent + "-trimmed" }
     }
 
+    func clipExportInput(source: MediaSource, timeline: ClipEditTimeline, range: CMTimeRange?) -> (source: MediaSource, ranges: [CMTimeRange]) {
+        guard let url = activeAudioPreviewURL else { return (source, timeline.sourceRanges(in: range)) }
+        let rendered = MediaSource.native(url: url, asset: AVURLAsset(url: url), contentType: .quickTimeMovie,
+            mode: .nativePlaybackMP4Export, hasVideo: filteredPreviewIsAudio == false,
+            hasAudio: filteredPreviewIsAudio == true || source.hasAudio)
+        return (rendered, [range ?? CMTimeRange(start: .zero, duration: timeline.duration)])
+    }
+
     func exportTrimmedClip() {
-        guard clipEffectsReady else { announce("Wait for a valid clip preview before exporting"); return }
+        guard preparePlayback?() != false, clipEffectsReady else { announce("Wait for a valid clip preview before exporting"); return }
         guard NSApp.modalWindow == nil, !isExporting, !isPresentingExportPanel, !isApplyingEdit else { return }
         guard var mediaSource, let editTimeline, let baseName = clipExportBaseName else {
             announce("Open a media file before exporting")
@@ -1052,12 +1088,9 @@ final class VideoPlayerViewModel: ObservableObject {
             announce("Set both In and Out, with In earlier than Out, or clear both markers")
             return
         }
-        var sourceRanges = editTimeline.sourceRanges(in: editedExportRange)
-        if let previewURL = activeAudioPreviewURL {
-            let filteredAsset = AVURLAsset(url: previewURL)
-            mediaSource = .native(url: previewURL, asset: filteredAsset, contentType: .quickTimeMovie, mode: .nativePlaybackMP4Export, hasVideo: filteredPreviewIsAudio == false, hasAudio: filteredPreviewIsAudio == true || mediaSource.hasAudio)
-            sourceRanges = [editedExportRange ?? CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 60000))]
-        }
+        let input = clipExportInput(source: mediaSource, timeline: editTimeline, range: editedExportRange)
+        mediaSource = input.source
+        let sourceRanges = input.ranges
         guard !sourceRanges.isEmpty else {
             announce("The selected portion does not contain exportable media")
             return
@@ -1110,6 +1143,9 @@ final class VideoPlayerViewModel: ObservableObject {
         exportTask = Task { @MainActor in
             defer { outputURL.stopAccessingSecurityScopedResource() }
             do {
+                if let original = self.mediaSource?.originalURL {
+                    try ExportFileCommit.protectSources([original], destination: outputURL)
+                }
                 switch mediaSource.mode {
                 case .nativePassthrough:
                     try await ClipExporter.export(
@@ -1281,6 +1317,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     private func arrowHeld(forward: Bool) {
         if !arrowHolding {
+            guard preparePlayback?() != false else { return }
             arrowHolding = true
             cancelScrub()
             jklIndex = forward ? 1 : -1
@@ -1462,6 +1499,11 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     private func applyJKLRate() {
+        guard preparePlayback?() != false else {
+            pendingShuttle = jklIndex
+            waitingForClipPreview = true
+            return
+        }
         updatePlaybackBounds()
         guard jklIndex != 0 else { player.pause(); return }
         let speed = jklSpeeds[min(abs(jklIndex) - 1, jklSpeeds.count - 1)]
@@ -1667,6 +1709,9 @@ final class VideoPlayerViewModel: ObservableObject {
               self.keyboardCommandsAreActive?() != false else {
             return event
         }
+
+        if effectControlFocused, [49, 51, 117, 125, 126].contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty { return event }
 
         if let editor = event.window?.firstResponder as? NSTextView, editor.isEditable { return event }
         let commandSet: NSEvent.ModifierFlags = [.command, .control, .option, .shift]

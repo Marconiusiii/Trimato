@@ -217,6 +217,131 @@ struct FilterPresentationTests {
     }
 
     @Test(arguments: [false, true])
+    func standaloneEffectsReachPlaybackExportAndProject(video: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent(video ? "clip.mov" : "clip.wav")
+        var args = ["-nostdin", "-y", "-f", "lavfi", "-i", "sine=frequency=80:duration=1"]
+        if video { args += ["-f", "lavfi", "-i", "color=c=black:s=160x120:r=30:d=1", "-c:v", "prores_ks"] }
+        _ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: args + ["-c:a", "pcm_s16le", input.path])
+        let model = VideoPlayerViewModel()
+        model.load(url: input)
+        defer { model.closeMedia() }
+        for _ in 0..<500 where !model.hasMedia { try await Task.sleep(for: .milliseconds(10)) }
+        let asset = try await model.standaloneSourceRecord()
+        let session = StandaloneClipEffects(asset: asset, model: model)
+        var effect = ClipFilter(kind: video ? .brightnessContrast : .tone)
+        effect.values[video ? "brightness" : "low"] = video ? 0.45 : 12
+        session.context.filters = [effect]
+        model.preparePlayback = { [weak session] in session?.refresh() ?? false }
+        model.pressL()
+        #expect(model.waitingForClipPreview && model.player.rate == 0)
+        for _ in 0..<1000 where session.preview.state == .preparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.refresh())
+        #expect(!model.waitingForClipPreview && model.player.rate > 0)
+        model.pressK()
+        let source = MediaSource.native(url: input, asset: AVURLAsset(url: input),
+            contentType: video ? .quickTimeMovie : .wav, mode: .nativePlaybackMP4Export, hasVideo: video, hasAudio: true)
+        let timeline = try #require(model.editTimeline)
+        let rendered = model.clipExportInput(source: source, timeline: timeline, range: nil)
+        #expect(rendered.source.originalURL != input)
+        #expect((model.player.currentItem?.asset as? AVURLAsset)?.url == rendered.source.originalURL)
+        let output = folder.appendingPathComponent(video ? "export.mp4" : "export.wav")
+        try await FFmpegClipExporter.export(sourceURL: rendered.source.originalURL, sourceRanges: rendered.ranges,
+            hasAudio: rendered.source.hasAudio, format: video ? .h264MP4 : .wav,
+            to: output, audioMode: .highQualityStereo, progress: { _ in })
+        func measure(_ url: URL) async throws -> Double {
+            let filter = video ? ["-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-an"] :
+                ["-af", "volumedetect", "-vn"]
+            let result = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-nostdin", "-i", url.path] + filter + ["-f", "null", "-"])
+            let marker = video ? "lavfi.signalstats.YAVG=" : "mean_volume: "
+            let line = try #require(result.standardError.components(separatedBy: marker).dropFirst().first)
+            return try #require(Double(String(line.prefix { $0.isNumber || $0 == "." || $0 == "-" })))
+        }
+        let before = try await measure(input)
+        let after = try await measure(output)
+        #expect(after > before + (video ? 50 : 4))
+        effect.enabled = false
+        session.context.filters = [effect]
+        try #require(session.refresh())
+        #expect(model.clipExportInput(source: source, timeline: timeline, range: nil).source.originalURL == input)
+        let project = try await model.makeProjectFromCurrentClip(filters: session.context.filters)
+        let reopened = try JSONDecoder().decode(TrimatoProject.self, from: JSONEncoder().encode(project))
+        #expect(reopened.tracks.first { $0.kind == (video ? .video : .audio) }?.clips.first?.filters == [effect])
+    }
+
+    @Test func finderCuttingBoardOffersNativeEffectActions() async throws {
+        let url = try AudioEditorRevisionTests().fixture(duration: 1) { _ in 0.2 }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let window = host(StandaloneClipEditorView(request: ExternalMediaOpenRequest(url: url)))
+        defer { window.close() }
+        let root = try #require(window.contentView)
+        func button(_ name: String) -> NSObject? {
+            elements(root).first {
+                attribute($0, "accessibilityRole") as? String == "AXButton" &&
+                (attribute($0, "accessibilityTitle") as? String == name || attribute($0, "accessibilityLabel") as? String == name)
+            }
+        }
+        for _ in 0..<500 where button("Add Effect…") == nil || window.attachedSheet != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try press(try #require(button("Add Effect…")))
+        let add = try await sheet(window)
+        try press(namedButton("Add", in: try #require(add.contentView)))
+        for _ in 0..<500 where button("Equalizer, Enabled") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let equalizer = try #require(button("Equalizer, Enabled"))
+        let actions = try #require(attribute(equalizer, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        #expect(actions.map(\.name).sorted() == ["Disable", "Remove…"])
+        try #require(actions.first { $0.name == "Disable" }?.handler?() == true)
+        for _ in 0..<100 where button("Equalizer, Disabled") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(button("Equalizer, Disabled") != nil)
+    }
+
+    @Test func sourceEffectKeepsSettingsWhenDisabledAndFollowsClipPlacement() async throws {
+        let url = try AudioEditorRevisionTests().fixture(duration: 1) { _ in 0.2 }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let segments = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 1)))]
+        let asset = MediaAssetRecord(name: "Source", originalPath: url.path, duration: ProjectTime(seconds: 1),
+            hasAudio: true, sourceEdit: segments)
+        var project = TrimatoProject()
+        project.media = [asset]
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let context = ClipPlacementCommandContext(controller: controller, editSelection: .asset(asset.id), segments: segments)
+        let window = host(SourceClipEditorView(controller: controller, asset: asset, editSelection: .asset(asset.id),
+            initialSegments: segments, commandContext: context))
+        context.hostWindow = window
+        defer { window.close() }
+        let root = try #require(window.contentView)
+        for _ in 0..<500 where !context.effectsReady { try await Task.sleep(for: .milliseconds(10)) }
+        try press(namedButton("Add Effect…", in: root))
+        let add = try await sheet(window)
+        var sheetAtPublication: Bool?
+        let observation = context.$filters.dropFirst().filter { !$0.isEmpty }.prefix(1).sink { _ in sheetAtPublication = window.attachedSheet === add || add.sheetParent != nil }
+        try press(namedButton("Add", in: try #require(add.contentView)))
+        for _ in 0..<500 where context.filters.isEmpty || window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        let filter = try #require(context.filters.first)
+        #expect(sheetAtPublication == false)
+        observation.cancel()
+        let button = try namedButton("\(filter.kind.title), Enabled", in: root)
+        let actions = try #require(attribute(button, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        try #require(actions.first { $0.name == "Disable" }?.handler?() == true)
+        let disabled = try #require(context.filters.first)
+        #expect(!disabled.enabled && disabled.values == filter.values)
+        for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        let placed = try #require(context.place(.append, onTrack: nil))
+        #expect(controller.project.timelineClip(id: placed)?.filters == [disabled])
+        let disabledButton = try namedButton("\(filter.kind.title), Disabled", in: root)
+        let disabledActions = try #require(attribute(disabledButton, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        try #require(disabledActions.first { $0.name == "Remove…" }?.handler?() == true)
+        let confirm = try await sheet(window)
+        try press(namedButton("Cancel", in: try #require(confirm.contentView)))
+        for _ in 0..<200 where window.attachedSheet === confirm { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(window.attachedSheet == nil)
+        #expect(context.filters == [disabled])
+    }
+
+    @Test(arguments: [false, true])
     func actualAudioAndVideoCuttingBoardOpensAddFilter(video: Bool) async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("filter-editor-\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -239,7 +364,7 @@ struct FilterPresentationTests {
             context.setSegments([SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 0.8)))])
         }
         let started = Date()
-        try press(namedButton("Add Filter…", in: try #require(window.contentView)))
+        try press(namedButton("Add Effect…", in: try #require(window.contentView)))
         let presented = try await sheet(window)
         presented.contentView?.layoutSubtreeIfNeeded()
         #expect(Date().timeIntervalSince(started) < 5)

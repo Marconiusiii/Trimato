@@ -31,10 +31,6 @@ struct SourceClipEditorView: View {
     @StateObject private var preview = ClipPreviewCoordinator()
     @State private var previewRequest: ClipPreviewCoordinator.Request?
     @State private var showsPreviewError = false
-    @State private var addingFilter = false
-    @State private var pendingVoice: VoiceAdjustment?
-    @FocusState private var addFilterKeyboardFocused: Bool
-    @State private var pendingFilter: ClipFilter?
     @StateObject private var voiceWork = VoiceAdjustmentWork()
     @State private var selectedTab = "Markers"
     @State private var newTrackKind: NewTrackSourceKind?
@@ -96,27 +92,17 @@ struct SourceClipEditorView: View {
                 .padding(.horizontal, 20)
                 .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
 
-                if commandContext.audioSettings != nil && !commandContext.isTimelineEntry {
-                    MainEqualizerControls(context: commandContext)
-                        .padding(.horizontal, 20)
-                        .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
-                }
-                if commandContext.isTimelineEntry {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Filters").font(.headline).accessibilityAddTraits(.isHeader)
-                        Button("Add Filter…") { addingFilter = true }
-                            .focused($addFilterKeyboardFocused)
-                        ClipFiltersView(context: commandContext, beforePlayback: { viewModel.player.pause(); voiceWork.cancel() })
-                            .frame(height: 130)
-                        if currentAsset.generator != nil {
-                            Button("Edit Generator…") {
-                                viewModel.player.pause()
-                                voiceWork.cancel()
-                                controller.requestGenerator(editing: editSelection)
-                            }.disabled(commandContext.hasUncommittedChanges)
-                        }
-                    }.padding(.horizontal, 20)
-                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ClipFiltersView(context: commandContext, beforePlayback: { viewModel.player.pause(); voiceWork.cancel() },
+                            focusChanged: { viewModel.effectControlFocused = $0 })
+                    if commandContext.isTimelineEntry && currentAsset.generator != nil {
+                        Button("Edit Generator…") {
+                            viewModel.player.pause()
+                            voiceWork.cancel()
+                            controller.requestGenerator(editing: editSelection)
+                        }.disabled(commandContext.hasUncommittedChanges)
+                    }
+                }.padding(.horizontal, 20)
                 if !preparingSource, loadedAssetID == nil {
                     if let sourcePreparationError {
                         Text(sourcePreparationError).padding(.horizontal, 20)
@@ -151,24 +137,8 @@ struct SourceClipEditorView: View {
                 !entryPlaybackReady && !previewNeedsRecovery,
             dismissed: { preparationHandoffPending = false }
         )
-        .sheet(isPresented: $addingFilter, onDismiss: finishAddingFilter) {
-            AddClipFilterView(audio: commandContext.audioSettings != nil,
-                              existing: commandContext.filters.map(\.kind),
-                              voiceContext: commandContext,
-                              addVoice: { voice in pendingVoice = voice; addingFilter = false },
-                              beforePlayback: { viewModel.player.pause(); voiceWork.cancel() }) { filter in
-                pendingFilter = filter
-                addingFilter = false
-            } cancel: { addingFilter = false }
-        }
         .applicationMessage(voiceWork.message) { voiceWork.message = nil }
         .onChange(of: voiceWork.busy) { _, busy in commandContext.voiceWorkBusy = busy }
-        .onChange(of: addingFilter) { _, presented in
-            ClipEntryDiagnostics.record("filter.presented=\(presented) \(ClipEntryDiagnostics.window(commandContext.hostWindow))")
-        }
-        .onChange(of: addFilterKeyboardFocused) { _, focused in
-            ClipEntryDiagnostics.record("filter.focusBinding=\(focused) \(ClipEntryDiagnostics.window(commandContext.hostWindow))")
-        }
         .onChange(of: selectedTab) { voiceWork.cancel() }
         .onChange(of: commandContext.audioSettings) { voiceWork.player.pause() }
         .onDisappear { voiceWork.cancel(); commandContext.voiceWorkBusy = false }
@@ -261,25 +231,6 @@ struct SourceClipEditorView: View {
             viewModel.closeMedia()
             let owner = cacheOwnerID
             Task { await MediaCacheManager.shared.releaseProtectedKeys(owner: owner) }
-        }
-    }
-
-    private func finishAddingFilter() {
-        ClipEntryDiagnostics.record("filter.dismissCallback presented=\(addingFilter) pendingFilter=\(pendingFilter != nil) pendingVoice=\(pendingVoice != nil) \(ClipEntryDiagnostics.window(commandContext.hostWindow))")
-        if let pendingVoice {
-            var audio = commandContext.audioSettings ?? .neutral
-            audio.voice = pendingVoice
-            commandContext.audioSettings = audio
-            self.pendingVoice = nil
-        }
-        if let pendingFilter {
-            commandContext.filters.append(pendingFilter)
-            self.pendingFilter = nil
-        }
-        Task { @MainActor in
-            await Task.yield()
-            ClipEntryDiagnostics.record("filter.requestFocus \(ClipEntryDiagnostics.window(commandContext.hostWindow))")
-            addFilterKeyboardFocused = true
         }
     }
 
@@ -761,42 +712,6 @@ nonisolated enum EqualizerPreset: String, CaseIterable {
         audio.lowGainDecibels = values.0
         audio.midGainDecibels = values.1
         audio.highGainDecibels = values.2
-    }
-}
-
-struct MainEqualizerControls: View {
-    @ObservedObject var context: ClipPlacementCommandContext
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Equalizer").font(.headline).accessibilityAddTraits(.isHeader)
-                Menu("EQ presets") {
-                    ForEach(EqualizerPreset.allCases, id: \.self) { preset in
-                        Button(preset.rawValue) {
-                            guard var audio = context.audioSettings else { return }
-                            preset.apply(to: &audio)
-                            context.audioSettings = audio
-                        }
-                    }
-                }
-            }
-            HStack {
-            AudioValueSlider(label: "Bass", value: binding(\.lowGainDecibels), range: -12...12, step: 0.5, unit: "dB", identifier: "trimato.eq.bass")
-            AudioValueSlider(label: "Midrange", value: binding(\.midGainDecibels), range: -12...12, step: 0.5, unit: "dB", identifier: "trimato.eq.mid")
-            AudioValueSlider(label: "Treble", value: binding(\.highGainDecibels), range: -12...12, step: 0.5, unit: "dB", identifier: "trimato.eq.treble")
-            }
-            Toggle("Reduce low rumble", isOn: binding(\.highPassEnabled)).toggleStyle(.switch)
-            if context.audioSettings?.highPassEnabled == true {
-                AudioValueSlider(label: "Rumble cutoff", value: binding(\.highPassFrequency), range: 20...2000, step: 10, unit: "Hz", identifier: "trimato.eq.rumble")
-            }
-            Toggle("Reduce high-frequency hiss", isOn: binding(\.lowPassEnabled)).toggleStyle(.switch)
-            if context.audioSettings?.lowPassEnabled == true {
-                AudioValueSlider(label: "Hiss cutoff", value: binding(\.lowPassFrequency), range: 1000...20000, step: 100, unit: "Hz", identifier: "trimato.eq.hiss")
-            }
-        }
-    }
-    private func binding<T>(_ key: WritableKeyPath<AudioClipSettings, T>) -> Binding<T> {
-        Binding(get: { (context.audioSettings ?? .neutral)[keyPath: key] }, set: { context.audioSettings?[keyPath: key] = $0 })
     }
 }
 

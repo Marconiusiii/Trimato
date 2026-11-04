@@ -61,7 +61,11 @@ final class SingleProjectCoordinator: ObservableObject {
     static func prepareForReplacement(completion: @escaping (Bool) -> Void) {
         replacement.prepare(
             project: ExternalMediaOpenCoordinator.shared.activeProjectController,
-            hasOpenDocuments: !NSDocumentController.shared.documents.isEmpty,
+            hasOpenDocuments: NSDocumentController.shared.documents.contains { document in
+                !document.windowControllers.contains { controller in
+                    StandaloneClipCommandContext.active(for: controller.window) != nil
+                }
+            },
             completion: completion
         )
     }
@@ -89,7 +93,7 @@ final class SingleProjectCoordinator: ObservableObject {
         }
         guard !opening else { return }
         opening = true
-        Self.prepareForReplacement { [weak self] allowed in
+        let open: (Bool) -> Void = { [weak self] allowed in
             guard let self else { return }
             guard allowed else { self.opening = false; completion(); return }
             documents.openDocument(withContentsOf: url, display: true) { _, _, error in
@@ -102,6 +106,14 @@ final class SingleProjectCoordinator: ObservableObject {
                     completion()
                 }
             }
+        }
+        // A Cutting Board document can open alongside a project.
+        if ExternalMediaOpenCoordinator.shared.activeProjectController != nil,
+           let wrapper = try? FileWrapper(url: url, options: []),
+           (try? ProjectDocument.decodeProject(from: wrapper))?.cuttingBoard != nil {
+            open(true)
+        } else {
+            Self.prepareForReplacement(completion: open)
         }
     }
 
