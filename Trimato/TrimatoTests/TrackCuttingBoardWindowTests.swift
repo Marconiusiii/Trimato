@@ -43,6 +43,119 @@ struct TrackCuttingBoardWindowTests {
         try #require(action(control, selector))
     }
 
+    @Test func clipsBoardPlaysSelectedVideoWithSoundAndNavigatesItsJoins() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        defer { try? FileManager.default.removeItem(at: source) }
+        _ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=5",
+            "-f", "lavfi", "-i", "aevalsrc='if(between(t,2,3),0,0.2*sin(2*PI*220*t))':s=48000:d=5",
+            "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-shortest", source.path])
+        func time(_ value: Double) -> ProjectTime { ProjectTime(seconds: value) }
+        let asset = MediaAssetRecord(name: "Picture", originalPath: source.path, duration: time(5),
+            naturalWidth: 160, naturalHeight: 90, hasAudio: true,
+            sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: time(5)))])
+        var project = TrimatoProject()
+        project.media = [asset]
+        let ids = try (0..<5).map { index in
+            try project.append(asset: asset, segments: [SourceSegment(sourceRange:
+                ProjectTimeRange(start: time(Double(index)), duration: time(1)))])
+        }
+        let track = try #require(project.tracks.first { $0.kind == .video })
+        let selected: Set<UUID> = [ids[4], ids[0], ids[2]]
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let editor = TrackCuttingBoardWindowRegistry.shared.open(controller: controller, track: track, selectedIDs: selected)
+        defer { editor.close() }
+        let player = editor.player
+        for _ in 0..<500 where !player.canControlPlayback || player.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(player.canControlPlayback, "Preview failed: \(player.errorMessage ?? "no player item")")
+        #expect(player.duration == time(3))
+        let audition = try editor.session.previewProject()
+        let sound = try #require(audition.tracks.first { $0.kind == .audio })
+        #expect(sound.sortedClips.map(\.timelineStart) == [time(0), time(1), time(2)])
+        #expect(sound.sortedClips.compactMap { $0.segments.first?.sourceRange.start } == [time(0), time(2), time(4)])
+        let window = try #require(editor.window)
+        // The test host can run in the background. Exercise the window-specific
+        // event route without requiring macOS to foreground the test process.
+        player.scopeKeyboardCommands(to: { true })
+        for (text, code, expected) in [("'", UInt16(39), 1), ("'", 39, 2), (";", 41, 1)] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+            #expect(player.handleEditorKeyEvent(event) == nil)
+            for _ in 0..<100 where player.precisePlayhead != time(Double(expected)) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(player.precisePlayhead == time(Double(expected)))
+        }
+        let board = try ClipsCuttingBoard(project: project, trackID: track.id, ids: selected)
+        let pauses = try await board.findPauses(urls: [asset.id: source], selection: nil, settings: SilenceTrimSettings())
+        try #require(pauses.pauses.count == 1)
+        let edit = try board.projectEdit(for: SilenceTimeMap(pauses.pauses), scope: .linkedTracks)
+        #expect(edit.map.removed.first?.start == time(2))
+        #expect(edit.map.removed.first?.duration == time(1))
+        #expect(edit.project.timelineClip(id: ids[2]) == nil)
+        #expect(edit.project.track(id: sound.id)?.clips.count == 4)
+        #expect(edit.project.timelineClip(id: ids[3])?.segments == project.timelineClip(id: ids[3])?.segments)
+        let rendered = try #require(player.player.currentItem?.asset)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let export = try #require(AVAssetExportSession(asset: rendered, presetName: AVAssetExportPresetAppleM4A))
+        export.audioMix = player.player.currentItem?.audioMix
+        try await export.export(to: output, as: .m4a)
+        let helper = AudioEditorRevisionTests()
+        let samples = try await helper.samples(output)
+        #expect(helper.power(samples, start: 0.2, end: 0.8) > 0.001)
+        #expect(helper.power(samples, start: 1.2, end: 1.8) < 0.0001)
+        #expect(helper.power(samples, start: 2.2, end: 2.8) > 0.001)
+    }
+
+    @Test func clipsPauseReviewReportsAndCommitsTheFullProjectEdit() async throws {
+        let url = try AudioEditorRevisionTests().fixture(duration: 2) { _ in 0.1 }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let duration = ProjectTime(seconds: 2)
+        let asset = MediaAssetRecord(name: "Take", originalPath: url.path, duration: duration, hasAudio: true,
+            sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))])
+        var project = TrimatoProject()
+        project.media = [asset]
+        let ids = try (0..<3).map { _ in try project.append(asset: asset) }
+        let track = try #require(project.tracks.first)
+        let cue = CaptionCue(start: ProjectTime(seconds: 5), end: ProjectTime(seconds: 6), text: "Later")
+        let captions = TimelineTrack(name: "Captions", kind: .captions, captionCues: [cue])
+        project.tracks.append(captions)
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        controller.installUndoManager(undo)
+        let board = try ClipsCuttingBoard(project: project, trackID: track.id, ids: [ids[0], ids[2]])
+        let pause = ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 1))
+        let analysis = TrackSilenceAnalysis(project: board.preview(), trackID: track.id, pauses: [pause])
+        var boardCuts: [ProjectTimeRange]?
+        let review = TrackPauseResultsView(analysis: analysis, scope: .wholeProject, validate: {},
+            mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
+            projectEdit: { try board.projectEdit(for: $0.map, scope: .wholeProject) }, applied: { boardCuts = $0.removed })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: review)
+        window.orderBack(nil)
+        defer { window.close() }
+        let root = try #require(window.contentView)
+        let summary = "1 pause selected; 1 second removed from 2 tracks."
+        for _ in 0..<100 where !elements(root).contains(where: { label($0) == summary }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(elements(root).contains { label($0) == summary })
+        undo.beginUndoGrouping()
+        try press("Trim Pauses", in: root)
+        undo.endUndoGrouping()
+        #expect(undo.undoActionName == "Trim Clip Silences")
+        #expect(boardCuts == [pause])
+        #expect(controller.project.timelineClip(id: ids[1]) == project.timelineClip(id: ids[1]))
+        #expect(controller.project.timelineClip(id: ids[2])?.segments.first?.sourceRange.start == ProjectTime(seconds: 1))
+        #expect(controller.project.captionCue(id: cue.id)?.start == ProjectTime(seconds: 4))
+        undo.undo()
+        #expect(controller.project == project)
+        #expect(!undo.canUndo)
+    }
+
     @Test func openedTrackWindowExposesSeparateControls() async throws {
         let (controller, track, url) = try fixture()
         let registry = TrackCuttingBoardWindowRegistry.shared

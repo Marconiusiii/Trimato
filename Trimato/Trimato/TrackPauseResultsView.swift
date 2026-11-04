@@ -9,6 +9,7 @@ struct TrackPauseResultsView: View {
         case clip((TrackSilenceEdit) async throws -> Void)
     }
     let destination: Destination
+    let projectEdit: ((TrackSilenceEdit) throws -> TrackSilenceEdit)?
     @State private var applying = false
     let analysis: TrackSilenceAnalysis
     let scope: TrackSilenceRippleScope
@@ -20,6 +21,7 @@ struct TrackPauseResultsView: View {
     @State private var timeEditor: TrackPauseTimeRequest?
     @State private var restoreTimeFocus: (() -> Void)?
     @State private var candidate: TrackSilenceEdit?
+    @State private var mappedEdit: TrackSilenceEdit?
     @State private var editProblem: String?
     @State private var failure: TrackSilenceNotice?
     @State private var previewRequested = false
@@ -41,10 +43,12 @@ struct TrackPauseResultsView: View {
 
     init(analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope = .linkedTracks,
          validate: @escaping () throws -> Void, mediaURLs: @escaping () -> [UUID: URL],
-         destination: Destination, applied: @escaping (SilenceTimeMap) -> Void) {
+         destination: Destination, projectEdit: ((TrackSilenceEdit) throws -> TrackSilenceEdit)? = nil,
+         applied: @escaping (SilenceTimeMap) -> Void) {
         self.validate = validate
         self.mediaURLs = mediaURLs
         self.destination = destination
+        self.projectEdit = projectEdit
         self.analysis = analysis
         self.scope = scope
         self.applied = applied
@@ -98,7 +102,7 @@ struct TrackPauseResultsView: View {
                     ProgressView("Preparing Pause Preview…")
                     Button("Cancel Pause Preview") { pausePreview.cancelPreparation(); auditionRange = nil }
                 }
-                if let candidate {
+                if let candidate = mappedEdit ?? candidate {
                     Text(summary(candidate))
                     if candidate.removedTransitionCount > 0 {
                         Text("\(candidate.removedTransitionCount) transitions no longer fit and will be removed.")
@@ -214,11 +218,17 @@ struct TrackPauseResultsView: View {
     private func refreshEdit() {
         invalidatePreview()
         candidate = nil
+        mappedEdit = nil
         editProblem = nil
         guard drafts.contains(where: \.included) else { return }
         do {
             let reviewed = try checkedAnalysis()
-            candidate = try reviewed.edit(including: Set(reviewed.pauses.indices), scope: scope)
+            // A clips preview contains only the selection and its companion tracks.
+            // All of that media follows the cuts, even with Other Tracks set to Leave Alone.
+            let previewScope: TrackSilenceRippleScope = projectEdit == nil ? scope : .wholeProject
+            let edit = try reviewed.edit(including: Set(reviewed.pauses.indices), scope: previewScope)
+            mappedEdit = try projectEdit?(edit)
+            candidate = edit
         } catch {
             editProblem = error.localizedDescription
         }
@@ -298,7 +308,7 @@ struct TrackPauseResultsView: View {
             }
         case .track(let commitTrack):
             do {
-                try commitTrack(candidate)
+                try commitTrack(mappedEdit ?? candidate)
                 applied(candidate.map)
                 dismiss()
             } catch { show(error) }

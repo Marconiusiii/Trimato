@@ -52,7 +52,7 @@ extension TimelineClip {
 }
 
 extension TrimatoProject {
-    mutating func setTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>) throws {
+    mutating func setTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, selectedIDs: Set<UUID>? = nil) throws {
         guard let index = tracks.firstIndex(where: { $0.id == trackID }) else { throw ProjectTimelineError.trackNotFound }
         guard tracks[index].kind == .audio || tracks[index].kind == .video,
               filters.allSatisfy({ $0.kind.isAudio == (tracks[index].kind == .audio) }) else {
@@ -62,11 +62,11 @@ extension TrimatoProject {
         for filter in filters { try filter.validate() }
         let incoming = filters.filter { kinds.contains($0.kind) }
         let removed = kinds.subtracting(filters.map(\.kind))
-        for clip in tracks[index].clips.indices {
+        for clip in tracks[index].clips.indices where selectedIDs?.contains(tracks[index].clips[clip].id) ?? true {
             tracks[index].clips[clip].applyTrackFilters(incoming, removing: removed)
-            tracks[index].clips[clip].effectDefaultsTrackID = trackID
+            if selectedIDs == nil { tracks[index].clips[clip].effectDefaultsTrackID = trackID }
         }
-        tracks[index].effectDefaults = filters
+        if selectedIDs == nil { tracks[index].effectDefaults = filters }
         synchronizeTracksToLegacyTimeline()
     }
 

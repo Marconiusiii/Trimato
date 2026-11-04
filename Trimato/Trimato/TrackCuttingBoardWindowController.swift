@@ -15,6 +15,7 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
     private struct Key: Hashable {
         let controller: ObjectIdentifier
         let track: UUID
+        let clips: Set<UUID>?
     }
     private var editors: [Key: TrackCuttingBoardWindowController] = [:]
 
@@ -24,13 +25,16 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
     }
 
     @discardableResult
-    func open(controller: ProjectController, track: TimelineTrack) -> TrackCuttingBoardWindowController {
-        let key = Key(controller: ObjectIdentifier(controller), track: track.id)
+    func open(controller: ProjectController, track: TimelineTrack, selectedIDs: Set<UUID>? = nil, origin: UUID? = nil) -> TrackCuttingBoardWindowController {
+        let key = Key(controller: ObjectIdentifier(controller), track: track.id, clips: selectedIDs)
         if let editor = editors[key], editor.session.controller === controller {
+            if let origin { editor.returnClip = origin; editor.returnWindow = controller.projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow }
             editor.showAndFocus()
             return editor
         }
-        let editor = TrackCuttingBoardWindowController(session: TrackEffectsSession(controller: controller, track: track))
+        let editor = TrackCuttingBoardWindowController(session: TrackEffectsSession(controller: controller, track: track, selectedIDs: selectedIDs))
+        editor.returnClip = origin
+        editor.returnWindow = controller.projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow
         editors[key] = editor
         editor.onKeyChange = { [weak self, weak editor] active in
             guard let self, let editor else { return }
@@ -48,6 +52,7 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
 
     func close(for controller: ProjectController) {
         for editor in Array(editors.values) where editor.session.controller === controller {
+            editor.returnClip = nil
             editor.window?.close()
         }
     }
@@ -58,6 +63,8 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
 final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDelegate {
     let session: TrackEffectsSession
     let player = ProjectPlayerViewModel()
+    var returnClip: UUID?
+    weak var returnWindow: NSWindow?
     var onKeyChange: ((Bool) -> Void)?
     var onClose: (() -> Void)?
     private var projectChanges: AnyCancellable?
@@ -72,7 +79,7 @@ final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDeleg
         self.session = session
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "\(session.track.name) (Track Cutting Board)"
+        window.title = session.selectedIDs == nil ? "\(session.track.name) (Track Cutting Board)" : session.title
         window.collectionBehavior.formUnion([.participatesInCycle, .fullScreenAuxiliary])
         window.isExcludedFromWindowsMenu = false
         window.isReleasedWhenClosed = false
@@ -95,14 +102,15 @@ final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDeleg
         window.contentViewController = hosting
         player.scopeCuttingBoardKeyboardCommands(to: window)
         projectChanges = session.controller.document.objectWillChange.receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                guard session.controller.project.track(id: session.track.id) != nil else {
+            .sink { [weak window] _ in
+                guard let window else { return }
+                guard let track = session.controller.project.track(id: session.track.id),
+                      session.selectedIDs?.isDisjoint(with: track.clips.map(\.id)) != true else {
                     window.close()
                     return
                 }
                 session.refresh()
-                window.title = "\(session.track.name) (Track Cutting Board)"
+                window.title = session.selectedIDs == nil ? "\(session.track.name) (Track Cutting Board)" : session.title
             }
     }
 
@@ -134,6 +142,15 @@ final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDeleg
         projectChanges = nil
         onKeyChange?(false)
         onClose?()
+        if let returnClip, let returnWindow {
+            let controller = session.controller
+            DispatchQueue.main.async { [weak returnWindow] in
+                guard let returnWindow, returnWindow.isVisible else { return }
+                returnWindow.makeKeyAndOrderFront(nil)
+                if controller.project.timelineClip(id: returnClip) != nil { controller.restoreTimelineClipAfterEditing(id: returnClip) }
+                else { controller.requestTimelineListFocusRestore() }
+            }
+        }
         onClose = nil
         onKeyChange = nil
     }

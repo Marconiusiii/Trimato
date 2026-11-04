@@ -109,14 +109,21 @@ struct KeyboardNavigationTests {
 
     @Test func timelineSelectionFollowsKeyboardFocusAndClearsOnTrackChange() async throws {
         let duration = ProjectTime(seconds: 2)
-        let asset = MediaAssetRecord(name: "Clip", originalPath: "/clip.wav", duration: duration,
+        let url = try navigationFixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let asset = MediaAssetRecord(name: "Clip", originalPath: url.path, duration: duration,
             hasAudio: true, sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))],
             playbackMode: .nativePassthrough)
         var project = TrimatoProject()
         project.media = [asset]
         let ids = try (0..<3).map { _ in try project.append(asset: asset) }
         let track = try #require(project.tracks.first { $0.clips.contains { $0.id == ids[0] } })
-        let controller = ProjectController(document: ProjectDocument(project: project))
+        var announcements: [String] = []
+        let controller = ProjectController(document: ProjectDocument(project: project)) { _, notification, info in
+            if notification == .announcementRequested, let message = info[.announcement] as? String {
+                announcements.append(message)
+            }
+        }
         controller.activeTimelineTrackID = track.id
         var opened: [EditorSelection] = []
         var mountedTimeline: ProjectTimelineView?
@@ -126,6 +133,9 @@ struct KeyboardNavigationTests {
         window.contentView = NSHostingView(rootView: SelectionTestHost(controller: controller,
             open: { opened.append($0) }, mounted: { mountedTimeline = $0 }))
         defer { window.close() }
+        let saveCoordinator = ProjectWindowSaveCoordinator(projectDocument: controller.document)
+        saveCoordinator.attach(to: window)
+        controller.installSaveCoordinator(saveCoordinator)
         window.orderBack(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         for _ in 0..<100 where mountedTimeline == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -179,13 +189,16 @@ struct KeyboardNavigationTests {
         }
 
         #expect(try press(0))
+        #expect(announcements == ["Selected"])
         try await checkSelection([0])
         #expect(try press(2))
         #expect(try press(2, repeating: true))
+        #expect(announcements == ["Selected", "Selected"])
         #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
         try await checkSelection([0, 2])
         #expect(try !press(1, modifiers: .command))
         #expect(try press(0))
+        #expect(announcements == ["Selected", "Selected", "Deselected"])
         #expect(controller.selectedEditingClipIDs == [ids[2]])
         try await checkSelection([2])
         #expect(opened.isEmpty)
@@ -200,6 +213,39 @@ struct KeyboardNavigationTests {
         let item = try #require(menuItem)
         let action = try #require(item.action)
         #expect(NSApp.sendAction(action, to: item.target, from: item))
+        #expect(announcements == ["Selected", "Selected", "Deselected", "Deselected"])
+        #expect(controller.selectedEditingClipIDs.isEmpty)
+        #expect(try press(0))
+        #expect(try press(2))
+        var groupMenu: NSMenu?
+        for _ in 0..<100 where groupMenu == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            let menu = menuProvider.menuForSelectedItem(target: .clip(ids[1]))
+            if menu?.item(withTitle: "Deselect All Clips") != nil { groupMenu = menu }
+        }
+        let group = try #require(groupMenu)
+        let open = try #require(group.item(withTitle: "Open Cutting Board"))
+        window.makeKeyAndOrderFront(nil)
+        #expect(NSApp.sendAction(try #require(open.action), to: open.target, from: open))
+        let editor = try #require(NSApp.windows.compactMap { $0.windowController as? TrackCuttingBoardWindowController }
+            .first { $0.session.controller === controller })
+        defer { editor.close() }
+        #expect(editor.window?.title == "Clips Cutting Board")
+        #expect(editor.returnClip == ids[1])
+        let preview = try editor.session.previewProject()
+        #expect(preview.track(id: track.id)?.sortedClips.map(\.id) == [ids[0], ids[2]])
+        #expect(opened.isEmpty)
+        editor.close()
+        for _ in 0..<100 where controller.timelineFocusRestoreTarget != .clip(ids[1]) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(controller.timelineFocusRestoreTarget == .clip(ids[1]))
+        timeline.performTimelineKey(.openEditor, .clip(ids[1]))
+        #expect(opened == [.timelineClip(ids[1])])
+        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
+        for id in ids {
+            #expect(menuProvider.menuForSelectedItem(target: .clip(id))?.item(withTitle: "Deselect All Clips") != nil)
+        }
+        let clear = try #require(group.item(withTitle: "Deselect All Clips"))
+        #expect(NSApp.sendAction(try #require(clear.action), to: clear.target, from: clear))
         #expect(controller.selectedEditingClipIDs.isEmpty)
         #expect(try press(0))
         controller.addTrack(kind: .audio, name: "Another track")

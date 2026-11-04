@@ -120,32 +120,44 @@ nonisolated struct TrackSilenceEdit: Sendable {
 }
 
 extension TrackSilenceAnalysis {
-    func edit(including selected: Set<Int>, scope: TrackSilenceRippleScope) throws -> TrackSilenceEdit {
+    func edit(including selected: Set<Int>, scope: TrackSilenceRippleScope, clipCuts: [UUID: [ProjectTimeRange]]? = nil) throws -> TrackSilenceEdit {
         let map = SilenceTimeMap(pauses.indices.filter(selected.contains).map { pauses[$0] })
         var affected: Set<UUID> = [trackID]
         if scope == .wholeProject {
             affected = Set(project.tracks.map(\.id))
         } else {
-            if project.track(id: trackID)?.role == .primaryAudio,
-               let video = project.tracks.first(where: { $0.role == .primaryVideo }) {
-                affected.insert(video.id)
-            }
-            // Follow clip links in either direction, including clips on additional tracks.
-            var previous: Set<UUID> = []
-            while previous != affected {
-                previous = affected
-                let clips = project.tracks.filter { affected.contains($0.id) }.flatMap(\.clips)
-                let ids = Set(clips.map(\.id))
-                let linked = Set(clips.compactMap(\.linkedClipID))
-                for track in project.tracks where track.clips.contains(where: {
-                    linked.contains($0.id) || $0.linkedClipID.map(ids.contains) == true
-                }) { affected.insert(track.id) }
+            if let clipCuts {
+                for track in project.tracks where track.clips.contains(where: { clipCuts[$0.id] != nil }) {
+                    affected.insert(track.id)
+                }
+            } else {
+                if project.track(id: trackID)?.role == .primaryAudio,
+                   let video = project.tracks.first(where: { $0.role == .primaryVideo }) {
+                    affected.insert(video.id)
+                }
+                // Follow clip links in either direction, including clips on additional tracks.
+                var previous: Set<UUID> = []
+                while previous != affected {
+                    previous = affected
+                    let clips = project.tracks.filter { affected.contains($0.id) }.flatMap(\.clips)
+                    let ids = Set(clips.map(\.id))
+                    let linked = Set(clips.compactMap(\.linkedClipID))
+                    for track in project.tracks where track.clips.contains(where: {
+                        linked.contains($0.id) || $0.linkedClipID.map(ids.contains) == true
+                    }) { affected.insert(track.id) }
+                }
             }
         }
         var result = project
         for index in result.tracks.indices where affected.contains(result.tracks[index].id) {
             result.tracks[index].clips = result.tracks[index].clips.compactMap { clip in
-                let kept = map.retained(in: ProjectTimeRange(start: clip.timelineStart, duration: clip.duration))
+                let localMap: SilenceTimeMap
+                if let clipCuts, result.tracks[index].id == trackID || scope == .linkedTracks || clipCuts[clip.id] != nil {
+                    localMap = SilenceTimeMap(clipCuts[clip.id] ?? [])
+                } else {
+                    localMap = map
+                }
+                let kept = localMap.retained(in: ProjectTimeRange(start: clip.timelineStart, duration: clip.duration))
                 guard let first = kept.first else { return nil }
                 let timeline = ClipEditTimeline(sourceRanges: clip.segments.map { $0.sourceRange.cmTimeRange })
                 var updated = clip

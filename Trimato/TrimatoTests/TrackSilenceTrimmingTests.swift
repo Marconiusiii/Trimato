@@ -39,6 +39,39 @@ struct TrackSilenceTrimmingTests {
         return (project, audioTrack.id, videoTrack.id)
     }
 
+    @Test func cutAcrossBoardJoinSkipsUnselectedMediaAndRetimesOtherTracksOnlyWhenChosen() throws {
+        var (project, audioID, videoID) = fixture()
+        let first = project.tracks[1].clips[0], last = project.tracks[1].clips[1]
+        var middle = first
+        middle.id = UUID(); middle.linkedClipID = nil
+        middle.segments = [SourceSegment(sourceRange: range(4, 2))]
+        middle.timelineStart = time(6)
+        project.tracks[1].clips.append(middle)
+        project.synchronizeTracksToLegacyTimeline()
+        let board = try ClipsCuttingBoard(project: project, trackID: audioID, ids: [last.id, first.id])
+        let map = SilenceTimeMap([range(5, 2)])
+        let edit = try board.projectEdit(for: map, scope: .linkedTracks)
+        #expect(edit.map.removed == [range(5, 1), range(8, 1)])
+        #expect(edit.project.timelineClip(id: middle.id)?.segments == middle.segments)
+        #expect(edit.project.timelineClip(id: middle.id)?.timelineStart == time(5))
+        #expect(edit.project.timelineClip(id: last.id)?.segments.first?.sourceRange.start == time(3))
+        #expect(edit.project.track(id: videoID)?.clips.first?.duration == time(5))
+        #expect(edit.project.tracks[3] == project.tracks[3])
+        let adjusted = try board.projectEdit(for: map, scope: .wholeProject)
+        #expect(adjusted.project.tracks[3].captionCues.last?.start == time(7))
+    }
+
+    @Test func pauseInOneOverlappingMemberDoesNotTrimTheOtherMember() throws {
+        var (project, audioID, _) = fixture()
+        project.tracks[1].clips[1].timelineStart = time(3)
+        let clips = project.tracks[1].sortedClips
+        let board = try ClipsCuttingBoard(project: project, trackID: audioID, ids: Set(clips.map(\.id)))
+        let edit = try board.projectEdit(for: SilenceTimeMap([range(7, 1)]), scope: .linkedTracks)
+        #expect(edit.map.removed == [range(4, 1)])
+        #expect(edit.project.timelineClip(id: clips[0].id)?.segments == clips[0].segments)
+        #expect(edit.project.timelineClip(id: clips[1].id)?.duration == time(5))
+    }
+
     @Test func timeMapMergesCutsAndMapsBoundariesAndGaps() {
         let map = SilenceTimeMap([range(4, 2), range(1, 1), range(1.5, 1)])
         #expect(map.removed == [range(1, 1.5), range(4, 2)])

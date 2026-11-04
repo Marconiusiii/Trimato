@@ -27,6 +27,33 @@ struct TrackEffectsTests {
         return filter
     }
 
+    @Test func selectedEffectsChangeOnlyGroupMembersAndUndoTogether() throws {
+        var (project, trackID, first, source) = try fixture()
+        let middle = try project.append(asset: source)
+        let last = try project.append(asset: source)
+        let noise = ClipFilter(kind: .backgroundNoise)
+        try project.setClipEffects(id: last, audio: nil, filters: [noise])
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        controller.installUndoManager(undo)
+        let session = TrackEffectsSession(controller: controller, track: try #require(project.track(id: trackID)),
+            selectedIDs: [last, first])
+        undo.beginUndoGrouping()
+        try session.commit(eq(5))
+        undo.endUndoGrouping()
+        let edited = controller.project
+        #expect(edited.timelineClip(id: first)?.filters.first?.value("low") == 5)
+        #expect(edited.timelineClip(id: last)?.filters.contains(noise) == true)
+        #expect(edited.timelineClip(id: last)?.filters.last?.value("low") == 5)
+        #expect(edited.timelineClip(id: middle) == project.timelineClip(id: middle))
+        #expect(edited.track(id: trackID)?.effectDefaults == [])
+        #expect(session.filters.map(\.kind) == [.tone])
+        undo.undo()
+        #expect(controller.project == project)
+        #expect(!undo.canUndo)
+    }
+
     @Test func defaultsRoundTripAndOlderTracksDecodeWithoutThem() throws {
         var (project, trackID, _, _) = try fixture()
         try project.setTrackEffects(trackID: trackID, filters: [eq(4)], applying: [.tone])

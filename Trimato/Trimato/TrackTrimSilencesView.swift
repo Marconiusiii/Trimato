@@ -4,6 +4,7 @@ struct TrackTrimSilencesView: View {
     let controller: ProjectController
     let trackID: UUID
     let markedRange: ProjectTimeRange?
+    var selectedIDs: Set<UUID>? = nil
     let applied: (SilenceTimeMap) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var settings = SilenceTrimSettings()
@@ -18,12 +19,13 @@ struct TrackTrimSilencesView: View {
 
     private struct SearchResult: Identifiable {
         let id = UUID()
+        let board: ClipsCuttingBoard?
         let analysis: TrackSilenceAnalysis
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Trim Track Silences").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+            Text(selectedIDs == nil ? "Trim Track Silences" : "Trim Silences").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             Form {
                 Toggle("Only between In and Out", isOn: $markedOnly).disabled(markedRange == nil)
                 SilenceTrimSettingsControls(settings: $settings)
@@ -47,8 +49,15 @@ struct TrackTrimSilencesView: View {
         .sheet(item: $result, onDismiss: {
             if let completedMap { applied(completedMap); dismiss() }
         }) { result in
-            TrackPauseResultsView(controller: controller, analysis: result.analysis, scope: scope) { map in
-                completedMap = map
+            if let board = result.board {
+                TrackPauseResultsView(analysis: result.analysis, scope: scope, validate: {
+                    guard controller.project == board.project else { throw TrackSilenceTrimError.changedProject }
+                }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
+                projectEdit: { try board.projectEdit(for: $0.map, scope: scope) }, applied: { completedMap = $0 })
+            } else {
+                TrackPauseResultsView(controller: controller, analysis: result.analysis, scope: scope) { map in
+                    completedMap = map
+                }
             }
         }
         .sheet(item: $failure) { notice in TrackSilenceNoticeView(notice: notice) }
@@ -71,13 +80,19 @@ struct TrackTrimSilencesView: View {
         busy = true
         task = Task { @MainActor in
             do {
-                let analysis = try await TrackSilenceTrimmer.analyze(project: project, trackID: trackID,
-                    urls: urls, selection: selection, settings: settings)
+                let board = try selectedIDs.map { try ClipsCuttingBoard(project: project, trackID: trackID, ids: $0) }
+                let analysis: TrackSilenceAnalysis
+                if let board {
+                    analysis = try await board.findPauses(urls: urls, selection: selection, settings: settings)
+                } else {
+                    analysis = try await TrackSilenceTrimmer.analyze(project: project, trackID: trackID,
+                        urls: urls, selection: selection, settings: settings)
+                }
                 try Task.checkCancellation()
                 guard generation == token else { return }
                 guard controller.project == project else { throw TrackSilenceTrimError.changedProject }
                 busy = false; task = nil
-                result = SearchResult(analysis: analysis)
+                result = SearchResult(board: board, analysis: analysis)
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
                 busy = false; task = nil

@@ -64,12 +64,20 @@ final class ProjectController: ObservableObject {
         return editingClipIDs.intersection(track.clips.map(\.id))
     }
 
+    func deselectAllEditingClips() {
+        guard !editingClipIDs.isEmpty else { return }
+        editingClipIDs.removeAll()
+        announce("All clips deselected", priority: .high)
+    }
+
     func toggleEditingClip(id: UUID) {
         guard let track = activeTimelineTrack, track.clips.contains(where: { $0.id == id }) else { return }
         if editingClipIDs.contains(id) {
             editingClipIDs.remove(id)
+            announce("Deselected", priority: .high)
         } else {
             editingClipIDs.insert(id)
+            announce("Selected", priority: .high)
         }
     }
     @Published var selectedCaptionCueID: UUID?
@@ -160,7 +168,12 @@ final class ProjectController: ObservableObject {
     @Published private(set) var openingEntry: ProjectOpeningEntry
     @Published private(set) var isWorkspacePreparationPending: Bool
 
-    init(document: ProjectDocument, awaitingWorkspacePreparation: Bool = false) {
+    typealias AccessibilityPost = (Any, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]) -> Void
+    private let postAccessibilityNotification: AccessibilityPost
+
+    init(document: ProjectDocument, awaitingWorkspacePreparation: Bool = false,
+         postAccessibilityNotification: @escaping AccessibilityPost = NSAccessibility.post(element:notification:userInfo:)) {
+        self.postAccessibilityNotification = postAccessibilityNotification
         openingEntry = ProjectOpeningEntry(required: awaitingWorkspacePreparation)
         isWorkspacePreparationPending = awaitingWorkspacePreparation
         var normalized = document.project
@@ -2587,17 +2600,25 @@ final class ProjectController: ObservableObject {
     }
 
     func applyTrackSilenceTrim(_ edit: TrackSilenceEdit) throws {
-        guard project == edit.baseline else { throw TrackSilenceTrimError.changedProject }
-        guard projectUndoManager != nil else { throw TrackSilenceTrimError.undoUnavailable }
-        apply(edit.project, undoingTo: project, actionName: "Trim Track Silences", inheritsTrackEffects: false)
+        try applySilenceTrim(edit, actionName: "Trim Track Silences")
     }
 
-    func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject, actionName: String = "Apply Track Effects") throws {
+    func applyClipsSilenceTrim(_ edit: TrackSilenceEdit) throws {
+        try applySilenceTrim(edit, actionName: "Trim Clip Silences")
+    }
+
+    private func applySilenceTrim(_ edit: TrackSilenceEdit, actionName: String) throws {
+        guard project == edit.baseline else { throw TrackSilenceTrimError.changedProject }
+        guard projectUndoManager != nil else { throw TrackSilenceTrimError.undoUnavailable }
+        apply(edit.project, undoingTo: project, actionName: actionName, inheritsTrackEffects: false)
+    }
+
+    func applyTrackEffects(trackID: UUID, filters: [ClipFilter], applying kinds: Set<ClipFilterKind>, expectedProject: TrimatoProject, selectedIDs: Set<UUID>? = nil, actionName: String = "Apply Track Effects") throws {
         guard project == expectedProject else {
             throw TrackEffectsError.projectChanged
         }
         try mutateProjectThrowing(actionName: actionName) {
-            try $0.setTrackEffects(trackID: trackID, filters: filters, applying: kinds)
+            try $0.setTrackEffects(trackID: trackID, filters: filters, applying: kinds, selectedIDs: selectedIDs)
         }
     }
 
@@ -3033,10 +3054,9 @@ final class ProjectController: ObservableObject {
     private func announce(_ message: String?, priority: NSAccessibilityPriorityLevel = .medium) {
         guard let message, !message.isEmpty else { return }
         guard let application = NSApp else { return }
-        NSAccessibility.post(
-            element: (application.keyWindow as Any?) ?? application,
-            notification: .announcementRequested,
-            userInfo: [.announcement: message, .priority: priority.rawValue]
+        postAccessibilityNotification(
+            (application.keyWindow as Any?) ?? application,
+            .announcementRequested, [.announcement: message, .priority: priority.rawValue]
         )
     }
 }

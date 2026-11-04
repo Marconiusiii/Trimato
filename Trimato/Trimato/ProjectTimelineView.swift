@@ -345,6 +345,9 @@ struct ProjectTimelineView: View {
                 copyClip: controller.copyTimelineClip,
                 pasteClipAfter: controller.pasteCopiedTimelineClip,
                 toggleSelection: controller.toggleEditingClip,
+                hasGroupSelection: controller.selectedEditingClipIDs.count > 1,
+                openSelectedClips: openClipsFromMenu,
+                deselectAll: controller.deselectAllEditingClips,
                 toggleClipMovement: controller.toggleClipMovement,
                 moveClip: { destination, id in controller.moveClip(to: destination, targetID: id) },
                 canMoveClip: { destination, id in controller.canMoveClip(to: destination, targetID: id) },
@@ -542,6 +545,15 @@ struct ProjectTimelineView: View {
         controller.requestTimelineFocusRestore(to: target)
     }
 
+    private func openClipsFromMenu(_ origin: UUID) {
+        let ids = controller.selectedEditingClipIDs
+        guard ids.count > 1, let track = controller.activeTimelineTrack else {
+            activateTimelineElement(.clip(origin))
+            return
+        }
+        TrackCuttingBoardWindowRegistry.shared.open(controller: controller, track: track, selectedIDs: ids, origin: origin)
+    }
+
     private func activateTimelineElement(_ selection: TimelineElementSelection) {
         switch selection {
         case .clip(let id):
@@ -651,7 +663,10 @@ struct ProjectTimelineView: View {
 
     @ViewBuilder
     private func clipActions(_ clip: TimelineClip) -> some View {
-        Button("Open Cutting Board") { openClipEditor(.timelineClip(clip.id)) }
+        Button("Open Cutting Board") { openClipsFromMenu(clip.id) }
+        if controller.selectedEditingClipIDs.count > 1 {
+            Button("Deselect All Clips", action: controller.deselectAllEditingClips)
+        }
         Button(controller.selectedEditingClipIDs.contains(clip.id) ? "Deselect Clip" : "Select Clip") {
             controller.toggleEditingClip(id: clip.id)
         }

@@ -12,23 +12,43 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     @Published private(set) var filters: [ClipFilter]
     @Published private(set) var changedKinds: Set<ClipFilterKind> = []
 
-    init(controller: ProjectController, track: TimelineTrack) {
+    let selectedIDs: Set<UUID>?
+    var title: String { selectedIDs == nil ? "Track Cutting Board" : "Clips Cutting Board" }
+
+    private static func displayedFilters(track: TimelineTrack, ids: Set<UUID>?) -> [ClipFilter] {
+        guard let ids else { return track.effectDefaults }
+        let clips = track.sortedClips.filter { ids.contains($0.id) }
+        // An effect with different settings can be applied to the group through Add Effect.
+        return clips.first?.filters.filter { filter in
+            clips.dropFirst().allSatisfy { clip in
+                clip.filters.contains { other in
+                    var copy = other
+                    copy.id = filter.id
+                    return copy == filter
+                }
+            }
+        } ?? []
+    }
+
+    init(controller: ProjectController, track: TimelineTrack, selectedIDs: Set<UUID>? = nil) {
+        self.selectedIDs = selectedIDs
         self.controller = controller
         self.track = track
-        self.scope = .track(track.id)
+        self.scope = selectedIDs.map { .selectedClips(trackID: track.id, clipIDs: $0) } ?? .track(track.id)
         self.baseline = controller.project
-        self.filters = track.effectDefaults
+        self.filters = Self.displayedFilters(track: track, ids: selectedIDs)
     }
 
     // A confirmed effect edit is a single project undo transaction.
     func commit(_ filter: ClipFilter) throws {
         let project = controller.project
         guard let current = project.track(id: track.id) else { throw TrackEffectsError.projectChanged }
-        var filters = current.effectDefaults
+        var filters = Self.displayedFilters(track: current, ids: selectedIDs)
         if let index = filters.firstIndex(where: { $0.kind == filter.kind }) { filters[index] = filter }
         else { filters.append(filter) }
         try controller.applyTrackEffects(trackID: track.id, filters: filters,
-                                         applying: [filter.kind], expectedProject: project)
+                                         applying: [filter.kind], expectedProject: project, selectedIDs: selectedIDs,
+                                         actionName: selectedIDs == nil ? "Apply Track Effects" : "Apply Clip Effects")
         refresh()
     }
 
@@ -36,8 +56,8 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
         let project = controller.project
         guard let current = project.track(id: track.id) else { throw TrackEffectsError.projectChanged }
         try controller.applyTrackEffects(trackID: track.id,
-            filters: current.effectDefaults.filter { $0.kind != filter.kind },
-            applying: [filter.kind], expectedProject: project, actionName: "Remove \(filter.kind.title)")
+            filters: Self.displayedFilters(track: current, ids: selectedIDs).filter { $0.kind != filter.kind },
+            applying: [filter.kind], expectedProject: project, selectedIDs: selectedIDs, actionName: "Remove \(filter.kind.title)")
         refresh()
     }
 
@@ -45,7 +65,8 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
         guard let current = controller.project.track(id: track.id) else { return }
         let project = controller.project
         if track != current { track = current }
-        if filters != current.effectDefaults { filters = current.effectDefaults }
+        let displayed = Self.displayedFilters(track: current, ids: selectedIDs)
+        if filters != displayed { filters = displayed }
         changedKinds = []
         if baseline != project { baseline = project }
     }
@@ -67,7 +88,8 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 
     func previewProject() throws -> TrimatoProject {
         var draft = baseline
-        try draft.setTrackEffects(trackID: track.id, filters: filters, applying: changedKinds)
+        try draft.setTrackEffects(trackID: track.id, filters: filters, applying: changedKinds, selectedIDs: selectedIDs)
+        if let selectedIDs { return try ClipsCuttingBoard(project: draft, trackID: track.id, ids: selectedIDs).preview() }
         return try draft.cuttingBoardPreview(trackID: track.id)
     }
 
@@ -81,7 +103,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
 
     func apply() throws {
         try controller.applyTrackEffects(trackID: track.id, filters: filters,
-                                         applying: changedKinds, expectedProject: baseline)
+                                         applying: changedKinds, expectedProject: baseline, selectedIDs: selectedIDs)
     }
 }
 
@@ -106,6 +128,7 @@ struct TrackCuttingBoardView: View {
         var draft: EffectAddition?
     }
     @State private var additionResult = AdditionResult()
+    @State private var boardProject: TrimatoProject?
     @State private var trimmingSilences = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
@@ -120,7 +143,7 @@ struct TrackCuttingBoardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            CuttingBoardLayout(heading: "\(session.track.name) — Track Cutting Board", compact: true) {
+            CuttingBoardLayout(heading: session.selectedIDs == nil ? "\(session.track.name) — Track Cutting Board" : session.title, compact: true) {
                 previewArea
             } controls: {
                 playbackArea
@@ -128,7 +151,7 @@ struct TrackCuttingBoardView: View {
             markerControls.padding(.horizontal, 20)
             VStack(alignment: .leading, spacing: 12) {
                 if player.isPreparing {
-                    ProgressView("Preparing Track", value: player.preparationProgress ?? 0)
+                    ProgressView(session.selectedIDs == nil ? "Preparing Track" : "Preparing Clips", value: player.preparationProgress ?? 0)
                     Button("Cancel Preparation") { player.cancelPreparation() }
                 }
                 if let message = player.errorMessage {
@@ -137,11 +160,11 @@ struct TrackCuttingBoardView: View {
                 } else if player.preparationWasCancelled {
                     Button("Prepare Preview", action: preparePreview)
                 }
-                if session.track.kind == .audio {
+                if session.track.kind == .audio || (session.selectedIDs != nil && boardProject?.tracks.contains(where: { $0.kind == .audio && !$0.clips.isEmpty }) == true) {
                     Button("Trim Silences…") { player.stopMixerPlayback(); trimmingSilences = true }
                         .disabled(session.track.clips.isEmpty || player.isPreparing)
                 }
-                CuttingBoardEffectsView(heading: "Track Effects", rows: session.filters.map {
+                CuttingBoardEffectsView(heading: session.selectedIDs == nil ? "Track Effects" : "Clip Effects", rows: session.filters.map {
                     BoardEffectRow(id: $0.id, title: $0.kind.title, enabled: $0.enabled)
                 }, canAdd: !available.isEmpty, keyboard: $effectKeyboardFocus, accessibility: $effectVoiceOverFocus,
                     add: beginAddition, edit: { id in effect(id).map(beginEdit) },
@@ -159,7 +182,7 @@ struct TrackCuttingBoardView: View {
         }
         .sheet(isPresented: $trimmingSilences) {
             TrackTrimSilencesView(controller: session.controller, trackID: session.track.id,
-                markedRange: player.exportRange, applied: { map in
+                markedRange: player.exportRange, selectedIDs: session.selectedIDs, applied: { map in
                     player.remapAfterSilenceTrim(map)
                     session.refresh()
                 })
@@ -257,7 +280,8 @@ struct TrackCuttingBoardView: View {
 
     private var playbackArea: some View {
         VStack(spacing: 10) {
-            TrackCuttingBoardPlayhead(player: player, points: ProjectPlayerViewModel.editPoints(in: session.baseline, trackID: session.track.id), markers: session.track.markers)
+            TrackCuttingBoardPlayhead(player: player, points: ProjectPlayerViewModel.editPoints(in: boardProject ?? session.baseline, trackID: session.track.id),
+                markers: boardProject?.track(id: session.track.id)?.markers ?? [], label: session.selectedIDs == nil ? "Track playhead" : "Clips playhead")
                 .disabled(!player.canControlPlayback)
                 .tint(EditorTheme.playhead)
             Button { jumpInput = player.prepareJumpToTime() } label: {
@@ -274,7 +298,7 @@ struct TrackCuttingBoardView: View {
                 .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Track timecode")
+            .accessibilityLabel(session.selectedIDs == nil ? "Track timecode" : "Clips timecode")
             .accessibilityValue(player.accessibilityTimecodeLabel)
             .disabled(!player.canControlPlayback)
             GroupBox {
@@ -312,10 +336,11 @@ struct TrackCuttingBoardView: View {
     private func preparePreview() {
         do {
             let project = try session.previewProject()
+            boardProject = project
             player.requestPreparation(project: project, mediaURLs: session.controller.resolvedMediaURLs(), initialTime: player.precisePlayhead)
             player.selectEditPointTrack(session.track.id, in: project)
         } catch {
-            self.error = ApplicationMessageDescriptor(title: "Track Preview Failed", message: error.localizedDescription)
+            self.error = ApplicationMessageDescriptor(title: session.selectedIDs == nil ? "Track Preview Failed" : "Clips Preview Failed", message: error.localizedDescription)
         }
     }
 
@@ -325,7 +350,7 @@ struct TrackCuttingBoardView: View {
             try session.commit(filter)
             return true
         } catch {
-            self.error = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription)
+            self.error = ApplicationMessageDescriptor(title: "Effect Could Not Be Applied", message: error.localizedDescription)
             return false
         }
     }
@@ -342,7 +367,9 @@ struct TrackCuttingBoardView: View {
         if let draft = additionResult.draft {
             guard commit(draft.filter) else { return }
             additionResult.draft = nil
-            if available.isEmpty { returnEffectFocus = .effect(draft.filter.id) }
+            if available.isEmpty, let row = session.filters.first(where: { $0.kind == draft.filter.kind }) {
+                returnEffectFocus = .effect(row.id)
+            }
         }
         restoreEffectFocus()
     }
@@ -426,7 +453,7 @@ private struct TrackEffectParametersSheet: View {
                         try filter.validate()
                         try save(filter)
                         if adding { dismiss() }
-                    } catch { failure = ApplicationMessageDescriptor(title: "Track Effect Could Not Be Applied", message: error.localizedDescription) }
+                    } catch { failure = ApplicationMessageDescriptor(title: "Effect Could Not Be Applied", message: error.localizedDescription) }
                 })
         }
         .padding(EditorTheme.dialogPadding).frame(width: 620)
