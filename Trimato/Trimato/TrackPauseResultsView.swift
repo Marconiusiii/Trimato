@@ -13,6 +13,7 @@ struct TrackPauseResultsView: View {
     @State private var timeEditor: TrackPauseTimeRequest?
     @State private var restoreTimeFocus: (() -> Void)?
     @State private var candidate: TrackSilenceEdit?
+    @State private var editProblem: String?
     @State private var failure: TrackSilenceNotice?
     @State private var previewRequested = false
     @State private var generating = false
@@ -74,7 +75,7 @@ struct TrackPauseResultsView: View {
                     Button("Generate Trim Preview", action: preparePreview)
                         .focused($keyboardFocus, equals: .generate)
                         .accessibilityFocused($voiceOverFocus, equals: .generate)
-                        .disabled(!drafts.contains(where: \.included) || preview.isPreparing)
+                        .disabled(candidate == nil || preview.isPreparing)
                 }
                 if pausePreview.isPreparing {
                     ProgressView("Preparing Pause Preview…")
@@ -86,6 +87,7 @@ struct TrackPauseResultsView: View {
                         Text("\(candidate.removedTransitionCount) transitions no longer fit and will be removed.")
                     }
                 }
+                if let editProblem { Text(editProblem) }
                 if analysis.project.tracks.contains(where: { $0.kind == .video && !$0.clips.isEmpty }) {
                     VideoPlayerView(player: pausePreview.isPlaying ? pausePreview.player : preview.player)
                         .frame(height: 140).accessibilityHidden(true)
@@ -97,7 +99,7 @@ struct TrackPauseResultsView: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if !drafts.isEmpty {
                     Button("Trim Pauses", action: apply).keyboardShortcut(.defaultAction)
-                        .disabled(candidate == nil || !ready)
+                        .disabled(candidate == nil)
                 }
                 ContextualHelpButton(topic: .trimSilences)
             }
@@ -121,10 +123,11 @@ struct TrackPauseResultsView: View {
                 guard previous != value else { return }
                 if request.isIn { drafts[index].inText = value }
                 else { drafts[index].outText = value }
-                invalidatePreview()
+                refreshEdit()
             }
         }
         .onAppear {
+            refreshEdit()
             preview.scopeKeyboardCommands(to: { false })
             pausePreview.scopeKeyboardCommands(to: { false })
         }
@@ -168,7 +171,7 @@ struct TrackPauseResultsView: View {
             changed: { draft in
                 guard let index = drafts.firstIndex(where: { $0.id == draft.id }) else { return }
                 drafts[index] = draft
-                invalidatePreview()
+                refreshEdit()
             }, audition: audition, editTime: { request in
                 preview.stopMixerPlayback()
                 pausePreview.stopMixerPlayback()
@@ -185,9 +188,21 @@ struct TrackPauseResultsView: View {
         preview.cancelPreparation()
         pausePreview.stopMixerPlayback()
         pausePreview.cancelPreparation()
-        candidate = nil
         previewRequested = false
         auditionRange = nil
+    }
+
+    private func refreshEdit() {
+        invalidatePreview()
+        candidate = nil
+        editProblem = nil
+        guard drafts.contains(where: \.included) else { return }
+        do {
+            let reviewed = try checkedAnalysis()
+            candidate = try reviewed.edit(including: Set(reviewed.pauses.indices), scope: scope)
+        } catch {
+            editProblem = error.localizedDescription
+        }
     }
 
     private func checkedAnalysis() throws -> TrackSilenceAnalysis {
@@ -213,9 +228,8 @@ struct TrackPauseResultsView: View {
     private func preparePreview() {
         invalidatePreview()
         do {
-            let reviewed = try checkedAnalysis()
-            let edit = try reviewed.edit(including: Set(reviewed.pauses.indices), scope: scope)
-            candidate = edit
+            guard let edit = candidate else { return }
+            guard controller.project == edit.baseline else { throw TrackSilenceTrimError.changedProject }
             editPoints = ProjectPlayerViewModel.editPoints(in: edit.project, trackID: analysis.trackID)
             for draft in drafts where draft.included {
                 let range = try draft.range(in: analysis, frames: frames, milliseconds: milliseconds)
@@ -250,7 +264,7 @@ struct TrackPauseResultsView: View {
     }
 
     private func apply() {
-        guard let candidate, ready else { return }
+        guard let candidate else { return }
         do {
             try controller.applyTrackSilenceTrim(candidate)
             applied(candidate.map)

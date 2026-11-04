@@ -228,7 +228,8 @@ struct TrackCuttingBoardWindowTests {
         #expect(elements(root).contains { label($0) == "Add Effect…" })
     }
 
-    @Test func trackSilenceSheetFindsPreviewsAndAppliesAnUndoableEdit() async throws {
+    @Test(arguments: [false, true])
+    func trackSilenceSheetAppliesAnUndoableEdit(generatePreview: Bool) async throws {
         let url = try AudioEditorRevisionTests().fixture(duration: 4) { t in
             t >= 1 && t < 3 ? 0 : Float(0.2 * sin(2 * .pi * 220 * t))
         }
@@ -293,22 +294,25 @@ struct TrackCuttingBoardWindowTests {
         #expect(find("Find Pauses", content) == nil)
         #expect(find("Play Selected Pause", content) == nil)
         #expect(find("Cancel", content) != nil)
-        #expect(!enabled(try #require(find("Trim Pauses", content))))
+        #expect(enabled(try #require(find("Trim Pauses", content))))
         let table = try #require(elements(content).first {
             label($0) == "Detected Pauses" && ["AXTable", "AXOutline"].contains(attribute($0, "accessibilityRole") as? String ?? "")
         })
         #expect(!elements(table).contains { label($0) == "Trim Pauses" })
         #expect(controller.project == project)
-        try press(try #require(find("Generate Trim Preview", content)))
-        for _ in 0..<1500 {
-            if let apply = find("Trim Pauses", content), enabled(apply) { break }
-            try await Task.sleep(for: .milliseconds(10))
+        #expect(find("Trim preview playhead", content) == nil)
+        if generatePreview {
+            try press(try #require(find("Generate Trim Preview", content)))
+            for _ in 0..<1500 {
+                if find("Trim preview playhead", content) != nil { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(enabled(try #require(find("Trim Pauses", content))))
+            #expect(find("Trim preview playhead", content) != nil)
+            #expect(find("Generate Trim Preview", content) == nil)
+            #expect(find("Go to Start", content) == nil)
+            #expect(find("Play Preview", content) == nil)
         }
-        try #require(enabled(try #require(find("Trim Pauses", content))))
-        #expect(find("Trim preview playhead", content) != nil)
-        #expect(find("Generate Trim Preview", content) == nil)
-        #expect(find("Go to Start", content) == nil)
-        #expect(find("Play Preview", content) == nil)
         let apply = try #require(find("Trim Pauses", content))
         try #require(enabled(apply))
         #expect(controller.project == project)

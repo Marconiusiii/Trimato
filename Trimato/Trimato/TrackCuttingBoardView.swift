@@ -164,7 +164,7 @@ struct TrackCuttingBoardView: View {
                                 return .handled
                             }
                             .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
-                            .accessibilityCustomContent("Position", Text("\(index + 1) of \(session.filters.count)"), importance: .high)
+                            .accessibilityCustomContent("Position", Text("\(index + 1) of \(session.filters.count)"), importance: .default)
                             .accessibilityActions { effectActions(for: filter) }
                         }
                     }
