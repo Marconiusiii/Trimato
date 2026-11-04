@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import AVFoundation
 import Testing
 import SwiftUI
@@ -32,6 +33,14 @@ struct TrackCuttingBoardWindowTests {
     }
     private func label(_ item: NSObject) -> String {
         (attribute(item, "accessibilityLabel") as? String) ?? (attribute(item, "accessibilityTitle") as? String) ?? (attribute(item, "accessibilityValue") as? String) ?? ""
+    }
+
+    private func press(_ labelText: String, in view: NSObject) throws {
+        let control = try #require(elements(view).first { label($0) == labelText })
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        try #require(control.responds(to: selector))
+        let action = unsafeBitCast(control.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+        try #require(action(control, selector))
     }
 
     @Test func openedTrackWindowExposesSeparateControls() async throws {
@@ -110,6 +119,34 @@ struct TrackCuttingBoardWindowTests {
         #expect(!removedMarker)
     }
 
+    @Test func addingEffectPublishesAfterItsSheetCloses() async throws {
+        let (controller, track, url) = try fixture()
+        let registry = TrackCuttingBoardWindowRegistry.shared
+        defer { registry.close(for: controller); try? FileManager.default.removeItem(at: url) }
+        let editor = registry.open(controller: controller, track: track)
+        let window = try #require(editor.window)
+        let root = try #require(window.contentView)
+        try press("Add Effect…", in: root)
+        for _ in 0..<100 where window.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let sheet = try #require(window.attachedSheet)
+        let content = try #require(sheet.contentView)
+        var sheetOpenAtAddition: Bool?
+        let observer = editor.session.$filters.sink { filters in
+            if filters.count == 1 { sheetOpenAtAddition = window.attachedSheet === sheet }
+        }
+        defer { observer.cancel() }
+        let addCell = try #require(elements(content).first { label($0) == "Add" } as? NSButtonCell)
+        let addButton = try #require(addCell.controlView as? NSButton)
+        addButton.performClick(nil)
+        for _ in 0..<100 where sheetOpenAtAddition == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(sheetOpenAtAddition == false)
+        #expect(controller.project.track(id: track.id)?.effectDefaults.count == 1)
+    }
+
     @Test func effectButtonsExposeActionsAndConfirmRemoval() async throws {
         let (controller, track, url) = try fixture()
         let filter = ClipFilter(kind: .tone)
@@ -132,15 +169,11 @@ struct TrackCuttingBoardWindowTests {
             label($0) == "Effects" && ["AXOutline", "AXTable", "AXList"].contains(attribute($0, "accessibilityRole") as? String ?? "")
         })
         #expect(elements(list).contains { $0 === button })
-        let actions = try #require(attribute(button, "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+        let rows = try #require(list.accessibilityAttributeValue(.rows) as? [NSObject])
+        let row = try #require(rows.first)
+        let actions = try #require(attribute(row, "accessibilityCustomActions") as? [NSAccessibilityCustomAction],
+            "Enable or Disable and Remove must be available on the effect row itself.")
         #expect(Set(actions.map(\.name)) == Set(["Disable", "Remove…"]))
-        func press(_ labelText: String, in view: NSObject) throws {
-            let control = try #require(elements(view).first { label($0) == labelText })
-            let selector = NSSelectorFromString("accessibilityPerformPress")
-            try #require(control.responds(to: selector))
-            let action = unsafeBitCast(control.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
-            try #require(action(control, selector))
-        }
         try press("\(filter.kind.title), Enabled", in: root)
         for _ in 0..<100 {
             if window.attachedSheet != nil { break }

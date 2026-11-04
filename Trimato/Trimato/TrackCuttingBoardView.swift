@@ -95,7 +95,14 @@ struct TrackCuttingBoardView: View {
     @State private var selectedEffect: UUID?
     @State private var removing: ClipFilter?
     @State private var editing: ClipFilter?
-    @State private var adding = false
+    private struct EffectAddition: Identifiable {
+        var id: UUID { filter.id }
+        let filter: ClipFilter
+        let kinds: [ClipFilterKind]
+    }
+
+    @State private var adding: EffectAddition?
+    @State private var pendingAddition: EffectAddition?
     @State private var trimmingSilences = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
@@ -132,7 +139,7 @@ struct TrackCuttingBoardView: View {
                         .disabled(session.track.clips.isEmpty || player.isPreparing)
                 }
                 Text("Track Effects").font(.headline).accessibilityAddTraits(.isHeader)
-                Button("Add Effect…") { returnEffectFocus = .add; player.stopMixerPlayback(); adding = true }
+                Button("Add Effect…", action: beginAddition)
                     .disabled(available.isEmpty)
                     .focused($effectKeyboardFocus, equals: .add)
                     .accessibilityFocused($effectVoiceOverFocus, equals: .add)
@@ -142,10 +149,8 @@ struct TrackCuttingBoardView: View {
                         .onDeleteCommand { beginRemoval(filter) }
                         .focused($effectKeyboardFocus, equals: .effect(filter.id))
                         .accessibilityFocused($effectVoiceOverFocus, equals: .effect(filter.id))
-                        .accessibilityActions {
-                            Button(filter.enabled ? "Disable" : "Enable") { toggle(filter) }
-                            Button("Remove…") { beginRemoval(filter) }
-                        }
+                        .accessibilityActions { effectActions(for: filter) }
+                        .swipeActions(allowsFullSwipe: false) { effectActions(for: filter) }
                         .tag(filter.id)
                 }
                 .focused($effectKeyboardFocus, equals: .list)
@@ -172,9 +177,25 @@ struct TrackCuttingBoardView: View {
                     session.refresh()
                 })
         }
-        .sheet(isPresented: $adding, onDismiss: restoreEffectFocus) {
-            TrackEffectParametersSheet(kinds: available, filter: ClipFilter(kind: available.first ?? .tone), adding: true,
-                save: { try session.commit($0); returnEffectFocus = .add; adding = false }, cancel: { adding = false })
+        .sheet(item: $adding, onDismiss: {
+            if pendingAddition == nil { restoreEffectFocus() }
+        }) { draft in
+            TrackEffectParametersSheet(kinds: draft.kinds, filter: draft.filter, adding: true,
+                save: { filter in
+                    pendingAddition = EffectAddition(filter: filter, kinds: draft.kinds)
+                    adding = nil
+                }, cancel: { adding = nil }, saveOnQuit: { filter in
+                    try session.commit(filter)
+                    adding = nil
+                })
+        }
+        // SwiftUI can call onDismiss while the macOS sheet is still attached.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
+            .receive(on: RunLoop.main)) { notification in
+            guard let window = notification.object as? NSWindow,
+                  let editor = window.windowController as? TrackCuttingBoardWindowController,
+                  editor.session === session, pendingAddition != nil else { return }
+            finishAddition()
         }
         .sheet(item: $editing, onDismiss: restoreEffectFocus) { filter in
             TrackEffectParametersSheet(kinds: [filter.kind], filter: filter, adding: false,
@@ -184,7 +205,15 @@ struct TrackCuttingBoardView: View {
         .sheet(item: $removing, onDismiss: restoreEffectFocus) { filter in
             TrackEffectRemovalSheet(filter: filter, remove: { try remove(filter) }, cancel: { removing = nil })
         }
-        .applicationMessage(error) { error = nil; restoreEffectFocus() }
+        .applicationMessage(error) {
+            error = nil
+            if let draft = pendingAddition {
+                pendingAddition = nil
+                adding = draft
+            } else {
+                restoreEffectFocus()
+            }
+        }
         .task {
             // The document's player must not compete with this isolated audition.
             session.controller.projectPlayer?.stopMixerPlayback()
@@ -315,6 +344,23 @@ struct TrackCuttingBoardView: View {
         }
     }
 
+    private func beginAddition() {
+        let kinds = available
+        guard let first = kinds.first else { return }
+        returnEffectFocus = .add
+        player.stopMixerPlayback()
+        adding = EffectAddition(filter: ClipFilter(kind: first), kinds: kinds)
+    }
+
+    private func finishAddition() {
+        if let draft = pendingAddition {
+            guard commit(draft.filter) else { return }
+            pendingAddition = nil
+            if available.isEmpty { returnEffectFocus = .effect(draft.filter.id) }
+        }
+        restoreEffectFocus()
+    }
+
     private func beginEdit(_ filter: ClipFilter) {
         returnEffectFocus = .effect(filter.id)
         player.stopMixerPlayback()
@@ -325,6 +371,12 @@ struct TrackCuttingBoardView: View {
         returnEffectFocus = .effect(filter.id)
         player.stopMixerPlayback()
         removing = filter
+    }
+
+    @ViewBuilder
+    private func effectActions(for filter: ClipFilter) -> some View {
+        Button(filter.enabled ? "Disable" : "Enable") { toggle(filter) }
+        Button("Remove…") { beginRemoval(filter) }
     }
 
     private func toggle(_ filter: ClipFilter) {
@@ -359,6 +411,7 @@ private struct TrackEffectParametersSheet: View {
     let save: (ClipFilter) throws -> Void
     @State private var failure: ApplicationMessageDescriptor?
     let cancel: () -> Void
+    var saveOnQuit: ((ClipFilter) throws -> Void)? = nil
     var remove: (() throws -> Void)? = nil
     @State private var confirmingRemoval = false
 
@@ -396,7 +449,7 @@ private struct TrackEffectParametersSheet: View {
                 confirmingRemoval = false
             }, cancel: { confirmingRemoval = false })
         }
-        .pendingQuitDraft(filter, validate: { try filter.validate() }, apply: { try save(filter) })
+        .pendingQuitDraft(filter, validate: { try filter.validate() }, apply: { try (saveOnQuit ?? save)(filter) })
     }
 }
 
