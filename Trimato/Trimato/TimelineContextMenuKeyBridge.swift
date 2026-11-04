@@ -79,10 +79,10 @@ enum TimelineContextMenuRouting {
 }
 
 nonisolated enum TimelineKeyAction: Equatable {
-    case toggleMovement, beginMovement, finishMovement, cancelMovement, delete
+    case toggleSelection, toggleMovement, beginMovement, finishMovement, cancelMovement, delete
     case openEditor, earlier, later, copy, paste, moveAfter, previewBefore, previewAfter
 
-    static func resolve(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isMoving: Bool, allowsNudging: Bool = false) -> Self? {
+    static func resolve(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isMoving: Bool, allowsNudging: Bool = false, characters: String? = nil) -> Self? {
         let modifiers = modifiers.intersection([.command, .control, .option, .shift])
         if modifiers == .command {
             if keyCode == 8 { return .copy }
@@ -90,6 +90,11 @@ nonisolated enum TimelineKeyAction: Equatable {
         }
         if modifiers == [.command, .option], keyCode == 9 { return .moveAfter }
         guard modifiers.isEmpty else { return nil }
+        if let characters, !characters.isEmpty {
+            if characters.lowercased() == "s" { return .toggleSelection }
+        } else if keyCode == 1 {
+            return .toggleSelection
+        }
         switch keyCode {
         case 51, 117: return .delete
         case 49: return .toggleMovement
@@ -300,7 +305,10 @@ struct TimelineKeyboardBridge: NSViewRepresentable {
                 mouseFocus: mouseSource
             )
             guard let target,
-                  let action = TimelineKeyAction.resolve(keyCode: event.keyCode, modifiers: event.modifierFlags, isMoving: bridge.isMoving || (mouseSource != nil && (!voiceOver || mouseSource == target)), allowsNudging: bridge.allowsNudging(target)) else { return event }
+                  let action = TimelineKeyAction.resolve(keyCode: event.keyCode, modifiers: event.modifierFlags, isMoving: bridge.isMoving || (mouseSource != nil && (!voiceOver || mouseSource == target)), allowsNudging: bridge.allowsNudging(target), characters: event.charactersIgnoringModifiers) else { return event }
+            if action == .toggleSelection {
+                guard case .clip = target else { return event }
+            }
             guard bridge.contains(target) else {
                 if voiceOver { consumedKeys.insert(event.keyCode); return nil }
                 return event
@@ -392,6 +400,9 @@ struct TimelineCollectionItemModel: Equatable {
     let isTransition: Bool
     var isDescription = false
     var sourceMissing = false
+    var isPickedUp = false
+
+    var selectionActionTitle: String { isSelected ? "Deselect Clip" : "Select Clip" }
 }
 
 struct TimelineCollectionActions {
@@ -400,6 +411,7 @@ struct TimelineCollectionActions {
     let renameClip: (UUID) -> Void
     let copyClip: (UUID) -> Void
     let pasteClipAfter: (UUID) -> Void
+    var toggleSelection: (UUID) -> Void = { _ in }
     let toggleClipMovement: (UUID) -> Void
     let moveClip: (TimelineMoveDestination, UUID) -> Void
     let canMoveClip: (TimelineMoveDestination, UUID) -> Bool
@@ -641,7 +653,8 @@ struct TimelineClipsCollection: NSViewRepresentable {
         }
 
         private func configure(_ item: TimelineCollectionItem, with model: TimelineCollectionItemModel) {
-            item.configure(model: model,
+            item.button.configure(model: model,
+                           toggleSelection: { [weak self] id in self?.actions?.toggleSelection(id) },
                            nativeFocus: nativeFocus,
                            activate: { [weak self] selection in self?.actions?.activate(selection) },
                            focus: { [weak self] selection in self?.actions?.focus(selection) },
@@ -674,6 +687,9 @@ struct TimelineClipsCollection: NSViewRepresentable {
             switch selection {
             case .clip(let id):
                 add("Open Cutting Board", to: menu) { [weak self] in self?.actions?.activate(selection) }
+                if let model = models.first(where: { $0.selection == selection }) {
+                    add(model.selectionActionTitle, to: menu) { [weak self] in self?.actions?.toggleSelection(id) }
+                }
                 add("Rename Clip…", to: menu) { [weak self] in self?.actions?.renameClip(id) }
                 menu.addItem(.separator())
                 add("Copy Clip", to: menu) { [weak self] in self?.actions?.copyClip(id) }
@@ -751,15 +767,6 @@ private final class TimelineCollectionItem: NSCollectionViewItem {
         view = button
     }
 
-    func configure(model: TimelineCollectionItemModel,
-                   nativeFocus: TimelineNativeFocus?,
-                   activate: @escaping (TimelineElementSelection) -> Void,
-                   focus: @escaping (TimelineElementSelection) -> Void,
-                   menu: @escaping (TimelineElementSelection) -> NSMenu) {
-        button.configure(model: model, nativeFocus: nativeFocus,
-                         activate: activate, focus: focus, menu: menu)
-    }
-
     func configureEmpty(title: String) {
         button.configureEmpty(title: title)
     }
@@ -798,6 +805,7 @@ struct TimelineNativeButton: View {
     let activate: (TimelineElementSelection) -> Void
     let keyboardFocus: (TimelineElementSelection) -> Void
     let menu: (TimelineElementSelection) -> NSMenu
+    var toggleSelection: (UUID) -> Void = { _ in }
     let showMenu: (TimelineElementSelection) -> Bool
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocused: Bool
     @FocusState private var keyboardFocused: Bool
@@ -821,9 +829,9 @@ struct TimelineNativeButton: View {
             .background(model.isSelected ? EditorTheme.selection(for: accentChoice) : EditorTheme.raisedSurface)
             .overlay {
                 RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(model.isSelected || model.isTransition
+                    .strokeBorder(model.isSelected || model.isPickedUp || model.isTransition
                         ? EditorTheme.accent(for: accentChoice) : EditorTheme.separator,
-                        lineWidth: model.isSelected ? 3 : (model.isTransition ? 2 : 1))
+                        lineWidth: model.isSelected || model.isPickedUp ? 3 : (model.isTransition ? 2 : 1))
                     .allowsHitTesting(false)
             }
             .accessibilityLabel(model.title + (model.sourceMissing ? ", Source Missing" : ""))
@@ -833,6 +841,11 @@ struct TimelineNativeButton: View {
             .accessibilityFocused($voiceOverFocused)
             .focused($keyboardFocused)
             .contextMenu { TimelineNativeMenu(items: menu(model.selection).items) }
+            .accessibilityActions {
+                if case .clip(let id) = model.selection {
+                    Button(model.selectionActionTitle) { toggleSelection(id) }
+                }
+            }
             .accessibilityAction(.showMenu) {
                 TimelineFocusDiagnostics.record("ax-show-menu-enter target=\(model.selection) \(TimelineFocusDiagnostics.windowState(NSApp.keyWindow))")
                 let handled = showMenu(model.selection)
@@ -937,7 +950,7 @@ final class TimelineCollectionButton: NSHostingView<AnyView> {
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     required init(rootView: AnyView) { super.init(rootView: rootView) }
 
-    func configure(model: TimelineCollectionItemModel, nativeFocus: TimelineNativeFocus?,
+    func configure(model: TimelineCollectionItemModel, toggleSelection: @escaping (UUID) -> Void = { _ in }, nativeFocus: TimelineNativeFocus?,
                    activate: @escaping (TimelineElementSelection) -> Void,
                    focus: @escaping (TimelineElementSelection) -> Void,
                    menu: @escaping (TimelineElementSelection) -> NSMenu) {
@@ -951,7 +964,7 @@ final class TimelineCollectionButton: NSHostingView<AnyView> {
         menuProvider = menu
         rootView = AnyView(TimelineNativeButton(model: model, emptyTitle: "", owner: owner,
             nativeFocus: nativeFocus, focusRequest: focusRequest,
-            activate: activate, keyboardFocus: focus, menu: menu,
+            activate: activate, keyboardFocus: focus, menu: menu, toggleSelection: toggleSelection,
             showMenu: { [weak self] target in self?.showClipMenu(for: target) ?? false }))
     }
 

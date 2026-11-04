@@ -52,7 +52,26 @@ final class ProjectController: ObservableObject {
         }
         playbackPosition = time
     }
-    @Published var activeTimelineTrackID: UUID?
+    @Published var activeTimelineTrackID: UUID? {
+        didSet {
+            if oldValue != activeTimelineTrackID, !editingClipIDs.isEmpty { editingClipIDs.removeAll() }
+        }
+    }
+    @Published private var editingClipIDs: Set<UUID> = []
+
+    var selectedEditingClipIDs: Set<UUID> {
+        guard let track = activeTimelineTrack else { return [] }
+        return editingClipIDs.intersection(track.clips.map(\.id))
+    }
+
+    func toggleEditingClip(id: UUID) {
+        guard let track = activeTimelineTrack, track.clips.contains(where: { $0.id == id }) else { return }
+        if editingClipIDs.contains(id) {
+            editingClipIDs.remove(id)
+        } else {
+            editingClipIDs.insert(id)
+        }
+    }
     @Published var selectedCaptionCueID: UUID?
     @Published var editingMarker: TimelineMarker?
     @Published var pictureExportRequest: PictureExportRequest?

@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 nonisolated enum TimelineAccessibility {
-    static func clipValue(isCurrent: Bool, isSelected: Bool) -> String {
+    static func clipValue(isCurrent: Bool, isSelected: Bool, isMoving: Bool = false) -> String {
         var values: [String] = []
         if isCurrent { values.append("Current clip") }
         if isSelected {
             values.append("Selected")
         }
+        if isMoving { values.append("Picked up for moving") }
         return values.joined(separator: ", ")
     }
 
@@ -343,6 +344,7 @@ struct ProjectTimelineView: View {
                 renameClip: beginRenamingClip,
                 copyClip: controller.copyTimelineClip,
                 pasteClipAfter: controller.pasteCopiedTimelineClip,
+                toggleSelection: controller.toggleEditingClip,
                 toggleClipMovement: controller.toggleClipMovement,
                 moveClip: { destination, id in controller.moveClip(to: destination, targetID: id) },
                 canMoveClip: { destination, id in controller.canMoveClip(to: destination, targetID: id) },
@@ -401,19 +403,21 @@ struct ProjectTimelineView: View {
     }
 
     private var timelineCollectionItems: [TimelineCollectionItemModel] {
-        timelineElements.map { element in
+        let selectedIDs = controller.selectedEditingClipIDs
+        return timelineElements.map { element in
             switch element.content {
             case .clip(let clip):
                 return TimelineCollectionItemModel(
                     selection: .clip(clip.id),
                     title: clip.displayName,
                     subtitle: nil,
-                    accessibilityValue: clipAccessibilityValue(clip),
-                    accessibilityHint: "Enter opens Cutting Board. Space toggles selection for moving.",
-                    isSelected: controller.movingTimelineClipID.map { $0 == clip.id }
-                        ?? (controller.selection == .timelineClip(clip.id)),
+                    accessibilityValue: TimelineAccessibility.clipValue(isCurrent: currentClipID == clip.id,
+                        isSelected: selectedIDs.contains(clip.id), isMoving: controller.movingTimelineClipID == clip.id),
+                    accessibilityHint: "Enter opens Cutting Board. S selects or deselects. Space picks up or drops.",
+                    isSelected: selectedIDs.contains(clip.id),
                     isTransition: false,
-                    sourceMissing: controller.mediaFiles.missingIDs.contains(clip.assetID)
+                    sourceMissing: controller.mediaFiles.missingIDs.contains(clip.assetID),
+                    isPickedUp: controller.movingTimelineClipID == clip.id
                 )
             case .transition(let transition):
                 return TimelineCollectionItemModel(
@@ -648,6 +652,9 @@ struct ProjectTimelineView: View {
     @ViewBuilder
     private func clipActions(_ clip: TimelineClip) -> some View {
         Button("Open Cutting Board") { openClipEditor(.timelineClip(clip.id)) }
+        Button(controller.selectedEditingClipIDs.contains(clip.id) ? "Deselect Clip" : "Select Clip") {
+            controller.toggleEditingClip(id: clip.id)
+        }
         Button("Rename Clip…") {
             controller.selection = .timelineClip(clip.id)
             renamedClipName = clip.displayName
@@ -672,18 +679,12 @@ struct ProjectTimelineView: View {
         Button("Delete Media", role: .destructive) { beginDeletingMedia(clip.id) }
     }
 
-    private func clipAccessibilityValue(_ clip: TimelineClip) -> String {
-        TimelineAccessibility.clipValue(
-            isCurrent: currentClipID == clip.id,
-            isSelected: controller.movingTimelineClipID == clip.id
-        )
-    }
-
-    private func performTimelineKey(_ action: TimelineKeyAction, _ target: TimelineElementSelection) {
+    func performTimelineKey(_ action: TimelineKeyAction, _ target: TimelineElementSelection) {
         if action == .openEditor { activateTimelineElement(target); return }
         if action == .delete { deleteTimelineElement(target); return }
         guard case .clip(let id) = target else { return }
         switch action {
+        case .toggleSelection: controller.toggleEditingClip(id: id)
         case .toggleMovement: controller.toggleClipMovement(id: id)
         case .beginMovement: controller.beginClipMovement(id: id)
         case .finishMovement: controller.finishClipMovement()

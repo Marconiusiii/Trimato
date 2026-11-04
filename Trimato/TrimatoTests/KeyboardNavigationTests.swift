@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import SwiftUI
 import Testing
 @testable import Trimato
 
@@ -104,6 +105,74 @@ struct KeyboardNavigationTests {
         try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
             timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
             characters: "", charactersIgnoringModifiers: "", isARepeat: repeating, keyCode: code))
+    }
+
+    @Test func timelineSelectionFollowsKeyboardFocusAndClearsOnTrackChange() async throws {
+        let duration = ProjectTime(seconds: 2)
+        let asset = MediaAssetRecord(name: "Clip", originalPath: "/clip.wav", duration: duration,
+            hasAudio: true, sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))],
+            playbackMode: .nativePassthrough)
+        var project = TrimatoProject()
+        project.media = [asset]
+        let ids = try (0..<3).map { _ in try project.append(asset: asset) }
+        let track = try #require(project.tracks.first { $0.clips.contains { $0.id == ids[0] } })
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        controller.activeTimelineTrackID = track.id
+        var opened: [EditorSelection] = []
+        var mountedTimeline: ProjectTimelineView?
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 850, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SelectionTestHost(controller: controller,
+            open: { opened.append($0) }, mounted: { mountedTimeline = $0 }))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<100 where mountedTimeline == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let timeline = try #require(mountedTimeline)
+        let coordinator = TimelineKeyboardBridge.Coordinator()
+        coordinator.bridge = TimelineKeyboardBridge(accessibilitySelection: nil, keyboardSelection: nil,
+            movingClipID: nil, perform: timeline.performTimelineKey)
+        func press(_ index: Int, modifiers: NSEvent.ModifierFlags = [], repeating: Bool = false) throws -> Bool {
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "s",
+                charactersIgnoringModifiers: "s", isARepeat: repeating, keyCode: 1))
+            return coordinator.handleKey(key, voiceOver: false, editingText: false,
+                currentKeyboardFocus: .clip(ids[index]), useLiveKeyboardFocus: true) == nil
+        }
+
+        #expect(try press(0))
+        #expect(try press(2))
+        #expect(try press(2, repeating: true))
+        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
+        #expect(try !press(1, modifiers: .command))
+        #expect(try press(0))
+        #expect(controller.selectedEditingClipIDs == [ids[2]])
+        #expect(opened.isEmpty)
+        #expect(controller.movingTimelineClipID == nil)
+        #expect(controller.project == project)
+        func collection(in view: NSView) -> NSCollectionView? {
+            if let list = view as? NSCollectionView { return list }
+            return view.subviews.lazy.compactMap { collection(in: $0) }.first
+        }
+        let content = try #require(window.contentView)
+        let list = try #require(collection(in: content))
+        let menuProvider = try #require(list.dataSource as? TimelineClipsCollection.Coordinator)
+        var menuItem: NSMenuItem?
+        for _ in 0..<100 where menuItem == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            menuItem = menuProvider.menuForSelectedItem(target: .clip(ids[2]))?.item(withTitle: "Deselect Clip")
+        }
+        let item = try #require(menuItem)
+        let action = try #require(item.action)
+        #expect(NSApp.sendAction(action, to: item.target, from: item))
+        #expect(controller.selectedEditingClipIDs.isEmpty)
+        #expect(try press(0))
+        controller.addTrack(kind: .audio, name: "Another track")
+        try #require(controller.activeTimelineTrackID != track.id)
+        controller.toggleEditingClip(id: ids[0])
+        #expect(controller.selectedEditingClipIDs.isEmpty)
+        controller.activeTimelineTrackID = track.id
+        #expect(controller.selectedEditingClipIDs.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -232,5 +301,17 @@ struct KeyboardNavigationTests {
             #expect(!ProjectPlayerViewModel.recognizesEditorKeyboardCommand(type: .keyDown, keyCode: code,
                 character: nil, modifiers: [.control, .option]))
         }
+    }
+}
+
+private struct SelectionTestHost: View {
+    @Namespace private var links
+    let controller: ProjectController
+    let open: (EditorSelection) -> Void
+    let mounted: (ProjectTimelineView) -> Void
+
+    var body: some View {
+        let timeline = ProjectTimelineView(controller: controller, openClipEditor: open, workspacePaneLinks: links)
+        timeline.onAppear { mounted(timeline) }
     }
 }
