@@ -8,7 +8,6 @@ struct TrackTrimSilencesView: View {
     let applied: (TrimPauseCompletion) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeTrimWindow) private var closeWindow
-    @Environment(\.trimReviewContextChanged) private var contextChanged
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
     @State private var scope = TrackSilenceRippleScope.linkedTracks
@@ -43,12 +42,6 @@ struct TrackTrimSilencesView: View {
         }
         .sheet(item: $failure) { notice in TrackSilenceNoticeView(notice: notice) }
         .onAppear { markedOnly = markedRange != nil }
-        .onChange(of: result?.id) {
-            Task { @MainActor in
-                await Task.yield()
-                contextChanged()
-            }
-        }
         .onDisappear { cancelSearch() }
     }
 

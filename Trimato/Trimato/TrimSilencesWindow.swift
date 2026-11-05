@@ -79,9 +79,9 @@ private struct TrimWindowCloseKey: EnvironmentKey {
 private struct TrimWindowOpenKey: EnvironmentKey {
     static let defaultValue: (@MainActor (TrimSilencesWindowSession) -> Void)? = nil
 }
-private struct TrimReviewContextKey: EnvironmentKey {
-    static let defaultValue: @MainActor () -> Void = {
-        AccessibilityNotification.ScreenChanged().post()
+private struct TrimReviewAnnouncementKey: EnvironmentKey {
+    static let defaultValue: @MainActor (AttributedString) -> Void = { message in
+        AccessibilityNotification.Announcement(message).post()
     }
 }
 extension EnvironmentValues {
@@ -93,9 +93,9 @@ extension EnvironmentValues {
         get { self[TrimWindowOpenKey.self] }
         set { self[TrimWindowOpenKey.self] = newValue }
     }
-    var trimReviewContextChanged: @MainActor () -> Void {
-        get { self[TrimReviewContextKey.self] }
-        set { self[TrimReviewContextKey.self] = newValue }
+    var announceTrimReview: @MainActor (AttributedString) -> Void {
+        get { self[TrimReviewAnnouncementKey.self] }
+        set { self[TrimReviewAnnouncementKey.self] = newValue }
     }
 }
 
@@ -128,7 +128,7 @@ struct TrimPauseWindow<Settings: View>: ViewModifier {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.openTrimWindow) private var openOverride
     @Environment(\.announceTrimCompletion) private var announce
-    @Environment(\.trimReviewContextChanged) private var contextChanged
+    @Environment(\.announceTrimReview) private var announceReview
     @State private var sessionID: UUID?
 
     func body(content: Content) -> some View {
@@ -136,7 +136,7 @@ struct TrimPauseWindow<Settings: View>: ViewModifier {
             guard showing, let origin = boardWindow() else { return }
             let session = TrimSilencesWindowSession(origin: origin, announce: announce) { presented = false }
             session.content = AnyView(settings { [weak session] result in session?.completion = result }
-                .environment(\.trimReviewContextChanged, contextChanged))
+                .environment(\.announceTrimReview, announceReview))
             TrimSilencesWindows.shared.sessions[session.id] = session
             sessionID = session.id
             session.open {

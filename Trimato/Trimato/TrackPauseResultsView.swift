@@ -30,6 +30,8 @@ extension EnvironmentValues {
 }
 
 struct TrackPauseResultsView: View {
+    @Environment(\.announceTrimReview) private var announceReview
+    @State private var announcedReview = false
     let validate: () throws -> Void
     let mediaURLs: () -> [UUID: URL]
     enum Destination {
@@ -184,6 +186,16 @@ struct TrackPauseResultsView: View {
             refreshEdit()
             preview.scopeKeyboardCommands(to: { false })
             pausePreview.scopeKeyboardCommands(to: { false })
+        }
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled, !announcedReview else { return }
+            announcedReview = true
+            let count = analysis.pauses.count
+            let text = count == 0 ? "No pauses found." : (count == 1 ? "Review 1 pause." : "Review \(count) pauses.")
+            var message = AttributedString(text)
+            message.accessibilitySpeechAnnouncementPriority = .high
+            announceReview(message)
         }
         .onChange(of: preview.isPreparing) {
             if !preview.isPreparing, previewRequested, preview.canControlPlayback,

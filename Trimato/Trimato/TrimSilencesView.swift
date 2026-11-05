@@ -7,7 +7,6 @@ struct TrimSilencesView: View {
     let applied: (TrimPauseCompletion) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeTrimWindow) private var closeWindow
-    @Environment(\.trimReviewContextChanged) private var contextChanged
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
     @State private var search: Task<Void, Never>?
@@ -30,12 +29,6 @@ struct TrimSilencesView: View {
             markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
         }
         .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
-        .onChange(of: result?.id) {
-            Task { @MainActor in
-                await Task.yield()
-                contextChanged()
-            }
-        }
         .onDisappear { cancelSearch() }
     }
 

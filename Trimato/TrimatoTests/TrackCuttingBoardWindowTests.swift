@@ -12,7 +12,11 @@ struct TrackCuttingBoardWindowTests {
     private final class TrimWindowHost: NSObject {
         var window: NSWindow?
         var session: TrimSilencesWindowSession?
-        var contextChanges = 0
+        var reviewMessages: [String] = []
+        func recordReview(_ message: AttributedString) {
+            #expect(message.accessibilitySpeechAnnouncementPriority == .high)
+            reviewMessages.append(String(message.characters))
+        }
 
         func open(_ session: TrimSilencesWindowSession) {
             self.session = session
@@ -239,7 +243,8 @@ struct TrackCuttingBoardWindowTests {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: review)
+        let reviewSpeech = TrimWindowHost()
+        window.contentView = NSHostingView(rootView: review.environment(\.announceTrimReview, reviewSpeech.recordReview))
         window.orderBack(nil)
         defer { window.close() }
         let root = try #require(window.contentView)
@@ -248,6 +253,23 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(elements(root).contains { label($0) == summary })
+        for _ in 0..<100 where reviewSpeech.reviewMessages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reviewSpeech.reviewMessages == ["Review 2 pauses."])
+        func nativeButtons(in view: NSView) -> [NSButton] {
+            (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { nativeButtons(in: $0) }
+        }
+        let trimCheckbox = try #require(nativeButtons(in: root).first { $0.title == "Trim pause 1" })
+        trimCheckbox.performClick(nil)
+        for _ in 0..<100 where elements(root).contains(where: { label($0) == summary }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!elements(root).contains { label($0) == summary })
+        trimCheckbox.performClick(nil)
+        for _ in 0..<100 where !elements(root).contains(where: { label($0) == summary }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(elements(root).contains { label($0) == summary })
+        #expect(reviewSpeech.reviewMessages == ["Review 2 pauses."])
         undo.beginUndoGrouping()
         try press("Trim Pauses", in: root)
         undo.endUndoGrouping()
@@ -469,7 +491,7 @@ struct TrackCuttingBoardWindowTests {
         window.contentViewController = NSHostingController(rootView:
             TrackCuttingBoardView(session: editor.session, player: editor.player)
                 .environment(\.openTrimWindow, trimHost.open)
-                .environment(\.trimReviewContextChanged, { trimHost.contextChanges += 1 })
+                .environment(\.announceTrimReview, trimHost.recordReview)
                 .environment(\.announceTrimCompletion, { board, message in
                     #expect(board === window)
                     #expect(board.attachedSheet == nil)
@@ -519,8 +541,8 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(trimHost.window === sheet)
-        for _ in 0..<100 where trimHost.contextChanges < 1 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(trimHost.contextChanges == 1)
+        for _ in 0..<100 where trimHost.reviewMessages.count < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.reviewMessages == ["Review 1 pause."])
         #expect(sheet.attachedSheet == nil)
         let content = try #require(sheet.contentView)
         for _ in 0..<100 {
@@ -550,6 +572,7 @@ struct TrackCuttingBoardWindowTests {
             #expect(find("Go to Start", content) == nil)
             #expect(find("Play Preview", content) == nil)
         }
+        #expect(trimHost.reviewMessages == ["Review 1 pause."])
         let apply = try #require(find("Trim Pauses", content))
         try #require(enabled(apply))
         #expect(controller.project == project)
@@ -602,7 +625,7 @@ struct TrackCuttingBoardWindowTests {
         defer { trimHost.window?.close() }
         window.contentView = NSHostingView(rootView: ContentView(viewModel: model)
             .environment(\.openTrimWindow, trimHost.open)
-            .environment(\.trimReviewContextChanged, { trimHost.contextChanges += 1 })
+            .environment(\.announceTrimReview, trimHost.recordReview)
             .environment(\.announceTrimCompletion, { board, message in
                 #expect(board === window)
                 #expect(board.attachedSheet == nil)
@@ -636,8 +659,8 @@ struct TrackCuttingBoardWindowTests {
         func contains(_ name: String) -> Bool { elements(review).contains { label($0) == name } }
         for _ in 0..<100 where !contains("Generate Trim Preview") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(contains("Review 1 Pause"))
-        for _ in 0..<100 where trimHost.contextChanges < 1 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(trimHost.contextChanges == 1)
+        for _ in 0..<100 where trimHost.reviewMessages.count < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.reviewMessages == ["Review 1 pause."])
         try press("Cancel", in: review)
         for _ in 0..<100 where !elements(settings).contains(where: { label($0) == "Find Pauses" }) {
             try await Task.sleep(for: .milliseconds(10))
@@ -645,14 +668,13 @@ struct TrackCuttingBoardWindowTests {
         #expect(trimHost.window === setup)
         #expect(window.attachedSheet == nil)
         #expect(messages.isEmpty)
-        for _ in 0..<100 where trimHost.contextChanges < 2 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(trimHost.contextChanges == 2)
+        #expect(trimHost.reviewMessages == ["Review 1 pause."])
         #expect(model.duration == 4)
         try press("Find Pauses", in: settings)
         for _ in 0..<500 where !contains("Review 1 Pause") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(setup.attachedSheet == nil)
-        for _ in 0..<100 where trimHost.contextChanges < 3 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(trimHost.contextChanges == 3)
+        for _ in 0..<100 where trimHost.reviewMessages.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.reviewMessages == ["Review 1 pause.", "Review 1 pause."])
         #expect(!contains("Trim preview playhead"))
         if generate {
             try press("Generate Trim Preview", in: review)
@@ -660,6 +682,7 @@ struct TrackCuttingBoardWindowTests {
             try #require(contains("Trim preview playhead"))
         }
         #expect(messages.isEmpty)
+        #expect(trimHost.reviewMessages == ["Review 1 pause.", "Review 1 pause."])
         try press("Trim Pauses", in: review)
         for _ in 0..<500 where trimHost.window?.isVisible == true { try await Task.sleep(for: .milliseconds(10)) }
         try #require(trimHost.window?.isVisible == false)
@@ -693,8 +716,10 @@ struct TrackCuttingBoardWindowTests {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 450),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let reviewSpeech = TrimWindowHost()
         window.contentView = NSHostingView(rootView: TrackTrimSilencesView(controller: controller,
-            trackID: track.id, markedRange: nil, applied: { _ in Issue.record("Unexpected edit") }))
+            trackID: track.id, markedRange: nil, applied: { _ in Issue.record("Unexpected edit") })
+            .environment(\.announceTrimReview, reviewSpeech.recordReview))
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         let content = try #require(window.contentView)
@@ -721,6 +746,10 @@ struct TrackCuttingBoardWindowTests {
         #expect(!names.contains("Detected Pauses"))
         #expect(!names.contains("Trim Pauses"))
         #expect(controller.project == baseline)
+        if !missingMedia {
+            for _ in 0..<100 where reviewSpeech.reviewMessages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(reviewSpeech.reviewMessages == (missingMedia ? [] : ["No pauses found."]))
     }
 
     @Test func pausePreviewUsesExistingPlaybackCommandsAndCustomEditPoints() async throws {
