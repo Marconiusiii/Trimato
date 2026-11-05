@@ -86,7 +86,7 @@ struct ContentView: View {
                 jumpInput = nil
             }
         }
-        .modifier(TrimPauseSheet(presented: $showingSilenceTrim, boardWindow: { entryFocus.window }) { applied in
+        .modifier(TrimPauseWindow(presented: $showingSilenceTrim, boardWindow: { entryFocus.window }) { applied in
             TrimSilencesView(viewModel: viewModel, undoManager: entryFocus.window?.undoManager ?? undoManager,
                              applied: applied)
         })

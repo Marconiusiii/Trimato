@@ -29,35 +29,6 @@ extension EnvironmentValues {
     }
 }
 
-struct TrimPauseSheet<Sheet: View>: ViewModifier {
-    @Binding var presented: Bool
-    let boardWindow: () -> NSWindow?
-    @ViewBuilder let sheet: (@escaping (TrimPauseCompletion) -> Void) -> Sheet
-    @Environment(\.announceTrimCompletion) private var announce
-    @State private var pending: TrimPauseCompletion?
-
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $presented, onDismiss: scheduleAnnouncement) {
-            sheet { pending = $0 }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
-            .receive(on: RunLoop.main)) { note in
-            if let window = note.object as? NSWindow, window === boardWindow() { scheduleAnnouncement() }
-        }
-    }
-
-    private func scheduleAnnouncement() {
-        // Let native sheet dismissal finish before posting the completion status.
-        DispatchQueue.main.async {
-            guard !presented, let pending, let window = boardWindow(), window.attachedSheet == nil else { return }
-            self.pending = nil
-            var message = AttributedString(pending.message)
-            message.accessibilitySpeechAnnouncementPriority = .high
-            announce(window, message)
-        }
-    }
-}
-
 struct TrackPauseResultsView: View {
     let validate: () throws -> Void
     let mediaURLs: () -> [UUID: URL]
@@ -75,6 +46,7 @@ struct TrackPauseResultsView: View {
     let frames: Bool
     let milliseconds: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeTrimWindow) private var closeWindow
     @State private var drafts: [TrackPauseDraft]
     @State private var timeEditor: TrackPauseTimeRequest?
     @State private var restoreTimeFocus: (() -> Void)?
@@ -364,14 +336,14 @@ struct TrackPauseResultsView: View {
                 do {
                     try await commitClip(candidate)
                     applied(completion)
-                    dismiss()
+                    if let closeWindow { closeWindow() } else { dismiss() }
                 } catch { show(error) }
             }
         case .track(let commitTrack):
             do {
                 try commitTrack(mappedEdit ?? candidate)
                 applied(completion)
-                dismiss()
+                if let closeWindow { closeWindow() } else { dismiss() }
             } catch { show(error) }
         }
     }

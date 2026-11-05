@@ -6,6 +6,8 @@ struct TrimSilencesView: View {
     let undoManager: UndoManager?
     let applied: (TrimPauseCompletion) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeTrimWindow) private var closeWindow
+    @Environment(\.trimReviewContextChanged) private var contextChanged
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
     @State private var search: Task<Void, Never>?
@@ -13,7 +15,7 @@ struct TrimSilencesView: View {
     @State private var failure: TrackSilenceNotice?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let review = result {
                 TrackPauseResultsView(analysis: review.analysis, validate: { try review.validate(viewModel) },
                     mediaURLs: { review.mediaURLs }, destination: .clip { edit in
@@ -28,6 +30,12 @@ struct TrimSilencesView: View {
             markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
         }
         .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
+        .onChange(of: result?.id) {
+            Task { @MainActor in
+                await Task.yield()
+                contextChanged()
+            }
+        }
         .onDisappear { cancelSearch() }
     }
 
@@ -45,7 +53,7 @@ struct TrimSilencesView: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { cancelSearch(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { cancelSearch(); if let closeWindow { closeWindow() } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 Button("Find Pauses", action: analyze).keyboardShortcut(.defaultAction).disabled(search != nil)
                 ContextualHelpButton(topic: .trimSilences)
             }

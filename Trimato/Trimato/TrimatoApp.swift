@@ -274,6 +274,17 @@ struct TrimatoApp: App {
             }
         }
 
+        WindowGroup("Trim Silences", id: "trim-silences", for: UUID.self) { $id in
+            if let id, let session = TrimSilencesWindows.shared.sessions[id] {
+                TrimSilencesWindowView(session: session)
+            } else {
+                UnavailableTrimSilencesWindow()
+            }
+        }
+        .defaultSize(width: 820, height: 600)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
         Window("Support Trimato", id: "support-trimato") {
             SupportTrimatoView(store: supportStore)
         }

@@ -8,6 +8,108 @@ import SwiftUI
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct TrackCuttingBoardWindowTests {
+    @MainActor
+    private final class TrimWindowHost: NSObject {
+        var window: NSWindow?
+        var session: TrimSilencesWindowSession?
+        var contextChanges = 0
+
+        func open(_ session: TrimSilencesWindowSession) {
+            self.session = session
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
+                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.title = "Trim Silences"
+            self.window = window
+            window.contentView = NSHostingView(rootView: TrimSilencesWindowView(session: session)
+                .environment(\.closeTrimWindow, { [weak window] in window?.close() }))
+            window.makeKeyAndOrderFront(nil)
+        }
+
+    }
+
+    private struct SceneLauncher: View {
+        let id: UUID
+        @Environment(\.openWindow) private var openWindow
+        var body: some View {
+            Button("Open Trim Window") {
+                TrimSilencesWindows.shared.sessions[id]?.open { openWindow(id: "trim-silences", value: id) }
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func nativeTrimWindowSceneReturnsAfterClose(apply: Bool) async throws {
+        let url = try AudioEditorRevisionTests().fixture(duration: 4) { t in
+            t >= 1 && t < 3 ? 0 : Float(0.2 * sin(2 * .pi * 220 * t))
+        }
+        let asset = MediaAssetRecord(name: "Window take", originalPath: url.path,
+            duration: ProjectTime(seconds: 4), hasAudio: true,
+            sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 4)))])
+        var project = TrimatoProject(); project.media = [asset]
+        _ = try project.append(asset: asset)
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        let undo = UndoManager()
+        controller.installUndoManager(undo)
+        let track = try #require(project.tracks.first)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let origin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 250),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        origin.isReleasedWhenClosed = false
+        var closed = false
+        var messages: [String] = []
+        let session = TrimSilencesWindowSession(origin: origin,
+            announce: { _, message in
+                #expect(closed)
+                #expect(message.accessibilitySpeechAnnouncementPriority == .high)
+                messages.append(String(message.characters))
+            }, didClose: { closed = true })
+        session.content = AnyView(TrackTrimSilencesView(controller: controller, trackID: track.id,
+            markedRange: nil, applied: { [weak session] result in session?.completion = result }))
+        TrimSilencesWindows.shared.sessions[session.id] = session
+        origin.contentView = NSHostingView(rootView: SceneLauncher(id: session.id))
+        origin.makeKeyAndOrderFront(nil)
+        defer { origin.close(); TrimSilencesWindows.shared.sessions[session.id] = nil }
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let root = try #require(origin.contentView)
+        for _ in 0..<100 where !elements(root).contains(where: { label($0) == "Open Trim Window" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try press("Open Trim Window", in: root)
+        func trimWindow() -> NSWindow? {
+            NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0.title == "Trim Silences" }
+        }
+        for _ in 0..<200 where trimWindow() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let window = try #require(trimWindow())
+        defer { window.close() }
+        #expect(window.sheetParent == nil)
+        let content = try #require(window.contentView)
+        for _ in 0..<100 where !elements(content).contains(where: { label($0) == "Cancel" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if apply {
+            try press("Find Pauses", in: content)
+            for _ in 0..<500 where !elements(content).contains(where: { label($0) == "Trim Pauses" }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try press("Trim Pauses", in: content)
+        } else {
+            try press("Cancel", in: content)
+        }
+        for _ in 0..<200 where !closed { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(closed)
+        #expect(!window.isVisible)
+        #expect(TrimSilencesWindows.shared.sessions[session.id] == nil)
+        if apply {
+            for _ in 0..<100 where messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(messages.count == 1)
+            #expect(controller.project.duration < project.duration)
+        } else {
+            #expect(messages.isEmpty)
+            #expect(controller.project == project)
+        }
+    }
+
     private func fixture() throws -> (ProjectController, TimelineTrack, URL) {
         let url = try AudioEditorRevisionTests().fixture(duration: 2) { Float(0.03 * sin(2 * .pi * 180 * $0)) }
         let asset = MediaAssetRecord(name: "Track take", originalPath: url.path, duration: ProjectTime(seconds: 2),
@@ -346,7 +448,7 @@ struct TrackCuttingBoardWindowTests {
     }
 
     @Test(arguments: [false, true])
-    func trackSilenceSheetAppliesAnUndoableEdit(generatePreview: Bool) async throws {
+    func trackSilenceWindowAppliesAnUndoableEdit(generatePreview: Bool) async throws {
         let url = try AudioEditorRevisionTests().fixture(duration: 4) { t in
             t >= 1 && t < 3 ? 0 : Float(0.2 * sin(2 * .pi * 220 * t))
         }
@@ -362,8 +464,12 @@ struct TrackCuttingBoardWindowTests {
         defer { registry.close(for: controller); try? FileManager.default.removeItem(at: url) }
         let window = try #require(editor.window)
         var announcements: [String] = []
+        let trimHost = TrimWindowHost()
+        defer { trimHost.window?.close() }
         window.contentViewController = NSHostingController(rootView:
             TrackCuttingBoardView(session: editor.session, player: editor.player)
+                .environment(\.openTrimWindow, trimHost.open)
+                .environment(\.trimReviewContextChanged, { trimHost.contextChanges += 1 })
                 .environment(\.announceTrimCompletion, { board, message in
                     #expect(board === window)
                     #expect(board.attachedSheet == nil)
@@ -391,10 +497,12 @@ struct TrackCuttingBoardWindowTests {
         }
         try press(try #require(find("Trim Silences…", root)))
         for _ in 0..<100 {
-            if window.attachedSheet != nil { break }
+            if trimHost.window != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let sheet = try #require(window.attachedSheet)
+        let sheet = try #require(trimHost.window)
+        #expect(window.attachedSheet == nil)
+        #expect(sheet.sheetParent == nil)
         let setupContent = try #require(sheet.contentView)
         setupContent.layoutSubtreeIfNeeded()
         for _ in 0..<100 {
@@ -410,7 +518,9 @@ struct TrackCuttingBoardWindowTests {
             if find("Review 1 Pause", setupContent) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(window.attachedSheet === sheet)
+        #expect(trimHost.window === sheet)
+        for _ in 0..<100 where trimHost.contextChanges < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.contextChanges == 1)
         #expect(sheet.attachedSheet == nil)
         let content = try #require(sheet.contentView)
         for _ in 0..<100 {
@@ -443,11 +553,25 @@ struct TrackCuttingBoardWindowTests {
         let apply = try #require(find("Trim Pauses", content))
         try #require(enabled(apply))
         #expect(controller.project == project)
+        // A separate window permits source edits; an old review must not overwrite them.
+        if !generatePreview {
+            controller.document.project.name = "Changed during review"
+            try press(apply)
+            for _ in 0..<100 where sheet.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let failure = try #require(sheet.attachedSheet?.contentView)
+            for _ in 0..<100 where find("Back", failure) == nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(find("Could Not Use Pause Edits", failure) != nil)
+            #expect(controller.project.duration == project.duration)
+            #expect(announcements.isEmpty)
+            try press(try #require(find("Back", failure)))
+            for _ in 0..<100 where sheet.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+            controller.document.project.name = project.name
+        }
         undo.beginUndoGrouping()
         try press(apply)
         undo.endUndoGrouping()
         for _ in 0..<100 {
-            if window.attachedSheet == nil { break }
+            if trimHost.window?.isVisible == false { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(window.attachedSheet == nil)
@@ -474,7 +598,11 @@ struct TrackCuttingBoardWindowTests {
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         var messages: [String] = []
+        let trimHost = TrimWindowHost()
+        defer { trimHost.window?.close() }
         window.contentView = NSHostingView(rootView: ContentView(viewModel: model)
+            .environment(\.openTrimWindow, trimHost.open)
+            .environment(\.trimReviewContextChanged, { trimHost.contextChanges += 1 })
             .environment(\.announceTrimCompletion, { board, message in
                 #expect(board === window)
                 #expect(board.attachedSheet == nil)
@@ -489,8 +617,8 @@ struct TrackCuttingBoardWindowTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try press("Trim Silences…", in: root)
-            for _ in 0..<500 where window.attachedSheet?.contentView == nil { try await Task.sleep(for: .milliseconds(10)) }
-            return try #require(window.attachedSheet)
+            for _ in 0..<500 where trimHost.window?.contentView == nil { try await Task.sleep(for: .milliseconds(10)) }
+            return try #require(trimHost.window)
         }
         let setup = try await openSettings()
         let settings = try #require(setup.contentView)
@@ -501,22 +629,30 @@ struct TrackCuttingBoardWindowTests {
         for _ in 0..<500 where !elements(settings).contains(where: { label($0) == "Review 1 Pause" }) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(window.attachedSheet === setup)
+        #expect(trimHost.window === setup)
+        #expect(window.attachedSheet == nil)
         #expect(setup.attachedSheet == nil)
         let review = try #require(setup.contentView)
         func contains(_ name: String) -> Bool { elements(review).contains { label($0) == name } }
         for _ in 0..<100 where !contains("Generate Trim Preview") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(contains("Review 1 Pause"))
+        for _ in 0..<100 where trimHost.contextChanges < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.contextChanges == 1)
         try press("Cancel", in: review)
         for _ in 0..<100 where !elements(settings).contains(where: { label($0) == "Find Pauses" }) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(window.attachedSheet === setup)
+        #expect(trimHost.window === setup)
+        #expect(window.attachedSheet == nil)
         #expect(messages.isEmpty)
+        for _ in 0..<100 where trimHost.contextChanges < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.contextChanges == 2)
         #expect(model.duration == 4)
         try press("Find Pauses", in: settings)
         for _ in 0..<500 where !contains("Review 1 Pause") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(setup.attachedSheet == nil)
+        for _ in 0..<100 where trimHost.contextChanges < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(trimHost.contextChanges == 3)
         #expect(!contains("Trim preview playhead"))
         if generate {
             try press("Generate Trim Preview", in: review)
@@ -525,8 +661,9 @@ struct TrackCuttingBoardWindowTests {
         }
         #expect(messages.isEmpty)
         try press("Trim Pauses", in: review)
-        for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(window.attachedSheet == nil)
+        for _ in 0..<500 where trimHost.window?.isVisible == true { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(trimHost.window?.isVisible == false)
+        #expect(window.attachedSheet == nil)
         #expect(model.duration > 2 && model.duration < 2.3)
         let seconds = (4 - model.duration).formatted(.number.precision(.fractionLength(0...3)))
         let expected = ["Trimmed 1 pause. Removed \(seconds) seconds."]
@@ -538,7 +675,7 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         try press("Cancel", in: cancelContent)
-        for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where trimHost.window?.isVisible == true { try await Task.sleep(for: .milliseconds(10)) }
         #expect(window.attachedSheet == nil)
         #expect(messages == expected)
         let undo = try #require(window.undoManager)

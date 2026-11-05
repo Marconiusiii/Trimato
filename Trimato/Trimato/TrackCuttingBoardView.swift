@@ -180,7 +180,7 @@ struct TrackCuttingBoardView: View {
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
         }
-        .modifier(TrimPauseSheet(presented: $trimmingSilences, boardWindow: {
+        .modifier(TrimPauseWindow(presented: $trimmingSilences, boardWindow: {
             NSApp.windows.first { ($0.windowController as? TrackCuttingBoardWindowController)?.session === session }
         }) { completed in
             TrackTrimSilencesView(controller: session.controller, trackID: session.track.id,
