@@ -29,28 +29,61 @@ extension EnvironmentValues {
     }
 }
 
+@MainActor
+final class TrimCompletionDelivery: ObservableObject {
+    private var pending: String?
+    private var scheduled = false
+
+    func completed(_ message: String) { pending = message }
+
+    func schedule(isReady: @escaping @MainActor () -> Bool,
+                  announce: @escaping @MainActor (String) -> Void) {
+        guard pending != nil, !scheduled else { return }
+        scheduled = true
+        // Leave the sheet/window callback before checking the destination again.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scheduled = false
+            guard isReady(), let message = self.pending else { return }
+            self.pending = nil
+            announce(message)
+        }
+    }
+}
+
 struct TrimPauseSheet<Sheet: View>: ViewModifier {
     @Binding var presented: Bool
     let boardWindow: () -> NSWindow?
     @ViewBuilder let sheet: (@escaping (TrimPauseCompletion) -> Void) -> Sheet
     @Environment(\.announceTrimCompletion) private var announce
-    @State private var pending: TrimPauseCompletion?
+    @StateObject private var delivery = TrimCompletionDelivery()
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: $presented, onDismiss: announceIfDismissed) {
-            sheet { pending = $0 }
+            sheet { delivery.completed($0.message) }
         }
+        .onChange(of: presented) { _, _ in announceIfDismissed() }
         // SwiftUI dismissal and AppKit detachment can arrive in either order.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
             .receive(on: RunLoop.main)) { note in
             if let window = note.object as? NSWindow, window === boardWindow() { announceIfDismissed() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .receive(on: RunLoop.main)) { note in
+            if let window = note.object as? NSWindow, window === boardWindow() { announceIfDismissed() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)) { _ in announceIfDismissed() }
     }
 
     private func announceIfDismissed() {
-        guard !presented, let pending, let window = boardWindow(), window.attachedSheet == nil else { return }
-        self.pending = nil
-        announce(window, pending.message)
+        delivery.schedule(isReady: {
+            guard !presented, let window = boardWindow() else { return false }
+            return NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
+        }, announce: { message in
+            guard let window = boardWindow() else { return }
+            announce(window, message)
+        })
     }
 }
 

@@ -8,6 +8,48 @@ import SwiftUI
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct TrackCuttingBoardWindowTests {
+    @Test func trimCompletionWaitsForActiveBoardAndDeliversOnce() async throws {
+        let delivery = TrimCompletionDelivery()
+        var active = false
+        var sheetAttached = true
+        var messages: [String] = []
+        func changed() {
+            delivery.schedule(isReady: { active && !sheetAttached }, announce: { messages.append($0) })
+        }
+        func drain() async throws { try await Task.sleep(for: .milliseconds(20)) }
+
+        // Canceling a sheet without a successful edit must remain silent.
+        changed()
+        try await drain()
+        #expect(messages.isEmpty)
+        delivery.completed("Trimmed 2 pauses. Removed 1 second.")
+        sheetAttached = false
+        changed()
+        try await drain()
+        #expect(messages.isEmpty)
+        active = true
+        changed()
+        changed()
+        #expect(messages.isEmpty) // Never post within the activation callback.
+        try await drain()
+        #expect(messages == ["Trimmed 2 pauses. Removed 1 second."])
+        changed()
+        try await drain()
+        #expect(messages.count == 1)
+
+        // Activation can precede detachment; recheck readiness at delivery time.
+        delivery.completed("Trimmed 1 pause. Removed 2 seconds.")
+        changed()
+        sheetAttached = true
+        try await drain()
+        #expect(messages.count == 1)
+        sheetAttached = false
+        changed()
+        try await drain()
+        #expect(messages.last == "Trimmed 1 pause. Removed 2 seconds.")
+        #expect(messages.count == 2)
+    }
+
     private func fixture() throws -> (ProjectController, TimelineTrack, URL) {
         let url = try AudioEditorRevisionTests().fixture(duration: 2) { Float(0.03 * sin(2 * .pi * 180 * $0)) }
         let asset = MediaAssetRecord(name: "Track take", originalPath: url.path, duration: ProjectTime(seconds: 2),
@@ -450,6 +492,10 @@ struct TrackCuttingBoardWindowTests {
         }
         #expect(window.attachedSheet == nil)
         let trimmed = (project.duration - controller.project.duration).seconds.formatted(.number.precision(.fractionLength(0...3)))
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<100 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(NSApp.isActive && window.isKeyWindow)
         for _ in 0..<100 where announcements.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(announcements == ["Trimmed 1 pause. Removed \(trimmed) seconds."])
         #expect(controller.project.duration < project.duration)
@@ -513,6 +559,10 @@ struct TrackCuttingBoardWindowTests {
         #expect(model.duration > 2 && model.duration < 2.3)
         let seconds = (4 - model.duration).formatted(.number.precision(.fractionLength(0...3)))
         let expected = ["Trimmed 1 pause. Removed \(seconds) seconds."]
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<100 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(NSApp.isActive && window.isKeyWindow)
         for _ in 0..<100 where messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(messages == expected)
         let cancelSheet = try await openSettings()
