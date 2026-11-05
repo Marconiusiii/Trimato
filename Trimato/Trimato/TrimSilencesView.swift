@@ -11,9 +11,27 @@ struct TrimSilencesView: View {
     @State private var search: Task<Void, Never>?
     @State private var result: ClipPauseReview?
     @State private var failure: TrackSilenceNotice?
-    @State private var completion: TrimPauseCompletion?
 
     var body: some View {
+        Group {
+            if let review = result {
+                TrackPauseResultsView(analysis: review.analysis, validate: { try review.validate(viewModel) },
+                    mediaURLs: { review.mediaURLs }, destination: .clip { edit in
+                        try await review.apply(edit, to: viewModel, undoManager: undoManager)
+                    }, cancel: { result = nil }, applied: applied)
+            } else {
+                settingsContent
+            }
+        }
+        .onAppear {
+            viewModel.player.pause()
+            markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
+        }
+        .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
+        .onDisappear { cancelSearch() }
+    }
+
+    private var settingsContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Trim Silences").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             Form {
@@ -34,18 +52,6 @@ struct TrimSilencesView: View {
         }
         .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 640, idealWidth: 720)
-        .onAppear {
-            viewModel.player.pause()
-            markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
-        }
-        .sheet(item: $result, onDismiss: { if let completion { applied(completion); dismiss() } }) { review in
-            TrackPauseResultsView(analysis: review.analysis, validate: { try review.validate(viewModel) },
-                mediaURLs: { review.mediaURLs }, destination: .clip { edit in
-                    try await review.apply(edit, to: viewModel, undoManager: undoManager)
-                }, applied: { completion = $0 })
-        }
-        .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
-        .onDisappear { cancelSearch() }
     }
 
     private func cancelSearch() {

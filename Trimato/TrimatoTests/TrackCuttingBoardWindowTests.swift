@@ -8,48 +8,6 @@ import SwiftUI
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct TrackCuttingBoardWindowTests {
-    @Test func trimCompletionWaitsForActiveBoardAndDeliversOnce() async throws {
-        let delivery = TrimCompletionDelivery()
-        var active = false
-        var sheetAttached = true
-        var messages: [String] = []
-        func changed() {
-            delivery.schedule(isReady: { active && !sheetAttached }, announce: { messages.append($0) })
-        }
-        func drain() async throws { try await Task.sleep(for: .milliseconds(20)) }
-
-        // Canceling a sheet without a successful edit must remain silent.
-        changed()
-        try await drain()
-        #expect(messages.isEmpty)
-        delivery.completed("Trimmed 2 pauses. Removed 1 second.")
-        sheetAttached = false
-        changed()
-        try await drain()
-        #expect(messages.isEmpty)
-        active = true
-        changed()
-        changed()
-        #expect(messages.isEmpty) // Never post within the activation callback.
-        try await drain()
-        #expect(messages == ["Trimmed 2 pauses. Removed 1 second."])
-        changed()
-        try await drain()
-        #expect(messages.count == 1)
-
-        // Activation can precede detachment; recheck readiness at delivery time.
-        delivery.completed("Trimmed 1 pause. Removed 2 seconds.")
-        changed()
-        sheetAttached = true
-        try await drain()
-        #expect(messages.count == 1)
-        sheetAttached = false
-        changed()
-        try await drain()
-        #expect(messages.last == "Trimmed 1 pause. Removed 2 seconds.")
-        #expect(messages.count == 2)
-    }
-
     private func fixture() throws -> (ProjectController, TimelineTrack, URL) {
         let url = try AudioEditorRevisionTests().fixture(duration: 2) { Float(0.03 * sin(2 * .pi * 180 * $0)) }
         let asset = MediaAssetRecord(name: "Track take", originalPath: url.path, duration: ProjectTime(seconds: 2),
@@ -409,7 +367,8 @@ struct TrackCuttingBoardWindowTests {
                 .environment(\.announceTrimCompletion, { board, message in
                     #expect(board === window)
                     #expect(board.attachedSheet == nil)
-                    announcements.append(message)
+                    #expect(message.accessibilitySpeechAnnouncementPriority == .high)
+                    announcements.append(String(message.characters))
                 }))
         for _ in 0..<500 {
             if editor.player.canControlPlayback { break }
@@ -448,11 +407,12 @@ struct TrackCuttingBoardWindowTests {
         #expect(find("Detected Pauses", setupContent) == nil)
         try press(try #require(find("Find Pauses", setupContent)))
         for _ in 0..<1000 {
-            if sheet.attachedSheet != nil { break }
+            if find("Review 1 Pause", setupContent) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let results = try #require(sheet.attachedSheet)
-        let content = try #require(results.contentView)
+        #expect(window.attachedSheet === sheet)
+        #expect(sheet.attachedSheet == nil)
+        let content = try #require(sheet.contentView)
         for _ in 0..<100 {
             if find("Generate Trim Preview", content) != nil { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -492,10 +452,6 @@ struct TrackCuttingBoardWindowTests {
         }
         #expect(window.attachedSheet == nil)
         let trimmed = (project.duration - controller.project.duration).seconds.formatted(.number.precision(.fractionLength(0...3)))
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-        for _ in 0..<100 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(NSApp.isActive && window.isKeyWindow)
         for _ in 0..<100 where announcements.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(announcements == ["Trimmed 1 pause. Removed \(trimmed) seconds."])
         #expect(controller.project.duration < project.duration)
@@ -522,7 +478,8 @@ struct TrackCuttingBoardWindowTests {
             .environment(\.announceTrimCompletion, { board, message in
                 #expect(board === window)
                 #expect(board.attachedSheet == nil)
-                messages.append(message)
+                #expect(message.accessibilitySpeechAnnouncementPriority == .high)
+                messages.append(String(message.characters))
             }))
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
@@ -541,11 +498,25 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         try press("Find Pauses", in: settings)
-        for _ in 0..<500 where setup.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
-        let review = try #require(setup.attachedSheet?.contentView)
+        for _ in 0..<500 where !elements(settings).contains(where: { label($0) == "Review 1 Pause" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(window.attachedSheet === setup)
+        #expect(setup.attachedSheet == nil)
+        let review = try #require(setup.contentView)
         func contains(_ name: String) -> Bool { elements(review).contains { label($0) == name } }
         for _ in 0..<100 where !contains("Generate Trim Preview") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(contains("Review 1 Pause"))
+        try press("Cancel", in: review)
+        for _ in 0..<100 where !elements(settings).contains(where: { label($0) == "Find Pauses" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(window.attachedSheet === setup)
+        #expect(messages.isEmpty)
+        #expect(model.duration == 4)
+        try press("Find Pauses", in: settings)
+        for _ in 0..<500 where !contains("Review 1 Pause") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(setup.attachedSheet == nil)
         #expect(!contains("Trim preview playhead"))
         if generate {
             try press("Generate Trim Preview", in: review)
@@ -559,10 +530,6 @@ struct TrackCuttingBoardWindowTests {
         #expect(model.duration > 2 && model.duration < 2.3)
         let seconds = (4 - model.duration).formatted(.number.precision(.fractionLength(0...3)))
         let expected = ["Trimmed 1 pause. Removed \(seconds) seconds."]
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-        for _ in 0..<100 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(NSApp.isActive && window.isKeyWindow)
         for _ in 0..<100 where messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(messages == expected)
         let cancelSheet = try await openSettings()
@@ -604,10 +571,10 @@ struct TrackCuttingBoardWindowTests {
         let press = unsafeBitCast(button.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
         try #require(press(button, selector))
         for _ in 0..<1000 {
-            if window.attachedSheet != nil { break }
+            if missingMedia ? window.attachedSheet != nil : elements(content).contains(where: { label($0) == "No Pauses Found" }) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let result = try #require(window.attachedSheet?.contentView)
+        let result = try #require(missingMedia ? window.attachedSheet?.contentView : window.contentView)
         for _ in 0..<100 {
             if elements(result).contains(where: { attribute($0, "accessibilityRole") as? String == "AXHeading" }) { break }
             try await Task.sleep(for: .milliseconds(10))

@@ -1,4 +1,5 @@
 import AppKit
+import Accessibility
 import Combine
 import SwiftUI
 
@@ -16,38 +17,15 @@ struct TrimPauseCompletion {
 }
 
 private struct TrimAnnouncementKey: EnvironmentKey {
-    static let defaultValue: @MainActor (NSWindow, String) -> Void = { window, message in
-        NSAccessibility.post(element: window, notification: .announcementRequested,
-            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    static let defaultValue: @MainActor (NSWindow, AttributedString) -> Void = { _, message in
+        AccessibilityNotification.Announcement(message).post()
     }
 }
 
 extension EnvironmentValues {
-    var announceTrimCompletion: @MainActor (NSWindow, String) -> Void {
+    var announceTrimCompletion: @MainActor (NSWindow, AttributedString) -> Void {
         get { self[TrimAnnouncementKey.self] }
         set { self[TrimAnnouncementKey.self] = newValue }
-    }
-}
-
-@MainActor
-final class TrimCompletionDelivery: ObservableObject {
-    private var pending: String?
-    private var scheduled = false
-
-    func completed(_ message: String) { pending = message }
-
-    func schedule(isReady: @escaping @MainActor () -> Bool,
-                  announce: @escaping @MainActor (String) -> Void) {
-        guard pending != nil, !scheduled else { return }
-        scheduled = true
-        // Leave the sheet/window callback before checking the destination again.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.scheduled = false
-            guard isReady(), let message = self.pending else { return }
-            self.pending = nil
-            announce(message)
-        }
     }
 }
 
@@ -56,34 +34,27 @@ struct TrimPauseSheet<Sheet: View>: ViewModifier {
     let boardWindow: () -> NSWindow?
     @ViewBuilder let sheet: (@escaping (TrimPauseCompletion) -> Void) -> Sheet
     @Environment(\.announceTrimCompletion) private var announce
-    @StateObject private var delivery = TrimCompletionDelivery()
+    @State private var pending: TrimPauseCompletion?
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: $presented, onDismiss: announceIfDismissed) {
-            sheet { delivery.completed($0.message) }
+        content.sheet(isPresented: $presented, onDismiss: scheduleAnnouncement) {
+            sheet { pending = $0 }
         }
-        .onChange(of: presented) { _, _ in announceIfDismissed() }
-        // SwiftUI dismissal and AppKit detachment can arrive in either order.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
             .receive(on: RunLoop.main)) { note in
-            if let window = note.object as? NSWindow, window === boardWindow() { announceIfDismissed() }
+            if let window = note.object as? NSWindow, window === boardWindow() { scheduleAnnouncement() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
-            .receive(on: RunLoop.main)) { note in
-            if let window = note.object as? NSWindow, window === boardWindow() { announceIfDismissed() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .receive(on: RunLoop.main)) { _ in announceIfDismissed() }
     }
 
-    private func announceIfDismissed() {
-        delivery.schedule(isReady: {
-            guard !presented, let window = boardWindow() else { return false }
-            return NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
-        }, announce: { message in
-            guard let window = boardWindow() else { return }
+    private func scheduleAnnouncement() {
+        // Let native sheet dismissal finish before posting the completion status.
+        DispatchQueue.main.async {
+            guard !presented, let pending, let window = boardWindow(), window.attachedSheet == nil else { return }
+            self.pending = nil
+            var message = AttributedString(pending.message)
+            message.accessibilitySpeechAnnouncementPriority = .high
             announce(window, message)
-        })
+        }
     }
 }
 
@@ -100,6 +71,7 @@ struct TrackPauseResultsView: View {
     let analysis: TrackSilenceAnalysis
     let scope: TrackSilenceRippleScope
     let applied: (TrimPauseCompletion) -> Void
+    let cancel: (() -> Void)?
     let frames: Bool
     let milliseconds: Bool
     @Environment(\.dismiss) private var dismiss
@@ -121,22 +93,23 @@ struct TrackPauseResultsView: View {
     @StateObject private var pausePreview = ProjectPlayerViewModel()
 
     init(controller: ProjectController, analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope,
-         applied: @escaping (TrimPauseCompletion) -> Void) {
+         cancel: (() -> Void)? = nil, applied: @escaping (TrimPauseCompletion) -> Void) {
         self.init(analysis: analysis, scope: scope, validate: {
             guard controller.project == analysis.project else { throw TrackSilenceTrimError.changedProject }
-        }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyTrackSilenceTrim), applied: applied)
+        }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyTrackSilenceTrim), cancel: cancel, applied: applied)
     }
 
     init(analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope = .linkedTracks,
          validate: @escaping () throws -> Void, mediaURLs: @escaping () -> [UUID: URL],
          destination: Destination, projectEdit: ((TrackSilenceEdit) throws -> TrackSilenceEdit)? = nil,
-         applied: @escaping (TrimPauseCompletion) -> Void) {
+         cancel: (() -> Void)? = nil, applied: @escaping (TrimPauseCompletion) -> Void) {
         self.validate = validate
         self.mediaURLs = mediaURLs
         self.destination = destination
         self.projectEdit = projectEdit
         self.analysis = analysis
         self.scope = scope
+        self.cancel = cancel
         self.applied = applied
         frames = AppPreferences.timecodeStyle == .frames
         milliseconds = AppPreferences.showMilliseconds()
@@ -203,7 +176,7 @@ struct TrackPauseResultsView: View {
             }
             HStack(spacing: EditorTheme.actionSpacing) {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { if let cancel { cancel() } else { dismiss() } }.keyboardShortcut(.cancelAction)
                 if !drafts.isEmpty {
                     Button("Trim Pauses", action: apply).keyboardShortcut(.defaultAction)
                         .disabled(candidate == nil)

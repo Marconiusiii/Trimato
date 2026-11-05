@@ -15,7 +15,6 @@ struct TrackTrimSilencesView: View {
     @State private var task: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var busy = false
-    @State private var completion: TrimPauseCompletion?
 
     private struct SearchResult: Identifiable {
         let id = UUID()
@@ -24,6 +23,28 @@ struct TrackTrimSilencesView: View {
     }
 
     var body: some View {
+        Group {
+            if let result {
+                if let board = result.board {
+                    TrackPauseResultsView(analysis: result.analysis, scope: scope, validate: {
+                        guard controller.project == board.project else { throw TrackSilenceTrimError.changedProject }
+                    }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
+                    projectEdit: { try board.projectEdit(for: $0.map, scope: scope) },
+                    cancel: { self.result = nil }, applied: applied)
+                } else {
+                    TrackPauseResultsView(controller: controller, analysis: result.analysis, scope: scope,
+                        cancel: { self.result = nil }, applied: applied)
+                }
+            } else {
+                settingsContent
+            }
+        }
+        .sheet(item: $failure) { notice in TrackSilenceNoticeView(notice: notice) }
+        .onAppear { markedOnly = markedRange != nil }
+        .onDisappear { cancelSearch() }
+    }
+
+    private var settingsContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(selectedIDs == nil ? "Trim Track Silences" : "Trim Silences").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
             Form {
@@ -46,23 +67,6 @@ struct TrackTrimSilencesView: View {
         }
         .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 640, idealWidth: 720)
-        .sheet(item: $result, onDismiss: {
-            if let completion { applied(completion); dismiss() }
-        }) { result in
-            if let board = result.board {
-                TrackPauseResultsView(analysis: result.analysis, scope: scope, validate: {
-                    guard controller.project == board.project else { throw TrackSilenceTrimError.changedProject }
-                }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
-                projectEdit: { try board.projectEdit(for: $0.map, scope: scope) }, applied: { completion = $0 })
-            } else {
-                TrackPauseResultsView(controller: controller, analysis: result.analysis, scope: scope) { map in
-                    completion = map
-                }
-            }
-        }
-        .sheet(item: $failure) { notice in TrackSilenceNoticeView(notice: notice) }
-        .onAppear { markedOnly = markedRange != nil }
-        .onDisappear { cancelSearch() }
     }
 
     private func cancelSearch() {
