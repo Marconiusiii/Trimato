@@ -1,5 +1,58 @@
 import AppKit
+import Combine
 import SwiftUI
+
+struct TrimPauseCompletion {
+    let map: SilenceTimeMap
+    let pauseCount: Int
+    let removedDuration: ProjectTime
+
+    var message: String {
+        let seconds = removedDuration.seconds.formatted(.number.precision(.fractionLength(0...3)))
+        let pauses = pauseCount == 1 ? "pause" : "pauses"
+        let unit = removedDuration.seconds == 1 ? "second" : "seconds"
+        return "Trimmed \(pauseCount) \(pauses). Removed \(seconds) \(unit)."
+    }
+}
+
+private struct TrimAnnouncementKey: EnvironmentKey {
+    static let defaultValue: @MainActor (NSWindow, String) -> Void = { window, message in
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}
+
+extension EnvironmentValues {
+    var announceTrimCompletion: @MainActor (NSWindow, String) -> Void {
+        get { self[TrimAnnouncementKey.self] }
+        set { self[TrimAnnouncementKey.self] = newValue }
+    }
+}
+
+struct TrimPauseSheet<Sheet: View>: ViewModifier {
+    @Binding var presented: Bool
+    let boardWindow: () -> NSWindow?
+    @ViewBuilder let sheet: (@escaping (TrimPauseCompletion) -> Void) -> Sheet
+    @Environment(\.announceTrimCompletion) private var announce
+    @State private var pending: TrimPauseCompletion?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $presented, onDismiss: announceIfDismissed) {
+            sheet { pending = $0 }
+        }
+        // SwiftUI dismissal and AppKit detachment can arrive in either order.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
+            .receive(on: RunLoop.main)) { note in
+            if let window = note.object as? NSWindow, window === boardWindow() { announceIfDismissed() }
+        }
+    }
+
+    private func announceIfDismissed() {
+        guard !presented, let pending, let window = boardWindow(), window.attachedSheet == nil else { return }
+        self.pending = nil
+        announce(window, pending.message)
+    }
+}
 
 struct TrackPauseResultsView: View {
     let validate: () throws -> Void
@@ -13,7 +66,7 @@ struct TrackPauseResultsView: View {
     @State private var applying = false
     let analysis: TrackSilenceAnalysis
     let scope: TrackSilenceRippleScope
-    let applied: (SilenceTimeMap) -> Void
+    let applied: (TrimPauseCompletion) -> Void
     let frames: Bool
     let milliseconds: Bool
     @Environment(\.dismiss) private var dismiss
@@ -35,7 +88,7 @@ struct TrackPauseResultsView: View {
     @StateObject private var pausePreview = ProjectPlayerViewModel()
 
     init(controller: ProjectController, analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope,
-         applied: @escaping (SilenceTimeMap) -> Void) {
+         applied: @escaping (TrimPauseCompletion) -> Void) {
         self.init(analysis: analysis, scope: scope, validate: {
             guard controller.project == analysis.project else { throw TrackSilenceTrimError.changedProject }
         }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyTrackSilenceTrim), applied: applied)
@@ -44,7 +97,7 @@ struct TrackPauseResultsView: View {
     init(analysis: TrackSilenceAnalysis, scope: TrackSilenceRippleScope = .linkedTracks,
          validate: @escaping () throws -> Void, mediaURLs: @escaping () -> [UUID: URL],
          destination: Destination, projectEdit: ((TrackSilenceEdit) throws -> TrackSilenceEdit)? = nil,
-         applied: @escaping (SilenceTimeMap) -> Void) {
+         applied: @escaping (TrimPauseCompletion) -> Void) {
         self.validate = validate
         self.mediaURLs = mediaURLs
         self.destination = destination
@@ -294,6 +347,8 @@ struct TrackPauseResultsView: View {
 
     private func apply() {
         guard let candidate else { return }
+        let completion = TrimPauseCompletion(map: candidate.map, pauseCount: drafts.filter(\.included).count,
+            removedDuration: (mappedEdit ?? candidate).map.removedDuration)
         switch destination {
         case .clip(let commitClip):
             guard !applying else { return }
@@ -302,14 +357,14 @@ struct TrackPauseResultsView: View {
                 defer { applying = false }
                 do {
                     try await commitClip(candidate)
-                    applied(candidate.map)
+                    applied(completion)
                     dismiss()
                 } catch { show(error) }
             }
         case .track(let commitTrack):
             do {
                 try commitTrack(mappedEdit ?? candidate)
-                applied(candidate.map)
+                applied(completion)
                 dismiss()
             } catch { show(error) }
         }

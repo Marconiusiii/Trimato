@@ -86,7 +86,10 @@ struct ContentView: View {
                 jumpInput = nil
             }
         }
-        .sheet(isPresented: $showingSilenceTrim) { TrimSilencesView(viewModel: viewModel) }
+        .modifier(TrimPauseSheet(presented: $showingSilenceTrim, boardWindow: { entryFocus.window }) { applied in
+            TrimSilencesView(viewModel: viewModel, undoManager: entryFocus.window?.undoManager ?? undoManager,
+                             applied: applied)
+        })
         .sheet(item: $viewModel.editPointInput) { input in
             ClipEditPointView(input: input) { timeline in
                 try await viewModel.applyEditPoint(input, timeline: timeline, undoManager: undoManager)
@@ -273,7 +276,7 @@ struct ClipEditorEntryRequest {
 @MainActor
 final class ClipEditorEntryFocus: ObservableObject {
     private var policy = ClipEditorEntryFocusPolicy()
-    private weak var window: NSWindow?
+    private(set) weak var window: NSWindow?
     private weak var slider: NativePlayheadSlider.PlayheadSlider?
     private var ready = false
     private var willEnter: (() -> Void)?

@@ -180,13 +180,16 @@ struct TrackCuttingBoardView: View {
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
         }
-        .sheet(isPresented: $trimmingSilences) {
+        .modifier(TrimPauseSheet(presented: $trimmingSilences, boardWindow: {
+            NSApp.windows.first { ($0.windowController as? TrackCuttingBoardWindowController)?.session === session }
+        }) { completed in
             TrackTrimSilencesView(controller: session.controller, trackID: session.track.id,
-                markedRange: player.exportRange, selectedIDs: session.selectedIDs, applied: { map in
-                    player.remapAfterSilenceTrim(map)
+                markedRange: player.exportRange, selectedIDs: session.selectedIDs, applied: { result in
+                    player.remapAfterSilenceTrim(result.map)
+                    completed(result)
                     session.refresh()
                 })
-        }
+        })
         .sheet(item: $adding, onDismiss: {
             if additionResult.draft == nil { restoreEffectFocus() }
         }) { draft in

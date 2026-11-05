@@ -126,11 +126,14 @@ struct TrackCuttingBoardWindowTests {
         controller.installUndoManager(undo)
         let board = try ClipsCuttingBoard(project: project, trackID: track.id, ids: [ids[0], ids[2]])
         let pause = ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 1))
-        let analysis = TrackSilenceAnalysis(project: board.preview(), trackID: track.id, pauses: [pause])
-        var boardCuts: [ProjectTimeRange]?
+        let half = ProjectTime(seconds: 0.5)
+        let pauses = [ProjectTimeRange(start: pause.start, duration: half),
+                      ProjectTimeRange(start: pause.start + half, duration: half)]
+        let analysis = TrackSilenceAnalysis(project: board.preview(), trackID: track.id, pauses: pauses)
+        var completion: TrimPauseCompletion?
         let review = TrackPauseResultsView(analysis: analysis, scope: .wholeProject, validate: {},
             mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
-            projectEdit: { try board.projectEdit(for: $0.map, scope: .wholeProject) }, applied: { boardCuts = $0.removed })
+            projectEdit: { try board.projectEdit(for: $0.map, scope: .wholeProject) }, applied: { completion = $0 })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.titled],
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -138,7 +141,7 @@ struct TrackCuttingBoardWindowTests {
         window.orderBack(nil)
         defer { window.close() }
         let root = try #require(window.contentView)
-        let summary = "1 pause selected; 1 second removed from 2 tracks."
+        let summary = "2 pauses selected; 1 second removed from 2 tracks."
         for _ in 0..<100 where !elements(root).contains(where: { label($0) == summary }) {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -147,7 +150,8 @@ struct TrackCuttingBoardWindowTests {
         try press("Trim Pauses", in: root)
         undo.endUndoGrouping()
         #expect(undo.undoActionName == "Trim Clip Silences")
-        #expect(boardCuts == [pause])
+        #expect(completion?.map.removed == [pause])
+        #expect(completion?.message == "Trimmed 2 pauses. Removed 1 second.")
         #expect(controller.project.timelineClip(id: ids[1]) == project.timelineClip(id: ids[1]))
         #expect(controller.project.timelineClip(id: ids[2])?.segments.first?.sourceRange.start == ProjectTime(seconds: 1))
         #expect(controller.project.captionCue(id: cue.id)?.start == ProjectTime(seconds: 4))
@@ -357,6 +361,14 @@ struct TrackCuttingBoardWindowTests {
         let editor = registry.open(controller: controller, track: try #require(project.tracks.first))
         defer { registry.close(for: controller); try? FileManager.default.removeItem(at: url) }
         let window = try #require(editor.window)
+        var announcements: [String] = []
+        window.contentViewController = NSHostingController(rootView:
+            TrackCuttingBoardView(session: editor.session, player: editor.player)
+                .environment(\.announceTrimCompletion, { board, message in
+                    #expect(board === window)
+                    #expect(board.attachedSheet == nil)
+                    announcements.append(message)
+                }))
         for _ in 0..<500 {
             if editor.player.canControlPlayback { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -437,6 +449,9 @@ struct TrackCuttingBoardWindowTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(window.attachedSheet == nil)
+        let trimmed = (project.duration - controller.project.duration).seconds.formatted(.number.precision(.fractionLength(0...3)))
+        for _ in 0..<100 where announcements.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(announcements == ["Trimmed 1 pause. Removed \(trimmed) seconds."])
         #expect(controller.project.duration < project.duration)
         undo.undo()
         #expect(controller.project == project)
@@ -456,17 +471,32 @@ struct TrackCuttingBoardWindowTests {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: TrimSilencesView(viewModel: model))
+        var messages: [String] = []
+        window.contentView = NSHostingView(rootView: ContentView(viewModel: model)
+            .environment(\.announceTrimCompletion, { board, message in
+                #expect(board === window)
+                #expect(board.attachedSheet == nil)
+                messages.append(message)
+            }))
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
-        let undo = try #require(window.undoManager)
         let root = try #require(window.contentView)
-        for _ in 0..<100 where !elements(root).contains(where: { label($0) == "Find Pauses" }) {
+        func openSettings() async throws -> NSWindow {
+            for _ in 0..<100 where !elements(root).contains(where: { label($0) == "Trim Silences…" }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try press("Trim Silences…", in: root)
+            for _ in 0..<500 where window.attachedSheet?.contentView == nil { try await Task.sleep(for: .milliseconds(10)) }
+            return try #require(window.attachedSheet)
+        }
+        let setup = try await openSettings()
+        let settings = try #require(setup.contentView)
+        for _ in 0..<100 where !elements(settings).contains(where: { label($0) == "Find Pauses" }) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        try press("Find Pauses", in: root)
-        for _ in 0..<500 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
-        let review = try #require(window.attachedSheet?.contentView)
+        try press("Find Pauses", in: settings)
+        for _ in 0..<500 where setup.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let review = try #require(setup.attachedSheet?.contentView)
         func contains(_ name: String) -> Bool { elements(review).contains { label($0) == name } }
         for _ in 0..<100 where !contains("Generate Trim Preview") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(contains("Review 1 Pause"))
@@ -476,10 +506,25 @@ struct TrackCuttingBoardWindowTests {
             for _ in 0..<1000 where !contains("Trim preview playhead") { try await Task.sleep(for: .milliseconds(10)) }
             try #require(contains("Trim preview playhead"))
         }
+        #expect(messages.isEmpty)
         try press("Trim Pauses", in: review)
         for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         try #require(window.attachedSheet == nil)
         #expect(model.duration > 2 && model.duration < 2.3)
+        let seconds = (4 - model.duration).formatted(.number.precision(.fractionLength(0...3)))
+        let expected = ["Trimmed 1 pause. Removed \(seconds) seconds."]
+        for _ in 0..<100 where messages.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(messages == expected)
+        let cancelSheet = try await openSettings()
+        let cancelContent = try #require(cancelSheet.contentView)
+        for _ in 0..<100 where !elements(cancelContent).contains(where: { label($0) == "Cancel" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try press("Cancel", in: cancelContent)
+        for _ in 0..<500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(window.attachedSheet == nil)
+        #expect(messages == expected)
+        let undo = try #require(window.undoManager)
         try #require(undo.canUndo)
         undo.undo()
         #expect(model.duration == 4)

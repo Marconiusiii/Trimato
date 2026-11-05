@@ -5,7 +5,7 @@ struct TrackTrimSilencesView: View {
     let trackID: UUID
     let markedRange: ProjectTimeRange?
     var selectedIDs: Set<UUID>? = nil
-    let applied: (SilenceTimeMap) -> Void
+    let applied: (TrimPauseCompletion) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
@@ -15,7 +15,7 @@ struct TrackTrimSilencesView: View {
     @State private var task: Task<Void, Never>?
     @State private var generation = UUID()
     @State private var busy = false
-    @State private var completedMap: SilenceTimeMap?
+    @State private var completion: TrimPauseCompletion?
 
     private struct SearchResult: Identifiable {
         let id = UUID()
@@ -47,16 +47,16 @@ struct TrackTrimSilencesView: View {
         .padding(EditorTheme.dialogPadding)
         .frame(minWidth: 640, idealWidth: 720)
         .sheet(item: $result, onDismiss: {
-            if let completedMap { applied(completedMap); dismiss() }
+            if let completion { applied(completion); dismiss() }
         }) { result in
             if let board = result.board {
                 TrackPauseResultsView(analysis: result.analysis, scope: scope, validate: {
                     guard controller.project == board.project else { throw TrackSilenceTrimError.changedProject }
                 }, mediaURLs: controller.resolvedMediaURLs, destination: .track(controller.applyClipsSilenceTrim),
-                projectEdit: { try board.projectEdit(for: $0.map, scope: scope) }, applied: { completedMap = $0 })
+                projectEdit: { try board.projectEdit(for: $0.map, scope: scope) }, applied: { completion = $0 })
             } else {
                 TrackPauseResultsView(controller: controller, analysis: result.analysis, scope: scope) { map in
-                    completedMap = map
+                    completion = map
                 }
             }
         }

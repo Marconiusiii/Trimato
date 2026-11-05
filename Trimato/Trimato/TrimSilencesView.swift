@@ -3,14 +3,15 @@ import SwiftUI
 
 struct TrimSilencesView: View {
     @ObservedObject var viewModel: VideoPlayerViewModel
+    let undoManager: UndoManager?
+    let applied: (TrimPauseCompletion) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.undoManager) private var undoManager
     @State private var settings = SilenceTrimSettings()
     @State private var markedOnly = false
     @State private var search: Task<Void, Never>?
     @State private var result: ClipPauseReview?
     @State private var failure: TrackSilenceNotice?
-    @State private var completed = false
+    @State private var completion: TrimPauseCompletion?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -37,11 +38,11 @@ struct TrimSilencesView: View {
             viewModel.player.pause()
             markedOnly = viewModel.inMarker != nil && viewModel.outMarker != nil
         }
-        .sheet(item: $result, onDismiss: { if completed { dismiss() } }) { review in
+        .sheet(item: $result, onDismiss: { if let completion { applied(completion); dismiss() } }) { review in
             TrackPauseResultsView(analysis: review.analysis, validate: { try review.validate(viewModel) },
                 mediaURLs: { review.mediaURLs }, destination: .clip { edit in
-                    try await review.apply(edit, to: viewModel, undoManager: undoManager ?? NSApp.keyWindow?.sheetParent?.undoManager)
-                }, applied: { _ in completed = true })
+                    try await review.apply(edit, to: viewModel, undoManager: undoManager)
+                }, applied: { completion = $0 })
         }
         .sheet(item: $failure) { TrackSilenceNoticeView(notice: $0) }
         .onDisappear { cancelSearch() }
