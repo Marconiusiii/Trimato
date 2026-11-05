@@ -129,7 +129,17 @@ final class ProjectController: ObservableObject {
     @Published private(set) var exportProgress: Double?
     @Published private(set) var isPresentingExportPanel = false
     @Published private(set) var copiedTimelineClipID: UUID?
+    private(set) var movingClipIDs: Set<UUID> = []
     @Published private(set) var movingTimelineClipID: UUID?
+
+    func movementIDs(for id: UUID) -> Set<UUID> {
+        let selected = selectedEditingClipIDs
+        return selected.contains(id) ? selected : [id]
+    }
+    var movingMultipleClips: Bool {
+        if movingTimelineClipID != nil { return movingClipIDs.count > 1 }
+        return selectedTimelineClip.map { movementIDs(for: $0.id).count > 1 } ?? false
+    }
     @Published private(set) var movementPreview: TrimatoProject?
     private var movementBaseline: TrimatoProject?
     private var mixerAdjustmentOrigin: TrimatoProject?
@@ -1886,6 +1896,13 @@ final class ProjectController: ObservableObject {
         }
     }
 
+    func movementTitle(for id: UUID) -> String {
+        if movingTimelineClipID != nil {
+            return movingClipIDs.count > 1 ? "Finish Moving Clips" : "Finish Moving Clip"
+        }
+        return movementIDs(for: id).count > 1 ? "Select Clips for Moving" : "Select Clip for Moving"
+    }
+
     func toggleClipMovement(id: UUID) {
         if movingTimelineClipID != nil { finishClipMovement() }
         else { beginClipMovement(id: id) }
@@ -1897,15 +1914,17 @@ final class ProjectController: ObservableObject {
         movementPreview = project
         movementNudgeOrigin = project
         movementNudgeFrames = 0
+        movingClipIDs = movementIDs(for: id)
         movingTimelineClipID = id
         selection = .timelineClip(id)
-        announce("Moving \(clip.displayName). \(movementPositionDescription ?? "")")
+        let subject = movingClipIDs.count > 1 ? "\(movingClipIDs.count) clips" : clip.displayName
+        announce("Moving \(subject). \(movementPositionDescription ?? "")")
     }
 
     var movementPositionDescription: String? {
         guard let id = movingTimelineClipID, let preview = movementPreview,
               let track = preview.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-              let index = track.sortedClips.firstIndex(where: { $0.id == id }) else { return nil }
+              let index = track.sortedClips.firstIndex(where: { movingClipIDs.contains($0.id) }) else { return nil }
         if track.role == .additional && !track.isMagnetic {
             return Self.nudgePositionDescription(clip: track.sortedClips[index], track: track, project: preview)
         }
@@ -1915,7 +1934,8 @@ final class ProjectController: ObservableObject {
     func finishClipMovement() {
         guard let id = movingTimelineClipID, let preview = movementPreview,
               let baseline = movementBaseline else { return }
-        let name = preview.timelineClip(id: id)?.displayName ?? "Clip"
+        let members = movingClipIDs
+        let name = members.count > 1 ? "\(members.count) clips" : (preview.timelineClip(id: id)?.displayName ?? "Clip")
         clearClipMovement()
         guard project == baseline else {
             announce("Clip movement cancelled because the project changed")
@@ -1925,10 +1945,11 @@ final class ProjectController: ObservableObject {
             announce("Dropped \(name)")
             return
         }
-        apply(preview, undoingTo: baseline, actionName: "Move Timeline Clip")
+        apply(preview, undoingTo: baseline, actionName: members.count > 1 ? "Move Timeline Clips" : "Move Timeline Clip")
         if let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }) {
             activeTimelineTrackID = track.id
         }
+        if members.count > 1 { editingClipIDs = members }
         selection = .timelineClip(id)
         requestTimelineFocusRestore(to: .clip(id))
         announce("Dropped \(name)")
@@ -1941,6 +1962,7 @@ final class ProjectController: ObservableObject {
     }
 
     private func clearClipMovement() {
+        movingClipIDs = []
         movingTimelineClipID = nil
         movementPreview = nil
         movementBaseline = nil
@@ -1950,20 +1972,29 @@ final class ProjectController: ObservableObject {
 
     var clipMovementSourceID: UUID? { movingTimelineClipID ?? copiedTimelineClipID }
 
+    var timelineMoveMenuTarget: UUID? {
+        selectedTimelineClip?.id ?? movingTimelineClipID
+    }
+
     func canMoveClip(to destination: TimelineMoveDestination, targetID: UUID) -> Bool {
         let sourceID = movingTimelineClipID ?? targetID
         guard let source = project.tracks.first(where: { $0.clips.contains { $0.id == sourceID } }),
               let target = (destination == .start || destination == .end || destination == .playhead) ? activeTimelineTrack : project.tracks.first(where: { $0.clips.contains { $0.id == targetID } }),
               source.kind == target.kind else { return false }
         if destination == .playhead { return !target.isMagnetic && target.role == .additional }
-        return destination == .start || destination == .end || sourceID != targetID
+        let members = movingTimelineClipID == nil ? movementIDs(for: sourceID) : movingClipIDs
+        return destination == .start || destination == .end || !members.contains(targetID)
     }
 
     func previewClipMovement(to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID? = nil) -> Bool {
-        guard let id = movingTimelineClipID, var preview = movementBaseline else { return false }
+        guard movingTimelineClipID != nil, var preview = movementBaseline else { return false }
         guard project == movementBaseline else { cancelClipMovement(); return false }
+        if movingClipIDs.count > 1, movingClipIDs.contains(targetID), destination == .before || destination == .after {
+            announce("Choose a clip outside the selection")
+            return false
+        }
         do {
-            try preview.moveTrackClip(id: id, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: timelinePlayhead)
+            try preview.moveTrackClips(ids: movingClipIDs, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: timelinePlayhead)
             guard preview != movementPreview else { return true }
             movementPreview = preview
             movementNudgeOrigin = preview
@@ -1985,14 +2016,15 @@ final class ProjectController: ObservableObject {
         }
     }
 
-    func moveTimelineClip(id: UUID, to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID? = nil) {
+    func moveTimelineClip(id: UUID, to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID? = nil, useSelection: Bool = true) {
         do {
+            let members = useSelection ? movementIDs(for: id) : [id]
             let wasLinked = project.timelineClip(id: id)?.linkedClipID != nil
             let playhead = timelinePlayhead
-            try mutateProjectThrowing(actionName: "Move Timeline Clip") {
-                try $0.moveTrackClip(id: id, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: playhead)
+            try mutateProjectThrowing(actionName: members.count > 1 ? "Move Timeline Clips" : "Move Timeline Clip") {
+                try $0.moveTrackClips(ids: members, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: playhead)
             }
-            didMoveClip(id, becameIndependent: wasLinked && project.timelineClip(id: id)?.linkedClipID == nil)
+            didMoveClip(id, members: members, becameIndependent: wasLinked && project.timelineClip(id: id)?.linkedClipID == nil)
         } catch {
             presentedError = ProjectPresentedError(title: "Clip Could Not Be Moved", message: error.localizedDescription)
         }
@@ -2000,17 +2032,24 @@ final class ProjectController: ObservableObject {
 
     func moveMarkedClip(by offset: Int) {
         guard let id = movingTimelineClipID, let preview = movementPreview,
-              let track = preview.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-              let index = track.sortedClips.firstIndex(where: { $0.id == id }) else { return }
+              let track = preview.tracks.first(where: { $0.clips.contains { $0.id == id } }) else { return }
         if track.role == .additional && !track.isMagnetic {
             nudgeTimelineClip(id: id, by: offset)
             return
         }
-        guard track.sortedClips.indices.contains(index + offset) else {
+        guard let neighbor = movementNeighbor(in: track, members: movingClipIDs, offset: offset) else {
             announce(offset < 0 ? "Start of track" : "End of track")
             return
         }
-        _ = previewClipMovement(to: offset < 0 ? .before : .after, targetID: track.sortedClips[index + offset].id)
+        _ = previewClipMovement(to: offset < 0 ? .before : .after, targetID: neighbor.id)
+    }
+
+    private func movementNeighbor(in track: TimelineTrack, members: Set<UUID>, offset: Int) -> TimelineClip? {
+        let clips = track.sortedClips
+        guard let edge = offset < 0 ? clips.firstIndex(where: { members.contains($0.id) }) :
+                clips.lastIndex(where: { members.contains($0.id) }),
+              clips.indices.contains(edge + offset) else { return nil }
+        return clips[edge + offset]
     }
 
     func canNudgeTimelineClip(id: UUID) -> Bool {
@@ -2029,19 +2068,21 @@ final class ProjectController: ObservableObject {
                 guard project == movementBaseline else { cancelClipMovement(); return }
                 guard var preview = movementNudgeOrigin else { return }
                 let frames = movementNudgeFrames + offset
-                try preview.nudgeAdditionalTrackClip(id: id, byFrames: frames)
+                try preview.nudgeTrackClips(ids: movingClipIDs, byFrames: frames)
                 movementNudgeFrames = frames
                 movementPreview = preview
                 announce(movementPositionDescription)
             } else {
-                try mutateProjectThrowing(actionName: "Nudge Timeline Clip") {
-                    try $0.nudgeAdditionalTrackClip(id: id, byFrames: offset)
+                let members = movementIDs(for: id)
+                try mutateProjectThrowing(actionName: members.count > 1 ? "Nudge Timeline Clips" : "Nudge Timeline Clip") {
+                    try $0.nudgeTrackClips(ids: members, byFrames: offset)
                 }
                 guard let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-                      let clip = track.clips.first(where: { $0.id == id }) else { return }
+                      let clip = track.sortedClips.first(where: { members.contains($0.id) }) else { return }
                 // Updating the time does not select the clip, move the playhead,
                 // or request a focus reset. Neighboring clips stay where they are.
-                announce("\(clip.displayName), \(Self.nudgePositionDescription(clip: clip, track: track, project: project))")
+                let subject = members.count > 1 ? "\(members.count) clips" : clip.displayName
+                announce("\(subject), \(Self.nudgePositionDescription(clip: clip, track: track, project: project))")
             }
         } catch { announce(error.localizedDescription) }
     }
@@ -2054,23 +2095,24 @@ final class ProjectController: ObservableObject {
     }
 
     private func moveTimelineClip(id: UUID, by offset: Int) {
-        guard let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }),
-              let index = track.sortedClips.firstIndex(where: { $0.id == id }) else { return }
-        guard track.sortedClips.indices.contains(index + offset) else {
-            announce(offset < 0 ? "Clip is already at the start of the track" : "Clip is already at the end of the track")
+        guard let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }) else { return }
+        guard let neighbor = movementNeighbor(in: track, members: movementIDs(for: id), offset: offset) else {
+            announce(offset < 0 ? "Start of track" : "End of track")
             return
         }
-        moveTimelineClip(id: id, to: offset < 0 ? .before : .after, targetID: track.sortedClips[index + offset].id)
+        moveTimelineClip(id: id, to: offset < 0 ? .before : .after, targetID: neighbor.id)
     }
 
-    private func didMoveClip(_ id: UUID, becameIndependent: Bool = false) {
+    private func didMoveClip(_ id: UUID, members: Set<UUID> = [], becameIndependent: Bool = false) {
         guard let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }),
               let index = track.sortedClips.firstIndex(where: { $0.id == id }) else { return }
         activeTimelineTrackID = track.id
+        if members.count > 1 { editingClipIDs = members }
         selection = .timelineClip(id)
         requestTimelineFocusRestore(to: .clip(id))
         let independence = becameIndependent ? ". Audio now moves independently of its video" : ""
-        announce("\(track.sortedClips[index].displayName), position \(index + 1) of \(track.clips.count), \(track.name) track\(independence)")
+        let subject = members.count > 1 ? "\(members.count) clips" : track.sortedClips[index].displayName
+        announce("\(subject), position \(index + 1) of \(track.clips.count), \(track.name) track\(independence)")
     }
 
     func setTrackMagnetic(id: UUID, enabled: Bool) throws {
@@ -2122,7 +2164,7 @@ final class ProjectController: ObservableObject {
         if movingTimelineClipID != nil {
             moveClip(to: .after, targetID: targetID)
         } else if let copiedTimelineClipID {
-            moveTimelineClip(id: copiedTimelineClipID, to: .after, targetID: targetID)
+            moveTimelineClip(id: copiedTimelineClipID, to: .after, targetID: targetID, useSelection: false)
         } else {
             announce("Copy a Timeline clip first")
         }

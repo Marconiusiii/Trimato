@@ -116,7 +116,7 @@ struct KeyboardNavigationTests {
             playbackMode: .nativePassthrough)
         var project = TrimatoProject()
         project.media = [asset]
-        let ids = try (0..<3).map { _ in try project.append(asset: asset) }
+        let ids = try (0..<4).map { _ in try project.append(asset: asset) }
         let track = try #require(project.tracks.first { $0.clips.contains { $0.id == ids[0] } })
         var announcements: [String] = []
         let controller = ProjectController(document: ProjectDocument(project: project)) { _, notification, info in
@@ -244,11 +244,32 @@ struct KeyboardNavigationTests {
         for id in ids {
             #expect(menuProvider.menuForSelectedItem(target: .clip(id))?.item(withTitle: "Deselect All Clips") != nil)
         }
+        let pickupMenu = try #require(menuProvider.menuForSelectedItem(target: .clip(ids[2])))
+        let pickup = try #require(pickupMenu.item(withTitle: "Select Clips for Moving"))
+        #expect(NSApp.sendAction(try #require(pickup.action), to: pickup.target, from: pickup))
+        #expect(controller.movingClipIDs == [ids[0], ids[2]])
+        let dropMenu = try #require(menuProvider.menuForSelectedItem(target: .clip(ids[3])))
+        let after = try #require(dropMenu.item(withTitle: "Move To…")?.submenu?.item(withTitle: "After"))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        controller.installUndoManager(undo)
+        undo.beginUndoGrouping()
+        #expect(NSApp.sendAction(try #require(after.action), to: after.target, from: after))
+        undo.endUndoGrouping()
+        #expect(controller.project.track(id: track.id)?.sortedClips.map(\.id) == [ids[1], ids[3], ids[0], ids[2]])
+        #expect(controller.project.timelineClip(id: ids[0])?.timelineStart == controller.project.timelineClip(id: ids[3])?.timelineEnd)
+        #expect(controller.project.timelineClip(id: ids[2])?.timelineStart == controller.project.timelineClip(id: ids[0])?.timelineEnd)
+        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
+        #expect(undo.undoActionName == "Move Timeline Clips")
+        undo.undo()
+        #expect(controller.project == project)
         let clear = try #require(group.item(withTitle: "Deselect All Clips"))
         #expect(NSApp.sendAction(try #require(clear.action), to: clear.target, from: clear))
         #expect(controller.selectedEditingClipIDs.isEmpty)
         #expect(try press(0))
+        undo.beginUndoGrouping()
         controller.addTrack(kind: .audio, name: "Another track")
+        undo.endUndoGrouping()
         try #require(controller.activeTimelineTrackID != track.id)
         controller.toggleEditingClip(id: ids[0])
         #expect(controller.selectedEditingClipIDs.isEmpty)

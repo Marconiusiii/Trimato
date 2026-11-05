@@ -252,18 +252,18 @@ struct TrimatoApp: App {
                     ForEach(TimelineMoveDestination.allCases, id: \.self) { destination in
                         Button(destination.title) {
                             guard let controller = projectCommandController,
-                                  let target = controller.selectedTimelineClip else { return }
-                            controller.moveClip(to: destination, targetID: target.id)
+                                  let target = controller.timelineMoveMenuTarget else { return }
+                            controller.moveClip(to: destination, targetID: target)
                         }
-                        .disabled(projectCommandController?.selectedTimelineClip.map { clip in
-                            projectCommandController?.canMoveClip(to: destination, targetID: clip.id) != true
+                        .disabled(projectCommandController?.timelineMoveMenuTarget.map { id in
+                            projectCommandController?.canMoveClip(to: destination, targetID: id) != true
                         } ?? true)
                     }
                 }
-                Button("Move Clip Earlier") { projectCommandController?.moveSelectedClip(by: -1) }
+                Button(projectCommandController?.movingMultipleClips == true ? "Move Clips Earlier" : "Move Clip Earlier") { projectCommandController?.moveSelectedClip(by: -1) }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                     .disabled(projectCommandController?.selectedTimelineClip == nil)
-                Button("Move Clip Later") { projectCommandController?.moveSelectedClip(by: 1) }
+                Button(projectCommandController?.movingMultipleClips == true ? "Move Clips Later" : "Move Clip Later") { projectCommandController?.moveSelectedClip(by: 1) }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                     .disabled(projectCommandController?.selectedTimelineClip == nil)
                 Toggle("Mute Track", isOn: Binding(

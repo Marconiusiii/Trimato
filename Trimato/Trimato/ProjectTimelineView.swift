@@ -348,6 +348,7 @@ struct ProjectTimelineView: View {
                 hasGroupSelection: controller.selectedEditingClipIDs.count > 1,
                 openSelectedClips: openClipsFromMenu,
                 deselectAll: controller.deselectAllEditingClips,
+                movementTitle: controller.movementTitle,
                 toggleClipMovement: controller.toggleClipMovement,
                 moveClip: { destination, id in controller.moveClip(to: destination, targetID: id) },
                 canMoveClip: { destination, id in controller.canMoveClip(to: destination, targetID: id) },
@@ -415,12 +416,12 @@ struct ProjectTimelineView: View {
                     title: clip.displayName,
                     subtitle: nil,
                     accessibilityValue: TimelineAccessibility.clipValue(isCurrent: currentClipID == clip.id,
-                        isSelected: false, isMoving: controller.movingTimelineClipID == clip.id),
+                        isSelected: false, isMoving: controller.movingClipIDs.contains(clip.id)),
                     accessibilityHint: "",
                     isSelected: selectedIDs.contains(clip.id),
                     isTransition: false,
                     sourceMissing: controller.mediaFiles.missingIDs.contains(clip.assetID),
-                    isPickedUp: controller.movingTimelineClipID == clip.id
+                    isPickedUp: controller.movingClipIDs.contains(clip.id)
                 )
             case .transition(let transition):
                 return TimelineCollectionItemModel(
@@ -678,7 +679,7 @@ struct ProjectTimelineView: View {
         Divider()
         Button("Copy Clip") { controller.copyTimelineClip(id: clip.id) }
         Button("Paste Clip After") { controller.pasteCopiedTimelineClip(after: clip.id) }
-        Button(controller.movingTimelineClipID == clip.id ? "Finish Moving Clip" : "Select Clip for Moving") {
+        Button(controller.movementTitle(for: clip.id)) {
             controller.toggleClipMovement(id: clip.id)
         }
         Menu("Move To…") {

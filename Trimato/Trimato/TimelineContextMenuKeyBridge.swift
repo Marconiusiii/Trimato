@@ -420,6 +420,7 @@ struct TimelineCollectionActions {
     var hasGroupSelection = false
     var openSelectedClips: (UUID) -> Void = { _ in }
     var deselectAll: () -> Void = {}
+    var movementTitle: ((UUID) -> String)?
     let toggleClipMovement: (UUID) -> Void
     let moveClip: (TimelineMoveDestination, UUID) -> Void
     let canMoveClip: (TimelineMoveDestination, UUID) -> Bool
@@ -709,7 +710,7 @@ struct TimelineClipsCollection: NSViewRepresentable {
                 menu.addItem(.separator())
                 add("Copy Clip", to: menu) { [weak self] in self?.actions?.copyClip(id) }
                 add("Paste Clip After", to: menu) { [weak self] in self?.actions?.pasteClipAfter(id) }
-                add(movingClipID == id ? "Finish Moving Clip" : "Select Clip for Moving", to: menu) {
+                add(actions?.movementTitle?(id) ?? (movingClipID == id ? "Finish Moving Clip" : "Select Clip for Moving"), to: menu) {
                     [weak self] in self?.actions?.toggleClipMovement(id)
                 }
                 let moveMenu = NSMenu(title: "Move To…")

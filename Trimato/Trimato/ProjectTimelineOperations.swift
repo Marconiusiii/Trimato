@@ -459,9 +459,12 @@ extension TrimatoProject {
     // Unlike an ordered move, a nudge changes only this clip's absolute time
     // (and linked sound for picture). Validate every affected track before commit.
     mutating func nudgeAdditionalTrackClip(id: UUID, byFrames frames: Int) throws {
+        try nudgeTrackClips(ids: [id], byFrames: frames)
+    }
+
+    mutating func nudgeTrackClips(ids: Set<UUID>, byFrames frames: Int) throws {
         guard frames != 0 else { return }
-        guard let sourceTrack = tracks.first(where: { $0.clips.contains { $0.id == id } }),
-              let source = sourceTrack.clips.first(where: { $0.id == id }) else {
+        guard !ids.isEmpty, let sourceTrack = tracks.first(where: { ids.isSubset(of: $0.clips.map(\.id)) }) else {
             throw ProjectTimelineError.clipNotFound
         }
         guard sourceTrack.role == .additional, !sourceTrack.isMagnetic else {
@@ -470,9 +473,10 @@ extension TrimatoProject {
         let rate = format.frameRate ?? 30
         let frameRate = rate.isFinite && rate > 0 ? rate : 30
         let delta = ProjectTime(seconds: Double(frames) / frameRate)
-        var movingIDs: Set<UUID> = [id]
-        if sourceTrack.kind == .video, let linkedID = source.linkedClipID {
-            movingIDs.insert(linkedID)
+        let members = sourceTrack.clips.filter { ids.contains($0.id) }
+        var movingIDs = ids
+        if sourceTrack.kind == .video {
+            movingIDs.formUnion(members.compactMap(\.linkedClipID))
         }
         var candidate = self
         for trackIndex in tracks.indices {
@@ -501,7 +505,8 @@ extension TrimatoProject {
                 candidate.tracks[trackIndex].clips[clipIndex] = positioned
             }
         }
-        if sourceTrack.kind == .audio, source.linkedClipID != nil {
+        for source in members where sourceTrack.kind == .audio && source.linkedClipID != nil {
+            let id = source.id
             candidate.disconnectLinkedClip(id)
             if let trackIndex = candidate.tracks.firstIndex(where: { $0.id == sourceTrack.id }),
                let clipIndex = candidate.tracks[trackIndex].clips.firstIndex(where: { $0.id == id }) {
@@ -650,49 +655,57 @@ extension TrimatoProject {
 
     // Commit only after transition and linked-track validation succeeds.
     mutating func moveTrackClip(id sourceID: UUID, to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID? = nil, playhead: ProjectTime? = nil) throws {
+        try moveTrackClips(ids: [sourceID], to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: playhead)
+    }
+
+    mutating func moveTrackClips(ids: Set<UUID>, to destination: TimelineMoveDestination, targetID: UUID,
+                                 destinationTrackID: UUID? = nil, playhead: ProjectTime? = nil) throws {
         var candidate = self
-        try candidate.performTrackMove(id: sourceID, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: playhead)
+        try candidate.performTrackMove(ids: ids, to: destination, targetID: targetID, destinationTrackID: destinationTrackID, playhead: playhead)
         self = candidate
     }
 
-    private mutating func performTrackMove(id sourceID: UUID, to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID?, playhead: ProjectTime?) throws {
+    private mutating func performTrackMove(ids: Set<UUID>, to destination: TimelineMoveDestination, targetID: UUID, destinationTrackID: UUID?, playhead: ProjectTime?) throws {
         ensureTrackModel()
-        guard let sourceIndex = tracks.firstIndex(where: { $0.clips.contains { $0.id == sourceID } }),
+        guard !ids.isEmpty, let sourceIndex = tracks.firstIndex(where: { ids.isSubset(of: $0.clips.map(\.id)) }),
               let targetIndex = tracks.firstIndex(where: { track in
                   if let destinationTrackID, destination == .start || destination == .end || destination == .playhead { return track.id == destinationTrackID }
                   return track.clips.contains { $0.id == targetID }
-              }) else {
-            throw ProjectTimelineError.clipNotFound
-        }
-        guard tracks[sourceIndex].kind == tracks[targetIndex].kind else {
-            throw ProjectTimelineError.incompatibleTrackKind
-        }
-        if sourceID == targetID && (destination == .before || destination == .after) { return }
+              }) else { throw ProjectTimelineError.clipNotFound }
+        guard tracks[sourceIndex].kind == tracks[targetIndex].kind else { throw ProjectTimelineError.incompatibleTrackKind }
+        if ids.contains(targetID) && (destination == .before || destination == .after) { return }
         let oldTracks = tracks
         let sourceOrder = tracks[sourceIndex].sortedClips
-        guard let clip = sourceOrder.first(where: { $0.id == sourceID }) else { throw ProjectTimelineError.clipNotFound }
-        var remaining = sourceOrder.filter { $0.id != sourceID }
+        let members = sourceOrder.filter { ids.contains($0.id) }
+        guard let first = members.first, let last = members.last else { throw ProjectTimelineError.clipNotFound }
+        var remaining = sourceOrder.filter { !ids.contains($0.id) }
+        if sourceIndex != targetIndex && tracks[sourceIndex].isMagnetic {
+            for index in remaining.indices {
+                let start = remaining[index].timelineStart
+                let removed = members.filter { $0.timelineEnd <= start }.reduce(ProjectTime.zero) { $0 + $1.duration }
+                remaining[index].timelineStart = start - removed
+            }
+        }
         if !tracks[targetIndex].isMagnetic {
-            var placed = clip
-            let neighbors = tracks[targetIndex].clips.filter { $0.id != sourceID }
+            let neighbors = tracks[targetIndex].clips.filter { !ids.contains($0.id) }
+            let start: ProjectTime
             switch destination {
-            case .start: placed.timelineStart = .zero
-            case .end: placed.timelineStart = neighbors.map(\.timelineEnd).max() ?? .zero
+            case .start: start = .zero
+            case .end: start = neighbors.map(\.timelineEnd).max() ?? .zero
             case .playhead:
                 guard let playhead else { throw ProjectTimelineError.invalidPlayhead }
-                placed.timelineStart = playhead
+                start = playhead
             case .before, .after:
                 guard let target = neighbors.first(where: { $0.id == targetID }) else { throw ProjectTimelineError.clipNotFound }
-                placed.timelineStart = destination == .before ? target.timelineStart - clip.duration : target.timelineEnd
+                start = destination == .before ? target.timelineStart - (last.timelineEnd - first.timelineStart) : target.timelineEnd
             }
-            try validateAbsolutePlacement(placed, on: tracks[targetIndex], excluding: [sourceID])
-            if sourceIndex != targetIndex && tracks[sourceIndex].isMagnetic {
-                for index in remaining.indices where tracks[sourceIndex].isMagnetic && remaining[index].timelineStart >= clip.timelineEnd {
-                    remaining[index].timelineStart = remaining[index].timelineStart - clip.duration
-                }
-            }
+            let delta = start - first.timelineStart
             tracks[sourceIndex].clips = remaining
-            tracks[targetIndex].clips.append(placed)
+            for var clip in members {
+                clip.timelineStart = clip.timelineStart + delta
+                try validateAbsolutePlacement(clip, on: tracks[targetIndex])
+                tracks[targetIndex].clips.append(clip)
+            }
             try finishTrackPositionChanges(from: oldTracks, movingVideo: tracks[sourceIndex].kind == .video)
             return
         }
@@ -707,18 +720,13 @@ extension TrimatoProject {
             guard let index = destinationOrder.firstIndex(where: { $0.id == targetID }) else { throw ProjectTimelineError.clipNotFound }
             insertion = index + (destination == .after ? 1 : 0)
         }
-        destinationOrder.insert(clip, at: insertion)
-        if sourceIndex == targetIndex && destinationOrder.map(\.id) == sourceOrder.map(\.id) { return }
-
-        if sourceIndex == targetIndex {
-            tracks[sourceIndex].clips = arranged(destinationOrder, preservingGapsOf: sourceOrder)
-        } else {
-            for index in remaining.indices where tracks[sourceIndex].isMagnetic && remaining[index].timelineStart >= clip.timelineEnd {
-                remaining[index].timelineStart = remaining[index].timelineStart - clip.duration
-            }
-            tracks[sourceIndex].clips = remaining
-            tracks[targetIndex].clips = arranged(destinationOrder, preservingGapsOf: oldTracks[targetIndex].sortedClips)
-        }
+        destinationOrder.insert(contentsOf: members, at: insertion)
+        if sourceIndex == targetIndex && destinationOrder == sourceOrder && members.count == 1 { return }
+        if sourceIndex != targetIndex { tracks[sourceIndex].clips = remaining }
+        var joined = Set(members.dropFirst().map(\.id))
+        if members.count > 1 && destination == .after { joined.insert(first.id) }
+        if members.count > 1 && destination == .before { joined.insert(targetID) }
+        tracks[targetIndex].clips = arranged(destinationOrder, preservingGapsOf: oldTracks[targetIndex].sortedClips, joined: joined)
 
         try finishTrackPositionChanges(from: oldTracks, movingVideo: tracks[sourceIndex].kind == .video)
     }
@@ -779,14 +787,14 @@ extension TrimatoProject {
         synchronizeTracksToLegacyTimeline()
     }
 
-    private func arranged(_ clips: [TimelineClip], preservingGapsOf original: [TimelineClip]) -> [TimelineClip] {
+    private func arranged(_ clips: [TimelineClip], preservingGapsOf original: [TimelineClip], joined: Set<UUID> = []) -> [TimelineClip] {
         var result = clips
         let gaps = zip(original, original.dropFirst()).map { max($1.timelineStart - $0.timelineEnd, .zero) }
         var cursor = original.first?.timelineStart ?? .zero
         for index in result.indices {
             result[index].timelineStart = cursor
             cursor = cursor + result[index].duration
-            if index < gaps.count { cursor = cursor + gaps[index] }
+            if index < gaps.count && index + 1 < result.count && !joined.contains(result[index + 1].id) { cursor = cursor + gaps[index] }
         }
         return result
     }

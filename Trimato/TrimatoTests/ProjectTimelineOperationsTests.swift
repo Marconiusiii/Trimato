@@ -3,6 +3,100 @@ import Testing
 @testable import Trimato
 
 struct ProjectTimelineOperationsTests {
+    @Test func selectedClipsKeepTheirSpacingWithMagneticOff() throws {
+        var project = TrimatoProject()
+        let asset = fixtureAsset(name: "Picture", duration: 2)
+        project.media = [asset]
+        let track = project.createTrack(kind: .video, name: "Video 2")
+        try project.setTrackMagnetic(id: track, enabled: false)
+        let a = try project.append(asset: asset, toTrack: track)
+        let b = try project.append(asset: asset, toTrack: track)
+        let c = try project.append(asset: asset, toTrack: track)
+        try project.moveTrackClip(id: c, to: .playhead, targetID: c, playhead: ProjectTime(seconds: 12))
+        try project.moveTrackClip(id: a, to: .playhead, targetID: a, playhead: ProjectTime(seconds: 5))
+        let originalB = project.timelineClip(id: b)
+        try project.moveTrackClips(ids: [c, a], to: .playhead, targetID: c, playhead: ProjectTime(seconds: 20))
+        #expect(project.timelineClip(id: a)?.timelineStart == ProjectTime(seconds: 20))
+        #expect(project.timelineClip(id: c)?.timelineStart == ProjectTime(seconds: 27))
+        try project.nudgeTrackClips(ids: [c, a], byFrames: -1)
+        let frame = ProjectTime(seconds: 1 / 30.0)
+        #expect(project.timelineClip(id: a)?.timelineStart == ProjectTime(seconds: 20) - frame)
+        #expect(project.timelineClip(id: c)?.timelineStart == ProjectTime(seconds: 27) - frame)
+        #expect(project.timelineClip(id: b) == originalB)
+        let blocker = try project.append(asset: asset, toTrack: track)
+        try project.moveTrackClip(id: blocker, to: .playhead, targetID: blocker, playhead: ProjectTime(seconds: 31))
+        let baseline = project
+        #expect(throws: ProjectTimelineError.self) {
+            try project.moveTrackClips(ids: [a, c], to: .playhead, targetID: c, playhead: ProjectTime(seconds: 24))
+        }
+        #expect(project == baseline)
+        #expect(throws: ProjectTimelineError.self) {
+            try project.moveTrackClips(ids: [a, c], to: .playhead, targetID: a, playhead: ProjectTime(seconds: 2))
+        }
+        #expect(project == baseline)
+    }
+
+    @Test @MainActor func movingToPlayheadAndNudgingFromLaterSelectionUsesEarliestClip() throws {
+        var project = TrimatoProject()
+        let asset = fixtureAsset(name: "Take", duration: 2)
+        project.media = [asset]
+        let track = project.createTrack(kind: .video, name: "Video 2")
+        try project.setTrackMagnetic(id: track, enabled: false)
+        let ids = try (0..<3).map { _ in try project.append(asset: asset, toTrack: track) }
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        controller.activeTimelineTrackID = track
+        controller.toggleEditingClip(id: ids[2])
+        controller.toggleEditingClip(id: ids[0])
+        controller.timelinePlayhead = ProjectTime(seconds: 8)
+        controller.moveClip(to: .playhead, targetID: ids[2])
+        let placed = controller.project
+        #expect(placed.timelineClip(id: ids[0])?.timelineStart == ProjectTime(seconds: 8))
+        #expect(placed.timelineClip(id: ids[2])?.timelineStart == ProjectTime(seconds: 12))
+        controller.beginClipMovement(id: ids[2])
+        controller.moveFocusedTimelineClip(id: ids[2], by: 1)
+        #expect(controller.project == placed)
+        controller.finishClipMovement()
+        let frame = ProjectTime(seconds: 1 / 30.0)
+        #expect(controller.project.timelineClip(id: ids[0])?.timelineStart == ProjectTime(seconds: 8) + frame)
+        #expect(controller.project.timelineClip(id: ids[2])?.timelineStart == ProjectTime(seconds: 12) + frame)
+        #expect(controller.project.timelineClip(id: ids[1]) == project.timelineClip(id: ids[1]))
+    }
+
+    @Test @MainActor func liftedGroupSurvivesSwitchToAnEmptyCompatibleTrack() throws {
+        var project = TrimatoProject()
+        let asset = fixtureAsset(name: "Picture", duration: 2)
+        project.media = [asset]
+        let source = project.createTrack(kind: .video, name: "Source")
+        let ids = try (0..<4).map { _ in try project.append(asset: asset, toTrack: source) }
+        let destination = project.createTrack(kind: .video, name: "Video 2")
+        let controller = ProjectController(document: ProjectDocument(project: project))
+        controller.activeTimelineTrackID = source
+        controller.toggleEditingClip(id: ids[0])
+        controller.toggleEditingClip(id: ids[2])
+        controller.beginClipMovement(id: ids[2])
+        controller.activeTimelineTrackID = destination
+        controller.selection = .project
+        let target = try #require(controller.timelineMoveMenuTarget)
+        #expect(controller.canMoveClip(to: .start, targetID: target))
+        controller.moveClip(to: .start, targetID: target)
+        #expect(controller.project.track(id: destination)?.sortedClips.map(\.id) == [ids[0], ids[2]])
+        #expect(controller.selectedEditingClipIDs == [ids[0], ids[2]])
+    }
+
+    @Test func magneticGroupCarriesLinkedAudioWithEachVideoClip() throws {
+        var project = TrimatoProject()
+        let asset = fixtureAsset(name: "Take", duration: 2)
+        project.media = [asset]
+        let ids = try (0..<4).map { _ in try project.append(asset: asset) }
+        try project.moveTrackClips(ids: [ids[2], ids[0]], to: .after, targetID: ids[3])
+        for (index, id) in [ids[1], ids[3], ids[0], ids[2]].enumerated() {
+            let video = try #require(project.timelineClip(id: id))
+            let audioID = try #require(video.linkedClipID)
+            #expect(video.timelineStart == ProjectTime(seconds: Double(index * 2)))
+            #expect(project.timelineClip(id: audioID)?.timelineStart == video.timelineStart)
+        }
+    }
+
     @Test @MainActor func transitionDeleteCommandRequestsConfirmationBeforeChangingTheProject() {
         var project = TrimatoProject()
         let transition = TimelineTransition(trackID: UUID(), edge: .between,
