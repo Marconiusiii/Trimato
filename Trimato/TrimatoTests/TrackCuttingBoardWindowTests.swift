@@ -602,7 +602,21 @@ struct TrackCuttingBoardWindowTests {
         for _ in 0..<100 where announcements.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(announcements == ["Trimmed 1 pause. Removed \(trimmed) seconds."])
         #expect(controller.project.duration < project.duration)
+        registry.close(for: controller)
+        let editorPlayer = ProjectPlayerViewModel()
+        controller.installProjectPlayer(editorPlayer)
+        editorPlayer.prepare(project: controller.project, mediaURLs: controller.resolvedMediaURLs())
+        defer { editorPlayer.stopMixerPlayback() }
+        for _ in 0..<500 where !editorPlayer.canControlPlayback { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(editorPlayer.canControlPlayback)
+        editorPlayer.togglePlayback()
+        for _ in 0..<100 where !editorPlayer.isPlaying { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(editorPlayer.isPlaying)
+        var undoMessages: [String] = []
+        let observer = UndoAnnouncements(manager: undo) { undoMessages.append(String($0.characters)) }
+        defer { withExtendedLifetime(observer) {} }
         undo.undo()
+        #expect(undoMessages == ["Undid Trim Track Silences."])
         #expect(controller.project == project)
     }
 

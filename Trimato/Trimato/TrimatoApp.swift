@@ -420,6 +420,7 @@ private final class TrimatoApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = UndoAnnouncements.shared
         documents.refreshRecentProjects()
         projectCommandMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // AppKit invokes local event monitors synchronously on the main thread.

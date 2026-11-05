@@ -891,11 +891,17 @@ final class VideoPlayerViewModel: ObservableObject {
     private func restoreClipEdit(_ snapshot: ClipEditSnapshot, undoManager: UndoManager?, actionName: String = "Trim Silences") {
         guard let source = mediaSource, source.originalURL == snapshot.sourceURL,
               silenceEditGeneration == snapshot.generation,
-              let current = editTimeline, let basePlaybackAsset else { return }
+              let current = editTimeline, let basePlaybackAsset else {
+            UndoAnnouncements.shared.skipConfirmation(for: undoManager)
+            return
+        }
         let previous = ClipEditSnapshot(timeline: current, asset: basePlaybackAsset,
             inMarker: inMarker, outMarker: outMarker, time: effectivePlayheadTime, sourceURL: source.originalURL, generation: silenceEditGeneration)
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] target in
-            guard target.editTimeline == snapshot.timeline else { return }
+            guard target.editTimeline == snapshot.timeline else {
+                UndoAnnouncements.shared.skipConfirmation(for: undoManager)
+                return
+            }
             target.restoreClipEdit(previous, undoManager: undoManager, actionName: actionName)
         }
         undoManager?.setActionName(actionName)
@@ -919,7 +925,7 @@ final class VideoPlayerViewModel: ObservableObject {
         currentFrame = JumpToTimeInput.frameNumber(seconds: currentTime, rate: effectiveFeedbackFrameRate)
         displayTimecode = Self.formatTimecode(snapshot.time)
         refreshAccessibilityTimecode()
-        announce("Clip edit updated")
+        if undoManager?.isUndoing != true { announce("Clip edit updated") }
     }
 
     func deleteSelection() {
