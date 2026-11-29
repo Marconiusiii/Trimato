@@ -175,9 +175,48 @@ import Darwin
         print("PASS: opening without an Editor view, deferred preparation, empty project, command handoff, repeat appearance, offline failure, cancellation, and later rebuilds")
     }
 
+    @MainActor static func verifySourceImageReturn() {
+        let image = MediaAssetRecord(name: "Image fixture", originalPath: "", duration: ProjectTime(seconds: 5),
+            naturalWidth: 64, naturalHeight: 64, frameRate: nil, hasAudio: false, sourceEdit: [],
+            image: ImageAppearance())
+        var otherImage = image
+        otherImage.id = UUID()
+        var project = TrimatoProject()
+        project.media = [otherImage, image]
+        let document = ProjectDocument(project: project)
+        let controller = ProjectController(document: document)
+        let origin = ClipEditorSourceImageReturn(assetID: image.id, navigation: controller.workspaceNavigation)
+        verify(!origin.finishIfReady(in: controller, windowReady: false), "Inactive project consumed the image return")
+        verify(controller.projectSourceFocusRequest.revision == 0, "Image focus returned before the window was ready")
+        verify(origin.finishIfReady(in: controller, windowReady: true), "Ready project did not consume the image return")
+        let request = controller.projectSourceFocusRequest
+        verify(request.revision == 1 && request.target == .asset(image.id), "Return did not request the originating image")
+        verify(origin.finishIfReady(in: controller, windowReady: true) && controller.projectSourceFocusRequest == request,
+               "Repeated window readiness requested image focus twice")
+        verify(controller.project == project, "Returning focus modified the project")
+
+        for pane in [WorkspacePane.project, .editor, .timeline] {
+            let waiting = ClipEditorSourceImageReturn(assetID: image.id, navigation: controller.workspaceNavigation)
+            verify(!waiting.finishIfReady(in: controller, windowReady: false), "Unavailable window consumed a waiting return")
+            controller.beginWorkspaceNavigation(pane)
+            let newerNavigation = controller.workspaceNavigation
+            verify(waiting.finishIfReady(in: controller, windowReady: true), "Superseded image return remained pending")
+            verify(controller.projectSourceFocusRequest == request && controller.workspaceNavigation == newerNavigation,
+                   "Delayed image return overrode newer pane navigation")
+        }
+
+        let removed = ClipEditorSourceImageReturn(assetID: image.id, navigation: controller.workspaceNavigation)
+        project.media.removeAll { $0.id == image.id }
+        document.reinstateDiscardedProject(project)
+        verify(removed.finishIfReady(in: controller, windowReady: true), "Removed image left a focus return pending")
+        verify(controller.projectSourceFocusRequest == request, "Return issued a focus request for a missing image")
+        print("PASS: image return waits for the project window, targets its source row, and yields to newer pane navigation")
+    }
+
     @MainActor static func main() async throws {
         verify(NSApp == nil, "Must not create an application")
         verifyEntryLifecycle()
+        verifySourceImageReturn()
         try await verifyPopulatedPreparation()
         await verifyProjectOpening()
         verify(WorkspacePane.allCases.map(\.title) == ["Project Source", "Editor", "Timeline", "Tool Pane"], "Window menu names")

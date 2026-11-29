@@ -583,17 +583,39 @@ final class ClipPlacementCommandContext: ObservableObject {
     }
 }
 
+struct ClipEditorSourceImageReturn {
+    let assetID: UUID
+    let navigation: WorkspaceFocusRequest
+
+    @MainActor
+    func finishIfReady(in controller: ProjectController, windowReady: Bool) -> Bool {
+        // A newer navigation request supersedes a return that was still waiting.
+        guard controller.workspaceNavigation == navigation,
+              controller.project.asset(id: assetID)?.image != nil else { return true }
+        guard windowReady else { return false }
+        controller.requestProjectSourceFocus(to: .asset(assetID))
+        return true
+    }
+}
+
 @MainActor
 final class ClipEditorWindowCoordinator: ObservableObject {
     private let controller: ProjectController
     private var windows: [EditorSelection: ClipEditorWindowController] = [:]
-    private final class TimelineOrigin {
-        let clipID: UUID
+    private final class Origin {
+        enum Destination {
+            case timelineClip(UUID)
+            case sourceImage(ClipEditorSourceImageReturn)
+        }
+        let destination: Destination
         weak var window: NSWindow?
-        init(clipID: UUID, window: NSWindow) { self.clipID = clipID; self.window = window }
+        init(_ destination: Destination, window: NSWindow) {
+            self.destination = destination
+            self.window = window
+        }
     }
-    private var timelineOrigins: [EditorSelection: TimelineOrigin] = [:]
-    private var pendingTimelineReturn: TimelineOrigin?
+    private var origins: [EditorSelection: Origin] = [:]
+    private var pendingReturn: Origin?
     private var closingAll = false
 
     init(controller: ProjectController) {
@@ -601,26 +623,47 @@ final class ClipEditorWindowCoordinator: ObservableObject {
     }
 
     func open(_ editSelection: EditorSelection) {
-        timelineOrigins[editSelection] = nil
-        pendingTimelineReturn = nil
+        origins[editSelection] = nil
+        pendingReturn = nil
+        openEditor(editSelection)
+    }
+
+    func openFromProjectSource(_ editSelection: EditorSelection) {
+        guard case .asset(let id) = editSelection,
+              controller.project.asset(id: id)?.image != nil,
+              let window = controller.projectSaveCoordinator?.attachedWindow,
+              window === NSApp.keyWindow else {
+            open(editSelection)
+            return
+        }
+        pendingReturn = nil
+        let source = ClipEditorSourceImageReturn(assetID: id, navigation: controller.workspaceNavigation)
+        origins[editSelection] = Origin(.sourceImage(source), window: window)
         openEditor(editSelection)
     }
 
     func openFromTimeline(_ editSelection: EditorSelection) {
-        pendingTimelineReturn = nil
+        pendingReturn = nil
         if case .timelineClip(let id) = editSelection, let window = NSApp.keyWindow {
-            timelineOrigins[editSelection] = TimelineOrigin(clipID: id, window: window)
+            origins[editSelection] = Origin(.timelineClip(id), window: window)
         }
         openEditor(editSelection)
     }
 
-    func restorePendingTimelineFocus(in window: NSWindow?) {
-        guard let origin = pendingTimelineReturn, let window,
-              origin.window === window, window.isKeyWindow,
-              window.attachedSheet == nil, controller.acceptsWorkspaceCommands,
-              !closingAll else { return }
-        pendingTimelineReturn = nil
-        controller.restoreTimelineClipAfterEditing(id: origin.clipID)
+    func restorePendingProjectFocus(in window: NSWindow?) {
+        guard let origin = pendingReturn, let window,
+              origin.window === window, !closingAll else { return }
+        let windowReady = window.isKeyWindow && window.attachedSheet == nil && controller.acceptsWorkspaceCommands
+        switch origin.destination {
+        case .timelineClip(let id):
+            guard windowReady else { return }
+            pendingReturn = nil
+            controller.restoreTimelineClipAfterEditing(id: id)
+        case .sourceImage(let source):
+            if source.finishIfReady(in: controller, windowReady: windowReady) {
+                pendingReturn = nil
+            }
+        }
     }
 
     private func openEditor(_ editSelection: EditorSelection) {
@@ -660,13 +703,13 @@ final class ClipEditorWindowCoordinator: ObservableObject {
             }
             #endif
             guard let self else { return }
-            let origin = timelineOrigins.removeValue(forKey: editSelection)
+            let origin = origins.removeValue(forKey: editSelection)
             windows[editSelection] = nil
             if !closingAll, let origin {
-                pendingTimelineReturn = origin
+                pendingReturn = origin
                 Task { @MainActor [weak self, weak origin] in
-                    guard let self, let origin, pendingTimelineReturn === origin else { return }
-                    restorePendingTimelineFocus(in: origin.window)
+                    guard let self, let origin, pendingReturn === origin else { return }
+                    restorePendingProjectFocus(in: origin.window)
                 }
             }
         }
@@ -676,7 +719,7 @@ final class ClipEditorWindowCoordinator: ObservableObject {
 
     func requestCloseAll(completion: @escaping (Bool) -> Void) {
         closingAll = true
-        pendingTimelineReturn = nil
+        pendingReturn = nil
         close(Array(windows.values), at: 0) { [weak self] result in
             self?.closingAll = false
             completion(result)

@@ -62,7 +62,7 @@ struct EditorWorkspaceView: View {
                 projectWindowSaveCoordinator.onWindowBecameKey { [weak controller, weak clipEditorWindows, weak projectWindowSaveCoordinator] in
                     guard let controller else { return }
                     ExternalMediaOpenCoordinator.shared.activate(controller: controller)
-                    clipEditorWindows?.restorePendingTimelineFocus(in: projectWindowSaveCoordinator?.attachedWindow)
+                    clipEditorWindows?.restorePendingProjectFocus(in: projectWindowSaveCoordinator?.attachedWindow)
                 }
                 projectWindowSaveCoordinator.onLastProjectWindowWillClose {
                     openWindow(id: "project-launcher")
@@ -322,7 +322,7 @@ struct EditorWorkspaceView: View {
             MacEditorPane("Project") {
                 ProjectBrowserView(
                     controller: controller,
-                    openClipEditor: clipEditorWindows.open,
+                    openClipEditor: clipEditorWindows.openFromProjectSource,
                     workspacePaneLinks: workspacePaneLinks,
                     initialImportFocusRequest: initialImportFocusRequest
                 )
