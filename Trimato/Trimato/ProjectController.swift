@@ -691,21 +691,32 @@ final class ProjectController: ObservableObject {
         }
     }
 
+    nonisolated static func validatedRelinkReplacement(_ candidate: MediaAssetRecord, for asset: MediaAssetRecord,
+                                                       requiredEnd: ProjectTime) throws -> MediaAssetRecord {
+        var replacement = candidate
+        if asset.image != nil {
+            guard replacement.image != nil else {
+                throw MediaSourceError.unreadable("Choose a JPEG, PNG, or HEIF image to relink this source.")
+            }
+            replacement.image = asset.image
+            replacement.duration = asset.duration
+            return replacement
+        }
+        guard replacement.image == nil, (!asset.hasVideo || replacement.hasVideo),
+              (!asset.hasAudio || replacement.hasAudio), replacement.duration >= requiredEnd else {
+            throw QuitDraftError(message: "Choose media with the audio and video required by this source and enough duration for its existing edits.")
+        }
+        return replacement
+    }
+
     private func relink(_ asset: MediaAssetRecord, to url: URL) {
         isRelinkingMedia = true
         Task { @MainActor in
             defer { isRelinkingMedia = false }
             do {
-                var replacement = try await ProjectImportCoordinator.importAsset(at: url)
-                if asset.image != nil {
-                    guard replacement.image != nil else { throw MediaSourceError.unreadable("Choose a JPEG, PNG, or HEIF image to relink this source.") }
-                    replacement.image = asset.image
-                    replacement.duration = max(asset.duration, MediaFileAccess.requiredEnd(for: asset.id, in: project))
-                }
-                guard (!asset.hasVideo || replacement.hasVideo), (!asset.hasAudio || replacement.hasAudio),
-                      replacement.duration >= MediaFileAccess.requiredEnd(for: asset.id, in: project) else {
-                    throw QuitDraftError(message: "Choose media with the audio and video required by this source and enough duration for its existing edits.")
-                }
+                let candidate = try await ProjectImportCoordinator.importAsset(at: url)
+                var replacement = try Self.validatedRelinkReplacement(candidate, for: asset,
+                    requiredEnd: MediaFileAccess.requiredEnd(for: asset.id, in: project))
                 let previousProxyCacheKey = asset.proxyCacheKey
                 replacement.id = asset.id
                 replacement.recordingPurpose = asset.recordingPurpose
@@ -2880,15 +2891,23 @@ final class ProjectController: ObservableObject {
         trackKind: TimelineTrackKind,
         trackName requestedTrackName: String,
         audioSettings: AudioClipSettings?,
-        filters: [ClipFilter] = []
+        filters: [ClipFilter] = [],
+        imageSettings: ImageAppearance? = nil,
+        announcesConfirmation: Bool = true
     ) throws -> (trackID: UUID, clipID: UUID) {
-        guard let asset = asset(for: editSelection) else {
+        guard var asset = asset(for: editSelection) else {
             throw ProjectTimelineError.sourceAssetNotFound
         }
         guard !segments.isEmpty else { throw ProjectTimelineError.emptyIncomingClip }
         guard (trackKind == .video && asset.hasVideo) ||
                 (trackKind == .audio && asset.hasAudio) else {
             throw ProjectTimelineError.incompatibleTrackKind
+        }
+
+        if let imageSettings {
+            guard asset.image != nil, trackKind == .video else { throw ProjectTimelineError.incompatibleTrackKind }
+            asset.image = imageSettings
+            asset.duration = segments.map { $0.sourceRange.end }.max() ?? .zero
         }
 
         let trackName = requestedTrackName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2936,7 +2955,7 @@ final class ProjectController: ObservableObject {
         activeTimelineTrackID = trackID
         selection = .timelineClip(clipID)
         advanceAfterInsertion(placement, clipID: clipID)
-        announce("\(placement.confirmation) to \(trackName)")
+        if announcesConfirmation { announce("\(placement.confirmation) to \(trackName)") }
         return (trackID, clipID)
     }
 

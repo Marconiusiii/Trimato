@@ -581,7 +581,7 @@ struct SourceClipEditorView: View {
 
 }
 
-private struct AddToTrackView: View {
+struct AddToTrackView: View {
     @ObservedObject var commandContext: ClipPlacementCommandContext
     let action: PlacementAction
     let heading: String
@@ -592,6 +592,7 @@ private struct AddToTrackView: View {
     let addToTrack: (UUID) -> Void
     let createTrackAndAdd: (TimelineTrackKind, String) -> Void
     let cancel: () -> Void
+    var initialTrackID: UUID? = nil
 
     @State private var selectedTrackID: UUID?
     @State private var newTrackName = ""
@@ -616,10 +617,12 @@ private struct AddToTrackView: View {
             }
 
             HStack {
-                Button("Create Audio Track and \(action.newTrackButtonTitle(audioOnly: audioOnly))") {
-                    createTrackAndAdd(.audio, newTrackName)
-                }
+                if commandContext.imageDraft == nil {
+                    Button("Create Audio Track and \(action.newTrackButtonTitle(audioOnly: audioOnly))") {
+                        createTrackAndAdd(.audio, newTrackName)
+                    }
                     .disabled(!canCreateAudioTrack)
+                }
                 if !audioOnly {
                     Button("Create Video Track and \(action.newTrackButtonTitle(audioOnly: false))") {
                         createTrackAndAdd(.video, newTrackName)
@@ -645,7 +648,7 @@ private struct AddToTrackView: View {
         }
         .padding(20)
         .frame(width: 420)
-        .onAppear { selectedTrackID = tracks.first?.id }
+        .onAppear { selectedTrackID = initialTrackID ?? tracks.first?.id }
     }
 }
 

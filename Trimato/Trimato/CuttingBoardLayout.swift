@@ -40,6 +40,7 @@ struct CuttingBoardPlaybackControls: View {
     let togglePlayback: () -> Void
     let skipForward: () -> Void
     let stepForward: () -> Void
+    var showsRangeControl = true
 
     var body: some View {
         GroupBox {
@@ -87,10 +88,12 @@ struct CuttingBoardPlaybackControls: View {
                 .foregroundStyle(EditorTheme.accent(for: accentChoice))
                 .disabled(!enabled)
                 .padding(.bottom, 8)
-                Toggle("Play In–Out Range", isOn: $playsRange)
-                    .toggleStyle(.checkbox)
-                    .disabled(!canPlayRange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if showsRangeControl {
+                    Toggle("Play In–Out Range", isOn: $playsRange)
+                        .toggleStyle(.checkbox)
+                        .disabled(!canPlayRange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(.top, 4)
         } label: {

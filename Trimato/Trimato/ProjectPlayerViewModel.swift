@@ -270,12 +270,22 @@ final class ProjectPlayerViewModel: ObservableObject {
         hasPreparedItem
     }
     var duration: ProjectTime { projectDuration }
-    var playbackFraction: Double {
-        guard projectDuration > .zero else { return 0 }
-        return min(max(currentTime.seconds / projectDuration.seconds, 0), 1)
+    private var playbackPreviewRange: ProjectTimeRange?
+    private var playbackStart: ProjectTime { playbackPreviewRange?.start ?? .zero }
+    private var playbackEnd: ProjectTime { playbackPreviewRange?.end ?? projectDuration }
+
+    func time(atPlaybackFraction fraction: Double) -> ProjectTime {
+        playbackStart + ProjectTime(seconds: min(max(fraction, 0), 1) * (playbackEnd - playbackStart).seconds)
     }
+
+    func playbackFraction(at time: ProjectTime) -> Double {
+        let duration = playbackEnd - playbackStart
+        guard duration.isPositive else { return 0 }
+        return min(max((time - playbackStart).seconds / duration.seconds, 0), 1)
+    }
+    var playbackFraction: Double { playbackFraction(at: currentTime) }
     var playbackFractionStep: Double {
-        Self.playbackFractionStep(duration: projectDuration, frameRate: projectFrameRate)
+        Self.playbackFractionStep(duration: playbackEnd - playbackStart, frameRate: projectFrameRate)
     }
     var inMarkerDisplay: String { inMarker.map { ProjectTimecodeFormatter.string($0) } ?? "Not set" }
     var outMarkerDisplay: String { outMarker.map { ProjectTimecodeFormatter.string($0) } ?? "Not set" }
@@ -540,10 +550,12 @@ final class ProjectPlayerViewModel: ObservableObject {
     func prepare(
         project: TrimatoProject,
         mediaURLs: [UUID: URL],
-        initialTime: ProjectTime = .zero
+        initialTime: ProjectTime = .zero,
+        previewRange: ProjectTimeRange? = nil
     ) {
         preparationRequestTask?.cancel()
         preparationRequestTask = nil
+        playbackPreviewRange = previewRange
         startPreparation(project: project, mediaURLs: mediaURLs, initialTime: initialTime)
     }
 
@@ -935,7 +947,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     private func updateCuttingBoardPlaybackBounds() {
         if playsCuttingBoardRange && exportRange == nil { playsCuttingBoardRange = false }
-        let range = playsCuttingBoardRange ? exportRange : nil
+        let range = playbackPreviewRange ?? (playsCuttingBoardRange ? exportRange : nil)
         player.currentItem?.forwardPlaybackEndTime = range?.end.cmTime ?? .invalid
         player.currentItem?.reversePlaybackEndTime = range?.start.cmTime ?? .invalid
     }
@@ -1028,7 +1040,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func togglePlayback() {
         guard canControlPlayback else { return }
-        if playsCuttingBoardRange, !isPlaying, let range = exportRange {
+        if !isPlaying, let range = playbackPreviewRange ?? (playsCuttingBoardRange ? exportRange : nil) {
             let position = player.currentTime().seconds
             if position < range.start.seconds || VideoPlayerViewModel.shouldRestartPlayback(position: position, end: range.end.seconds) {
                 restartMixerPlayback(at: range.start)
@@ -1115,7 +1127,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     private func finishCaptionRangePlayback(at end: ProjectTime, playbackID: UUID) {
         guard captionPlaybackID == playbackID else { return }
-        let finalTime = min(end, projectDuration)
+        let finalTime = min(end, playbackEnd)
         captionPlaybackTask?.cancel()
         captionPlaybackTask = nil
         captionPlaybackEnd = nil
@@ -1175,7 +1187,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     func seek(toFraction fraction: Double) {
         guard projectDuration > .zero else { return }
         cancelFrameStepping()
-        seekPrecisely(to: ProjectTime(seconds: min(max(fraction, 0), 1) * projectDuration.seconds))
+        seekPrecisely(to: time(atPlaybackFraction: fraction))
     }
 
     // Mixer retains its existing display action; Editor opens Jump to Time.
@@ -1304,11 +1316,11 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func goToStart() {
-        navigate(to: .zero)
+        navigate(to: playbackStart)
     }
 
     func goToEnd() {
-        navigate(to: projectDuration)
+        navigate(to: playbackEnd)
     }
 
     func goToVideoEnd() {
@@ -1359,12 +1371,13 @@ final class ProjectPlayerViewModel: ObservableObject {
         isSteppingFrames = true
         jklIndex = 0
         player.pause()
-        let destination = Self.frameStepDestination(
+        let frameDestination = Self.frameStepDestination(
             current: frameStepPosition ?? currentTime,
             duration: projectDuration,
             frameRate: projectFrameRate,
             forward: forward, frames: frames
         )
+        let destination = min(max(frameDestination, playbackStart), playbackEnd)
         frameStepPosition = destination
         updateDisplayedTime(destination)
         frameSeeker.seek(player, to: destination.cmTime) { [weak self] in
@@ -1374,7 +1387,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     private func seekPrecisely(to time: ProjectTime, navigationValue: String? = nil, announcement: String? = nil, completion: ((Bool) -> Void)? = nil) {
         cancelMixerRestart()
-        let bounded = min(max(time, .zero), projectDuration)
+        let bounded = min(max(time, playbackStart), playbackEnd)
         let request = UUID()
         seekRequest = request
         let item = player.currentItem
@@ -1415,7 +1428,8 @@ final class ProjectPlayerViewModel: ObservableObject {
                       announcement: announcement)
     }
 
-    private func updateDisplayedTime(_ time: ProjectTime) {
+    private func updateDisplayedTime(_ requestedTime: ProjectTime) {
+        let time = playbackPreviewRange == nil ? requestedTime : min(max(requestedTime, playbackStart), playbackEnd)
         let changed = currentTime != time
         playbackClock.update(time, frameRate: projectFrameRate)
         if changed { playheadChanged?(time) }
@@ -1445,7 +1459,12 @@ final class ProjectPlayerViewModel: ObservableObject {
                     }
                     mix = copy
                 } else { mix = nil }
-                let samples = try await FrameAudioSamples.read(asset: item.asset, mix: mix, at: target.cmTime)
+                var samples = try await FrameAudioSamples.read(asset: item.asset, mix: mix, at: target.cmTime)
+                if let range = self.playbackPreviewRange {
+                    let seconds = min(0.2, max(0, (range.end - target).seconds))
+                    let sampleCount = Int(seconds * FrameAudioSamples.sampleRate) * FrameAudioSamples.channels
+                    if samples.count > sampleCount { samples.removeSubrange(sampleCount...) }
+                }
                 try Task.checkCancellation()
                 guard self.frameStepPosition == target, self.player.currentItem === item else { return }
                 try self.frameAudioPreview.play(samples, volume: self.player.volume, muted: self.player.isMuted)
@@ -1469,7 +1488,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             guard let self else { return }
             // Buffering time is not audible preview time. Wait for media progress,
             // with a bounded escape if the player cannot advance.
-            let end = min(target + ProjectTime(seconds: 0.2), self.projectDuration)
+            let end = min(target + ProjectTime(seconds: 0.2), self.playbackEnd)
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
             while ProjectTime(self.player.currentTime()) < end, ContinuousClock.now < deadline {
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
@@ -1818,6 +1837,16 @@ final class ProjectPlayerViewModel: ObservableObject {
 
         guard self.keyboardCommandsAreActive?() == true,
               !TimelineKeyboardFocus.isInTimeline else { return event }
+
+        if playbackPreviewRange != nil {
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let arrow = event.keyCode == 123 || event.keyCode == 124
+            let transport = [49, 115, 119].contains(event.keyCode)
+                || ["j", "k", "l", "t"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "")
+            guard (modifiers.isEmpty && (arrow || transport)) || (modifiers == .shift && arrow) else {
+                return event
+            }
+        }
 
         guard self.canControlPlayback else {
             return Self.recognizesEditorKeyboardCommand(

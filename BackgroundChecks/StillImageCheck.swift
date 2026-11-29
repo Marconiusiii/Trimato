@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
     override var isKeyWindow: Bool { simulatesKeyWindow }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        sheetWindow.alphaValue = 0
+        sheetWindow.ignoresMouseEvents = true
+        super.beginSheet(sheetWindow, completionHandler: handler)
+    }
 }
 struct SourceMetadataHost: View {
     @ObservedObject var controller: ProjectController
@@ -43,6 +48,10 @@ struct SourceMetadataHost: View {
         let rotated = try StillImageRenderer.decode(rotatedURL)
         precondition(rotated.extent.width == 32 && rotated.extent.height == 64, "EXIF orientation was lost")
         let source = try await ProjectImportCoordinator.importAsset(at: url)
+        let relinked = try ProjectController.validatedRelinkReplacement(source, for: source,
+            requiredEnd: ProjectTime(seconds: 20))
+        precondition(relinked.duration.seconds == 5 && relinked.image == source.image)
+        print("PASS: relinking an image used for 20 seconds retains its five-second source duration")
         precondition(source.image != nil && source.duration.seconds == 5 && !source.hasAudio && source.hasVideo)
         precondition(source.mediaKind == .image && source.mediaKind.symbol == "photo")
         precondition(MediaSelection.isSupportedMedia(url))
@@ -120,13 +129,14 @@ struct SourceMetadataHost: View {
         }
         // Compare blend output against a known blue layer, not just a nonempty frame.
         var blue = GeneratorDefinition(); blue.kind = .solidColor; blue.color = .blue
-        blue.width = 64; blue.height = 64; blue.duration = ProjectTime(seconds: 0.5)
+        blue.width = 64; blue.height = 64; blue.duration = ProjectTime(seconds: 1)
         let blueSource = blue.assetRecord()
         var blended = reopened
         blended.media.append(blueSource)
         let blueClip = TimelineClip(assetID: blueSource.id, name: "Blue", segments: blueSource.sourceEdit)
         blended.tracks.insert(TimelineTrack(name: "Background", kind: .video, role: .primaryVideo, clips: [blueClip]), at: 0)
         var colors: [ImageAppearance.Blend: [UInt8]] = [:]
+        var afterBlend: [ImageAppearance.Blend: [UInt8]] = [:]
         for blend in [ImageAppearance.Blend.normal, .multiply, .screen] {
             var appearance = ImageAppearance(); appearance.blend = blend
             try blended.updateImage(editing: .timelineClip(clip), settings: appearance, seconds: 0.5)
@@ -137,6 +147,13 @@ struct SourceMetadataHost: View {
             CIContext().render(CIImage(cgImage: frame), toBitmap: &bytes, rowBytes: 4,
                 bounds: CGRect(x: 32, y: 32, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             colors[blend] = bytes
+            let after = try await generator.image(at: CMTime(seconds: 0.75, preferredTimescale: 600)).image
+            CIContext().render(CIImage(cgImage: after), toBitmap: &bytes, rowBytes: 4,
+                bounds: CGRect(x: 32, y: 32, width: 1, height: 1), format: .RGBA8,
+                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            afterBlend[blend] = bytes
+            bytes = colors[blend]!
+
             if blend == .normal, let composition = result.videoComposition {
                 let expected = bytes
                 composition.customVideoCompositorClass = ImageBlendCompositor.self
@@ -149,7 +166,11 @@ struct SourceMetadataHost: View {
             }
             result.temporaryMediaURLs.forEach { try? FileManager.default.removeItem(at: $0) }
         }
-        print("Blend sample values: \(colors)")
+        print("Blend sample values: \(colors); after the image ends: \(afterBlend)")
+        for blend in [ImageAppearance.Blend.multiply, .screen] {
+            precondition(zip(afterBlend[.normal]!, afterBlend[blend]!).allSatisfy { abs(Int($0) - Int($1)) <= 2 },
+                "The opaque background changed color after the blend ended")
+        }
         precondition(Int(colors[.normal]![0]) > Int(colors[.multiply]![0]) + 30)
         precondition(Int(colors[.screen]![2]) > Int(colors[.normal]![2]) + 30)
         print("PASS: actual transparent image blends differ correctly over a video layer")
@@ -192,6 +213,8 @@ struct SourceMetadataHost: View {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(foundImage, "Image source was not available in the native outline")
+        var placementFeedback: [String] = []
+        sourceContext.placementFeedback = { placementFeedback.append($0) }
         let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext).environment(\.accessibilityEnabled, true))
         let board = boardController.view
         board.frame = NSRect(x: 0, y: 0, width: 740, height: 580)
@@ -201,7 +224,11 @@ struct SourceMetadataHost: View {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
         }
         precondition(!containsScrollView(board), "Image Cutting Board contains a scroll area")
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<100 {
+            if sourceContext.imageSourceReady { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(sourceContext.imageSourceReady)
         board.layoutSubtreeIfNeeded()
         precondition(window.contentMinSize.height >= board.fittingSize.height, "Native window minimum does not accommodate the image controls")
         func accessibilityElements(in root: NSView = board) -> [NSObject] {
@@ -225,7 +252,7 @@ struct SourceMetadataHost: View {
         }
         let native = nativeFields(board)
         precondition(native.count == 6)
-        let expectedLabels = ["Duration", "Scale", "Horizontal Offset", "Vertical Offset", "Rotation", "Opacity"]
+        let expectedLabels = ["Duration in Seconds", "Scale", "Horizontal Offset", "Vertical Offset", "Rotation", "Opacity"]
         let labelValues = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXStaticText" }.compactMap { element -> String? in
             let value = read(element, "accessibilityValue")
             return (value as? NSAttributedString)?.string ?? value as? String
@@ -247,7 +274,7 @@ struct SourceMetadataHost: View {
         print("PASS: all six visible labels and the native keyboard field order match the linear layout")
 
         let entries = ["2.75", "125.5", "-12.25", "18.75", "45.25", "63.5"]
-        let units = [" s", "%", "%", "%", "°", "%"]
+        let units = ["", "%", "%", "%", "°", "%"]
         for includesUnit in [false, true] {
             for (index, number) in entries.enumerated() {
                 let entry = number + (includesUnit ? units[index] : "")
@@ -273,7 +300,7 @@ struct SourceMetadataHost: View {
                 }
                 precondition(abs(actual - Double(number)!) < 0.00001, "Typed value did not reach image settings: \(entry), got \(actual)")
                 let displayed = field.stringValue
-                precondition(displayed.hasSuffix(units[index]), "Field is missing its unit: \(displayed)")
+                precondition(index == 0 ? displayed == number : displayed.hasSuffix(units[index]), "Field is missing its unit: \(displayed)")
                 let accessible = field.cell?.accessibilityValue() as? String
                 precondition(accessible == displayed, "Accessible field value does not include the displayed unit")
             }
@@ -362,6 +389,7 @@ struct SourceMetadataHost: View {
         precondition(appendedAppearance?.imageTransparent == false)
         precondition(appendedAppearance?.imageBackground == ImageBackgroundColor(red: 26.0 / 255, green: 43.0 / 255, blue: 60.0 / 255),
                      "Append lost the pending hexadecimal background color")
+        precondition(placementFeedback == ["Clip appended"], "Append must confirm exactly once")
         print("PASS: background color exposes its selected name, restores saved custom values, and appends the typed color")
         print("PASS: field arrows adjust the typed value, and Append commits a pending edit")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
@@ -375,12 +403,155 @@ struct SourceMetadataHost: View {
         precondition(sourceContext.imageDraft == ImageAppearance() && sourceContext.imageSeconds == priorDuration)
         print("PASS: resetting image settings preserves duration")
 
+        let router = ClipEditorCommandRouter.shared
+        sourceContext.hostWindow = window
+        sourceContext.setKeyWindow(true)
+        router.activate(sourceContext)
+        defer {
+            sourceContext.setKeyWindow(false)
+            router.deactivate(sourceContext)
+        }
+
+        let destinationTrackID = try placementController.createTrackAndPlaceThrowing(
+            .append, editing: .asset(source.id), segments: source.sourceEdit,
+            trackKind: .video, trackName: "Shortcut destination", audioSettings: nil,
+            announcesConfirmation: false).trackID
+        placementController.activeTimelineTrackID = track
+        sourceContext.imageTrackID = destinationTrackID
+        func type(_ text: String, in field: NSTextField, window: NSWindow) async throws {
+            precondition(window.makeFirstResponder(field))
+            guard let editor = field.currentEditor() as? NSTextView else { fatalError("Image field editor unavailable") }
+            editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+            for character in text {
+                editor.insertText(String(character), replacementRange: editor.selectedRange())
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            precondition(editor.string == text)
+        }
+        try await type("3.25", in: nativeFields(board)[0], window: window)
+        router.perform(.append)
+        try await Task.sleep(for: .milliseconds(30))
+        guard case .timelineClip(let shortcutClip) = placementController.selection else { fatalError("Append command did not select a clip") }
+        precondition(placementController.project.track(id: destinationTrackID)?.clips.contains { $0.id == shortcutClip && $0.duration.seconds == 3.25 } == true)
+        precondition(placementFeedback == ["Clip appended", "Clip appended"])
+        print("PASS: shared Append command commits pending text, uses the picked track and confirms exactly once")
+
+        router.perform(.appendToTrack)
+        precondition(sourceContext.trackPlacementAction == .append)
+        let trackCount = placementController.project.tracks.count
+        precondition(sourceContext.createTrackAndPlace(.append, kind: .video, name: "") == nil)
+        precondition(placementController.project.tracks.count == trackCount && placementFeedback.count == 2)
+        sourceContext.presentedError = nil
+        sourceContext.imageDraft?.opacity = 55
+        guard let newClipID = sourceContext.createTrackAndPlace(.append, kind: .video, name: "Image layer"),
+              let newTrackID = sourceContext.imageTrackID else { fatalError("Image track placement failed") }
+        precondition(placementController.project.track(id: newTrackID)?.name == "Image layer")
+        precondition(placementController.project.track(id: newTrackID)?.clips.contains {
+            $0.id == newClipID && $0.duration.seconds == 3.25 && $0.imageAppearance?.opacity == 55
+        } == true)
+        precondition(placementFeedback.count == 2)
+        sourceContext.dismissTrackPlacement()
+        sourceContext.finishImageTrackPlacement()
+        sourceContext.finishImageTrackPlacement()
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(placementFeedback == ["Clip appended", "Clip appended", "Clip appended"])
+        precondition(placementController.project.asset(id: source.id) == source)
+        print("PASS: Add to Track routes to the shared sheet and new-track placement confirms once after dismissal")
+
+        let closingContext = ClipPlacementCommandContext(controller: placementController,
+            editSelection: .timelineClip(newClipID), segments: placementController.project.timelineClip(id: newClipID)!.segments)
+        let closingHost = NSHostingController(rootView: ImageCuttingBoard(context: closingContext)
+            .environment(\.accessibilityEnabled, true))
+        // Register the normal close and quit handlers, but mount the view in the invisible test window.
+        let closingController = ClipEditorWindowController(title: "Image close check", rootView: EmptyView(), commandContext: closingContext)
+        window.contentViewController = closingHost
+        try await Task.sleep(for: .milliseconds(100))
+        guard let closingDuration = nativeFields(closingHost.view).first else { fatalError("Timeline image duration field unavailable") }
+        try await type("4.5", in: closingDuration, window: window)
+        precondition(closingContext.hasUncommittedChanges && closingContext.hasPendingQuitChanges)
+        precondition(!closingController.windowShouldClose(window) && closingContext.closeConfirmationRequested)
+        precondition(placementController.project.timelineClip(id: newClipID)?.duration.seconds == 3.25)
+        try await placementController.quitEdits.apply()
+        precondition(placementController.project.timelineClip(id: newClipID)?.duration.seconds == 4.5)
+        precondition(!closingContext.hasPendingQuitChanges)
+        closingController.close()
+        print("PASS: close review sees uncommitted field text and quit save applies it to the timeline image")
+
+        var backingProject = project
+        let backingTrackID = backingProject.createTrack(kind: .video, name: "Existing project picture")
+        let longRange = ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 18))
+        _ = try backingProject.append(asset: source, segments: [SourceSegment(sourceRange: longRange)], toTrack: backingTrackID)
+        let previewStart = ProjectTime(seconds: 10)
+        let previewEnd = ProjectTime(seconds: 15)
+        let previewRequest = try ImagePreviewRequest.make(project: backingProject, source: source, at: previewStart,
+            seconds: 5, settings: defaults)
+        precondition(previewRequest.range.start == previewStart && previewRequest.range.end == previewEnd)
+        precondition(previewRequest.project.duration.seconds == 18)
+        precondition(previewRequest.project.track(id: backingTrackID) == backingProject.track(id: backingTrackID))
+        precondition(previewRequest.project.media == backingProject.media)
+        let overlay = previewRequest.project.tracks.last!.clips.last!
+        precondition(overlay.visibleTimelineStart == previewStart && overlay.visibleTimelineEnd == previewEnd)
+        precondition(overlay.imageAppearance == defaults)
+
+        let actualController = ProjectController(document: ProjectDocument(project: backingProject))
+        actualController.timelinePlayhead = previewStart
+        let actualContext = ClipPlacementCommandContext(controller: actualController, editSelection: .asset(source.id), segments: source.sourceEdit)
+        actualContext.hostWindow = window
+        let actualHost = NSHostingController(rootView: ImageCuttingBoard(context: actualContext)
+            .environment(\.accessibilityEnabled, true))
+        window.contentViewController = actualHost
+        for _ in 0..<100 {
+            if actualContext.imageSourceReady { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(actualContext.imageSourceReady)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(nativeFields(actualHost.view).first?.stringValue == "5.0")
+        func button(_ name: String, in root: NSView) -> NSObject? {
+            accessibilityElements(in: root).first {
+                read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == name
+            }
+        }
+        func activate(_ button: NSObject, name: String) {
+            precondition(button.responds(to: press))
+            precondition(unsafeBitCast(button.method(for: press), to: Press.self)(button, press), "\(name) could not be activated")
+        }
+        guard let launcher = button("Preview in Project", in: actualHost.view) else { fatalError("Preview button unavailable") }
+        activate(launcher, name: "Preview in Project")
+        for _ in 0..<120 {
+            if window.attachedSheet?.contentView != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let sheet = window.attachedSheet, let sheetView = sheet.contentView else { fatalError("Preview did not open its native sheet") }
+        for _ in 0..<280 {
+            sheetView.layoutSubtreeIfNeeded()
+            if accessibilityElements(in: sheetView).contains(where: { read($0, "accessibilityLabel") as? String == source.name && read($0, "accessibilityRole") as? String == "AXImage" }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(accessibilityElements(in: sheetView).contains {
+            read($0, "accessibilityRole") as? String == "AXImage" && read($0, "accessibilityLabel") as? String == source.name
+        }, "The preview button must produce an inspectable composited image")
+        guard let close = button("Close", in: sheetView) else { fatalError("Preview Close button unavailable") }
+        activate(close, name: "Close preview")
+        for _ in 0..<100 {
+            if window.attachedSheet == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(window.attachedSheet == nil && button("Preview in Project", in: actualHost.view) != nil)
+        try await Task.sleep(for: .milliseconds(50))
+        let keyboardLabel = window.firstResponder.flatMap { read($0, "accessibilityLabel") as? String }
+        let returnButton = button("Preview in Project", in: actualHost.view)
+        let accessibilityFocused = returnButton.flatMap { read($0, "isAccessibilityFocused") as? Bool }
+        precondition(accessibilityFocused == true, "Dismissal did not return accessibility focus to Preview in Project")
+        print("Preview return in inactive window: keyboard=\(keyboardLabel ?? "unreported"), accessibility=\(String(describing: accessibilityFocused))")
+        precondition(actualController.project == backingProject)
+        print("PASS: real Preview in Project opens and dismisses its native sheet without altering the project")
+
         var previewAnnouncements: [String] = []
         let previewPlayer = ProjectPlayerViewModel(announcementHandler: { previewAnnouncements.append($0) })
         previewPlayer.player.isMuted = true
-        let previewStart = ProjectTime(seconds: 0.1)
-        let previewHost = NSHostingController(rootView: ImageProjectPreview(project: placementController.project,
-            urls: [source.id: url], start: previewStart, imageName: source.name,
+        let previewHost = NSHostingController(rootView: ImageProjectPreview(project: previewRequest.project,
+            urls: [source.id: url], start: previewStart, imageName: source.name, imageEnd: previewEnd,
             player: previewPlayer).environment(\.accessibilityEnabled, true))
         window.contentViewController = previewHost
         let previewView = previewHost.view
@@ -404,6 +575,22 @@ struct SourceMetadataHost: View {
         }
         precondition(previewPlayer.canControlPlayback && hasNamedImage(), "Preview must prepare a named project frame")
         precondition(abs(previewPlayer.currentTime.seconds - previewStart.seconds) < 0.04)
+        precondition(previewPlayer.player.currentItem?.reversePlaybackEndTime == previewStart.cmTime)
+        precondition(previewPlayer.player.currentItem?.forwardPlaybackEndTime == previewEnd.cmTime)
+        precondition(previewPlayer.time(atPlaybackFraction: 0.5).seconds == 12.5)
+        previewPlayer.seek(to: .zero)
+        precondition(previewPlayer.currentTime == previewStart)
+        previewPlayer.seek(toFraction: 1)
+        precondition(previewPlayer.currentTime == previewEnd)
+        previewPlayer.stepForward()
+        precondition(previewPlayer.currentTime == previewEnd)
+        previewPlayer.goToStart()
+        precondition(previewPlayer.currentTime == previewStart)
+        previewPlayer.stepBackward()
+        precondition(previewPlayer.currentTime == previewStart)
+        try await Task.sleep(for: .milliseconds(100))
+        print("PASS: image preview seeks and steps within 10 to 15 seconds, with matching AVPlayer boundaries")
+
         precondition(previewElements().contains {
             read($0, "accessibilityRole") as? String == "AXSlider" &&
             read($0, "accessibilityIdentifier") as? String == "trimato.image-preview.playhead"
@@ -430,6 +617,7 @@ struct SourceMetadataHost: View {
         precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) != nil)
         window.simulatesKeyWindow = true
         precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49, windowNumber: 0)) != nil)
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("i", 34)) != nil)
         precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) == nil)
         try await waitForPlayback(true)
         precondition(previewPlayer.handleEditorKeyEvent(previewKey("k", 40)) == nil)
@@ -446,14 +634,52 @@ struct SourceMetadataHost: View {
         precondition(previewPlayer.handleEditorKeyEvent(previewKey("t", 17)) == nil)
         precondition(Array(previewAnnouncements.dropFirst(announcementCount)) == [timecode])
         precondition(previewPlayer.handleEditorKeyEvent(previewKey("\u{F703}", 124)) == nil)
+        previewPlayer.seek(to: ProjectTime(seconds: 14.75))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) == nil)
+        try await waitForPlayback(true)
+        for _ in 0..<100 {
+            if previewPlayer.player.rate == 0 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(previewPlayer.player.rate == 0 && abs(previewPlayer.player.currentTime().seconds - 15) < 0.06,
+            "Forward playback did not stop at 15 seconds")
+        previewPlayer.seek(to: ProjectTime(seconds: 10.25))
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("j", 38)) == nil)
+        try await waitForPlayback(true)
+        for _ in 0..<100 {
+            if previewPlayer.player.rate == 0 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(previewPlayer.player.rate == 0 && abs(previewPlayer.player.currentTime().seconds - 10) < 0.06,
+            "Reverse playback did not stop at 10 seconds")
+        print("PASS: muted forward and reverse playback stop at the image preview boundaries")
         window.contentViewController = NSHostingController(rootView: EmptyView())
         try await Task.sleep(for: .milliseconds(50))
         precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) != nil)
         window.simulatesKeyWindow = false
         precondition(previewPlayer.player.rate == 0)
         print("PASS: native preview image and transport, scoped playback shortcuts, and shortcut release on dismissal")
-        precondition(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground)
-        print("PASS: native Project Source image icon, button role, accessible Image value, and unchanged foreground app")
+        var missingProject = project
+        missingProject.media[0].bookmarkData = nil
+        missingProject.media[0].originalPath = directory.appendingPathComponent("Missing.png").path
+        let missingController = ProjectController(document: ProjectDocument(project: missingProject))
+        let missingContext = ClipPlacementCommandContext(controller: missingController, editSelection: .asset(source.id), segments: source.sourceEdit)
+        let missingHost = NSHostingController(rootView: ImageCuttingBoard(context: missingContext)
+            .environment(\.accessibilityEnabled, true))
+        window.contentViewController = missingHost
+        try await Task.sleep(for: .milliseconds(100))
+        let recoveryMessages = accessibilityElements(in: missingHost.view).compactMap { read($0, "accessibilityValue") as? String }
+        precondition(recoveryMessages.contains { $0.contains("Relink") && $0.contains("Project Source") })
+        precondition(!missingContext.canPlace && missingContext.place(.append, onTrack: track) == nil)
+        precondition(missingController.project == missingProject)
+        print("PASS: unresolved images explain recovery and block placement")
+
+        let finalForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        precondition(!NSApp.isActive && finalForeground != ProcessInfo.processInfo.processIdentifier)
+        if foreground != finalForeground { print("The foreground changed between other apps during this check.") }
+        print("PASS: native Project Source image icon, button role, accessible Image value, and no test-app activation")
 
     }
 }

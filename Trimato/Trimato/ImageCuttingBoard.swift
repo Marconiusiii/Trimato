@@ -5,16 +5,32 @@ import SwiftUI
 
 struct ImageCuttingBoard: View {
     @ObservedObject var context: ClipPlacementCommandContext
+    @ObservedObject private var controller: ProjectController
+    @ObservedObject private var mediaFiles: ProjectMediaFiles
+    @State private var readyAsset: MediaAssetRecord?
+    @State private var loadFailed = false
+    @FocusState private var previewButtonFocused: Bool
+    @AccessibilityFocusState private var previewButtonAccessibilityFocused: Bool
     @State private var preview: NSImage?
     @State private var previewRequest: ImagePreviewRequest?
-    @State private var trackID: UUID?
     @State private var customBackgroundSelected = false
     @State private var backgroundHexEdit: String?
     @FocusState private var backgroundHexFocused: Bool
     @State private var numericEdits: [NumericField: String] = [:]
     @FocusState private var focusedField: NumericField?
     @Namespace private var numericLabels
-    private var controller: ProjectController { context.controller }
+    init(context: ClipPlacementCommandContext) {
+        self.context = context
+        self.controller = context.controller
+        self.mediaFiles = context.controller.mediaFiles
+    }
+
+    private var sourceMissing: Bool {
+        guard let asset else { return true }
+        return mediaFiles.missingIDs.contains(asset.id)
+    }
+
+    private var sourceReady: Bool { readyAsset != nil && readyAsset == asset && !sourceMissing }
     private var asset: MediaAssetRecord? { controller.asset(for: context.editSelection) }
     private var appearance: Binding<ImageAppearance> {
         Binding(get: { context.imageDraft ?? ImageAppearance() }, set: { context.imageDraft = $0 })
@@ -29,6 +45,7 @@ struct ImageCuttingBoard: View {
         let asset: MediaAssetRecord?
         let appearance: ImageAppearance?
         let size: CGSize
+        let missing: Bool
     }
     private var imageSize: CGSize { CGSize(width: asset?.naturalWidth ?? 1920, height: asset?.naturalHeight ?? 1080) }
     private var tracks: [TimelineTrack] { controller.project.orderedTimelineTracks.filter { $0.kind == .video } }
@@ -36,7 +53,13 @@ struct ImageCuttingBoard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Image Cutting Board").font(.headline).accessibilityAddTraits(.isHeader)
-            if let preview {
+            if sourceMissing {
+                Text("Source missing. Relink the image from Project Source.")
+            } else if loadFailed {
+                Text("Could not open the image. Relink it from Project Source, then reopen the Cutting Board.")
+            } else if !sourceReady {
+                ProgressView("Preparing Image")
+            } else if let preview {
                 Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
             }
@@ -61,7 +84,10 @@ struct ImageCuttingBoard: View {
                     if backgroundChoice == .custom {
                         TextField("Background Color Hexadecimal", text: Binding(
                             get: { backgroundHexEdit ?? backgroundHex },
-                            set: { backgroundHexEdit = $0 }
+                            set: {
+                                backgroundHexEdit = $0
+                                updatePendingInput()
+                            }
                         ), prompt: Text(""))
                         .focused($backgroundHexFocused)
                         .onSubmit { _ = commitBackgroundColor() }
@@ -72,11 +98,13 @@ struct ImageCuttingBoard: View {
                     ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }.formStyle(.columns)
+            .disabled(!sourceReady)
             Button("Reset Values") {
                 guard commitNumericEdits() else { return }
                 backgroundHexEdit = nil
                 customBackgroundSelected = false
                 context.imageDraft = ImageAppearance()
+                updatePendingInput()
                 if let window = context.hostWindow, window.isKeyWindow {
                     NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
                         .announcement: String(localized: "Image settings reset"),
@@ -84,49 +112,100 @@ struct ImageCuttingBoard: View {
                     ])
                 }
             }
+            .disabled(!sourceReady)
             Button("Preview in Project", action: makePreview)
+                .disabled(!sourceReady)
+                .focused($previewButtonFocused)
+                .accessibilityFocused($previewButtonAccessibilityFocused)
             if context.isTimelineEntry {
-                Button("Update Image") { if commitImageEdits() { _ = context.performUpdate() } }
+                Button("Update Image") { context.performUpdate() }
+                    .disabled(!sourceReady || !context.canUpdate)
             }
-            Picker("Video Track", selection: $trackID) {
+            Picker("Video Track", selection: $context.imageTrackID) {
                 ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
             }
-            Button("Append") { place(.append) }.disabled(trackID == nil)
+            Button("Append") { place(.append) }.disabled(!sourceReady || context.imageTrackID == nil)
             Menu("Add at Playhead") {
                 Button("Insert and Split") { place(.insert) }
                 Button("Insert and Replace") { place(.replaceRemainder) }
-            }.disabled(trackID == nil)
+            }.disabled(!sourceReady || context.imageTrackID == nil)
+            Button("Add to Track…") { context.requestTrackPlacement(.append) }
+                .disabled(!sourceReady)
             ContextualHelpButton(topic: .clipEditor)
-            Button("Close") {
-                if !context.isTimelineEntry || commitImageEdits() {
-                    context.hostWindow?.performClose(nil)
-                }
-            }
+            Button("Close") { context.hostWindow?.performClose(nil) }
         }
         .pickerStyle(.menu)
         .padding()
         .fixedSize(horizontal: false, vertical: true)
         .onChange(of: backgroundHexFocused) { _, focused in
-            if !focused { _ = commitBackgroundColor() }
+            if !focused && !context.closeConfirmationRequested { _ = commitBackgroundColor() }
         }
         .onChange(of: focusedField) { previous, _ in
-            if let previous { _ = commitNumericEdit(previous) }
+            if let previous, !context.closeConfirmationRequested { _ = commitNumericEdit(previous) }
         }
-        .onAppear {
-            trackID = tracks.first(where: { $0.id == controller.activeTimelineTrackID })?.id ?? tracks.first?.id
-            context.finishOpening()
-        }
-        .task(id: PreviewIdentity(asset: asset, appearance: context.imageDraft, size: frameSize)) {
-            guard let asset, let source = controller.resolveURL(for: asset) else { return }
+        .onAppear { context.commitImageInput = commitImageEdits }
+        .task(id: PreviewIdentity(asset: asset, appearance: context.imageDraft, size: frameSize, missing: sourceMissing)) {
+            if !sourceReady {
+                context.imageSourceReady = false
+                readyAsset = nil
+                preview = nil
+                loadFailed = false
+            }
+            guard !sourceMissing, let asset, let source = controller.resolveURL(for: asset) else {
+                context.imageSourceReady = false
+                readyAsset = nil
+                if !sourceMissing { loadFailed = true }
+                context.cancelPendingPlacements()
+                return
+            }
             do {
                 let image = try await StillImageRenderer.preview(source: source, settings: appearance.wrappedValue, size: frameSize)
                 try Task.checkCancellation()
+                let wasReady = sourceReady
                 preview = NSImage(cgImage: image, size: .zero)
-            } catch { if !Task.isCancelled { report(error) } }
+                readyAsset = asset
+                context.imageSourceReady = true
+                context.finishOpening()
+                if !wasReady, context.hostWindow?.isKeyWindow == true {
+                    ClipLoadingSpeech.post(ClipLoadingSpeech.announcement(
+                        String(localized: "Image Ready"), completed: true))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if sourceReady { report(error) }
+                else {
+                    loadFailed = true
+                    context.cancelPendingPlacements()
+                }
+            }
         }
-        .sheet(item: $previewRequest) { request in
+        .onDisappear {
+            context.commitImageInput = nil
+            context.imageSourceReady = false
+        }
+        .sheet(isPresented: Binding(
+            get: { context.trackPlacementAction != nil },
+            set: { if !$0 { context.dismissTrackPlacement() } }
+        ), onDismiss: context.finishImageTrackPlacement) {
+            if let action = context.trackPlacementAction {
+                AddToTrackView(commandContext: context, action: action, heading: "Add to Track",
+                    audioOnly: false, tracks: tracks, canCreateAudioTrack: false, canCreateVideoTrack: true,
+                    addToTrack: { trackID in
+                        guard context.place(action, onTrack: trackID) != nil else { return }
+                        context.imageTrackID = trackID
+                        context.dismissTrackPlacement()
+                    },
+                    createTrackAndAdd: { kind, name in
+                        guard context.createTrackAndPlace(action, kind: kind, name: name) != nil else { return }
+                        context.dismissTrackPlacement()
+                    },
+                    cancel: context.dismissTrackPlacement,
+                    initialTrackID: tracks.contains { $0.id == context.imageTrackID } ? context.imageTrackID : nil)
+            }
+        }
+        .sheet(item: $previewRequest, onDismiss: restorePreviewFocus) { request in
             ImageProjectPreview(project: request.project, urls: controller.resolvedMediaURLs(),
-                                start: request.start, imageName: request.imageName, imageEnd: request.end)
+                                start: request.range.start, imageName: request.imageName, imageEnd: request.range.end)
         }
     }
 
@@ -153,6 +232,7 @@ struct ImageCuttingBoard: View {
 
     private func selectBackground(_ choice: TextColorChoice) {
         backgroundHexEdit = nil
+        updatePendingInput()
         customBackgroundSelected = choice == .custom
         if choice != .custom, let color = Self.backgroundColor(from: TextGeneratorColor(choice: choice)) {
             appearance.wrappedValue.imageBackground = color
@@ -168,7 +248,12 @@ struct ImageCuttingBoard: View {
         }
         appearance.wrappedValue.imageBackground = color
         backgroundHexEdit = nil
+        updatePendingInput()
         return true
+    }
+
+    private func updatePendingInput() {
+        context.hasPendingImageInput = !numericEdits.isEmpty || backgroundHexEdit != nil
     }
 
     private func commitImageEdits() -> Bool {
@@ -176,7 +261,7 @@ struct ImageCuttingBoard: View {
     }
 
     private enum NumericField: String, CaseIterable {
-        case duration = "Duration"
+        case duration = "Duration in Seconds"
         case scale = "Scale"
         case horizontalOffset = "Horizontal Offset"
         case verticalOffset = "Vertical Offset"
@@ -195,7 +280,7 @@ struct ImageCuttingBoard: View {
 
         var unit: String {
             switch self {
-            case .duration: " s"
+            case .duration: ""
             case .rotation: "°"
             default: "%"
             }
@@ -214,6 +299,7 @@ struct ImageCuttingBoard: View {
             formatter.negativeSuffix = field.unit
         }
         formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = field == .duration ? 1 : 0
         formatter.maximumFractionDigits = 6
         return (field, formatter)
     })
@@ -245,7 +331,10 @@ struct ImageCuttingBoard: View {
             HStack {
                 TextField(field.rawValue, text: Binding(
                     get: { numericEdits[field] ?? formattedValue(field) },
-                    set: { numericEdits[field] = $0 }
+                    set: {
+                        numericEdits[field] = $0
+                        updatePendingInput()
+                    }
                 ), prompt: Text(""))
                 .labelsHidden()
                 .accessibilityLabeledPair(role: .content, id: field, in: numericLabels)
@@ -288,6 +377,7 @@ struct ImageCuttingBoard: View {
         }
         value(for: field).wrappedValue = number
         numericEdits[field] = nil
+        updatePendingInput()
         return true
     }
 
@@ -303,42 +393,48 @@ struct ImageCuttingBoard: View {
 
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }
     private func place(_ action: PlacementAction) {
-        guard let trackID, commitImageEdits() else { return }
-        do { try controller.placeImage(editing: context.editSelection, settings: appearance.wrappedValue, seconds: context.imageSeconds, placement: action, trackID: trackID) }
-        catch { report(error) }
+        context.place(action)
     }
+    private func restorePreviewFocus() {
+        Task { @MainActor in
+            await Task.yield()
+            guard previewRequest == nil, sourceReady else { return }
+            previewButtonFocused = true
+            previewButtonAccessibilityFocused = true
+        }
+    }
+
     private func makePreview() {
-        guard commitImageEdits() else { return }
+        guard sourceReady, commitImageEdits(), let asset else { return }
         do {
-            try StillImageRenderer.validate(seconds: context.imageSeconds, settings: appearance.wrappedValue)
-            guard var source = asset else { throw ProjectTimelineError.sourceAssetNotFound }
-            var project = controller.project
-            let clipID: UUID
-            switch context.editSelection {
-            case .timelineClip(let id), .cutaway(let id):
-                try project.updateImage(editing: context.editSelection, settings: appearance.wrappedValue, seconds: context.imageSeconds)
-                clipID = id
-            default:
-                guard let trackID else { throw ProjectTimelineError.incompatibleTrackKind }
-                source.duration = ProjectTime(seconds: context.imageSeconds)
-                let ranges = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: source.duration))]
-                clipID = try project.insert(asset: source, segments: ranges, at: controller.timelinePlayhead, onTrack: trackID)
-                try project.updateImage(editing: .timelineClip(clipID), settings: appearance.wrappedValue, seconds: context.imageSeconds)
-            }
-            guard let clip = project.timelineClip(id: clipID) else { throw ProjectTimelineError.clipNotFound }
+            let request = try ImagePreviewRequest.make(project: controller.project, source: asset,
+                at: controller.timelinePlayhead, seconds: context.imageSeconds, settings: appearance.wrappedValue)
             controller.projectPlayer?.stopMixerPlayback()
-            previewRequest = ImagePreviewRequest(project: project, start: clip.visibleTimelineStart,
-                                                 end: clip.visibleTimelineEnd, imageName: source.name)
+            previewRequest = request
         } catch { report(error) }
     }
 }
 
-private struct ImagePreviewRequest: Identifiable {
+struct ImagePreviewRequest: Identifiable {
     let id = UUID()
     let project: TrimatoProject
-    let start: ProjectTime
-    let end: ProjectTime
+    let range: ProjectTimeRange
     let imageName: String
+
+    nonisolated static func make(project: TrimatoProject, source: MediaAssetRecord,
+                                 at start: ProjectTime, seconds: Double, settings: ImageAppearance) throws -> Self {
+        try StillImageRenderer.validate(seconds: seconds, settings: settings)
+        var draft = project
+        var overlay = source
+        overlay.duration = ProjectTime(seconds: seconds)
+        overlay.image = settings
+        let range = ProjectTimeRange(start: start, duration: overlay.duration)
+        let track = draft.createTrack(kind: .video, name: "Image Preview")
+        let imageRange = ProjectTimeRange(start: .zero, duration: overlay.duration)
+        _ = try draft.insert(asset: overlay, segments: [SourceSegment(sourceRange: imageRange)],
+                             at: start, onTrack: track)
+        return Self(project: draft, range: range, imageName: source.name)
+    }
 }
 
 struct ImageProjectPreview: View {
@@ -374,31 +470,48 @@ struct ImageProjectPreview: View {
             VStack(spacing: 10) {
                 if player.isPreparing { ProgressView("Preparing Preview") }
                 if let error = player.errorMessage { Text(error) }
-                TrackCuttingBoardPlayhead(player: player, points: [], markers: [],
-                    label: "Preview playhead", identifier: "trimato.image-preview.playhead",
-                    onWindowReady: { slider in
-                        if let window = slider.window { player.scopeCuttingBoardKeyboardCommands(to: window) }
-                    })
+                ImagePreviewPlayhead(player: player, clock: player.playbackClock)
                     .disabled(!player.canControlPlayback)
                     .tint(EditorTheme.playhead)
                 CuttingBoardPlaybackControls(
                     enabled: player.canControlPlayback, isPlaying: player.isPlaying,
                     waitingForPreview: false, playbackRate: player.playbackRate,
-                    canPlayRange: player.exportRange != nil && player.canControlPlayback,
-                    playsRange: Binding(get: { player.playsCuttingBoardRange }, set: player.setPlaysCuttingBoardRange),
+                    canPlayRange: false, playsRange: .constant(false),
                     identifier: "trimato.image-preview.playback",
                     stepBackward: { player.stepBackward() }, skipBackward: player.seekBackward,
                     togglePlayback: player.togglePlayback, skipForward: player.seekForward,
-                    stepForward: { player.stepForward() })
+                    stepForward: { player.stepForward() }, showsRangeControl: false)
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding()
         }
-        .onAppear { player.prepare(project: project, mediaURLs: urls, initialTime: start) }
+        .onAppear {
+            player.prepare(project: project, mediaURLs: urls, initialTime: start,
+                           previewRange: ProjectTimeRange(start: start, duration: imageEnd - start))
+        }
         .onDisappear {
             player.scopeKeyboardCommands(to: { false })
             player.stopMixerPlayback()
             player.cancelPreparation()
         }
+    }
+}
+
+private struct ImagePreviewPlayhead: View {
+    @AppStorage(AppPreferenceKey.timecodeFeedback) private var feedback = TimecodeFeedback.whenStopped
+    let player: ProjectPlayerViewModel
+    @ObservedObject var clock: ProjectPlaybackClock
+
+    var body: some View {
+        NativePlayheadSlider(value: Binding(get: { player.playbackFraction(at: clock.time) }, set: player.seek(toFraction:)),
+            step: player.playbackFractionStep, label: "Preview playhead", identifier: "trimato.image-preview.playhead",
+            spokenValue: { fraction in
+                player.isPlaying ? player.spokenTimecode(at: player.time(atPlaybackFraction: fraction))
+                                 : player.playheadAccessibilityValue
+            }, feedback: feedback, isMoving: { player.isPlayheadMoving },
+            announcesValueChanges: { player.announcesPlayheadValueChanges },
+            onWindowReady: { slider in
+                if let window = slider.window { player.scopeCuttingBoardKeyboardCommands(to: window) }
+            })
     }
 }
 
@@ -431,7 +544,7 @@ private struct ImagePreviewFrame: View {
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
             let frameDuration = item.videoComposition?.frameDuration ?? CMTime(value: 1, timescale: 30)
-            let lastFrame = max(.zero, player.duration.cmTime - frameDuration)
+            let lastFrame = max(imageStart.cmTime, imageEnd.cmTime - frameDuration)
             let time = min(clock.time.cmTime, lastFrame)
             do {
                 let result = try await withTaskCancellationHandler {
