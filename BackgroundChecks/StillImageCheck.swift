@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 @testable import Trimato
 
 @MainActor final class MetadataWindow: NSWindow {
+    var simulatesKeyWindow = false
+    override var isKeyWindow: Bool { simulatesKeyWindow }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -202,7 +204,7 @@ struct SourceMetadataHost: View {
         try await Task.sleep(for: .milliseconds(100))
         board.layoutSubtreeIfNeeded()
         precondition(window.contentMinSize.height >= board.fittingSize.height, "Native window minimum does not accommodate the image controls")
-        func accessibilityElements() -> [NSObject] {
+        func accessibilityElements(in root: NSView = board) -> [NSObject] {
             var visited = Set<ObjectIdentifier>(), result: [NSObject] = []
             func walk(_ object: NSObject) {
                 guard visited.insert(ObjectIdentifier(object)).inserted else { return }
@@ -210,7 +212,7 @@ struct SourceMetadataHost: View {
                 if object.responds(to: NSSelectorFromString("accessibilityChildren")),
                    let children = object.value(forKey: "accessibilityChildren") as? [NSObject] { children.forEach(walk) }
             }
-            walk(board)
+            walk(root)
             return result
         }
         func read(_ element: NSObject, _ key: String) -> Any? {
@@ -310,6 +312,41 @@ struct SourceMetadataHost: View {
             opacityEditor.insertText(digit, replacementRange: opacityEditor.selectedRange())
             try await Task.sleep(for: .milliseconds(25))
         }
+        precondition(window.makeFirstResponder(nil))
+        try await Task.sleep(for: .milliseconds(25))
+        precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXColorWell" })
+        func visibleText() -> [String] {
+            accessibilityElements().map { read($0, "accessibilityValue") }.compactMap {
+                ($0 as? NSAttributedString)?.string ?? $0 as? String
+            }
+        }
+        precondition(!visibleText().contains("Background Color"))
+        sourceContext.imageDraft?.imageTransparent = false
+        sourceContext.imageDraft?.imageBackground = .black
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(visibleText().contains("Background Color"))
+        precondition(nativeFields(board).count == 6, "Named color should require no extra text field")
+        let namedMenus = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXPopUpButton" }
+        print("Named color menu values:", namedMenus.map { String(describing: read($0, "accessibilityValue")) })
+        precondition(namedMenus.contains {
+            let value = read($0, "accessibilityValue")
+            return ((value as? NSAttributedString)?.string ?? value as? String) == "Black"
+        }, "Background color must expose its selected name")
+        sourceContext.imageDraft?.imageBackground = ImageBackgroundColor(red: 18.0 / 255, green: 52.0 / 255, blue: 86.0 / 255)
+        try await Task.sleep(for: .milliseconds(100))
+        guard let hexField = nativeFields(board).first(where: { $0.stringValue == "123456" }) else {
+            fatalError("Saved custom color did not populate the hexadecimal field")
+        }
+        precondition(visibleText().contains("Background Color Hexadecimal"))
+        precondition(nativeFields(board)[5] === hexField, "Hexadecimal field must precede Opacity")
+        precondition(window.makeFirstResponder(hexField))
+        guard let hexEditor = hexField.currentEditor() as? NSTextView else { fatalError("Hexadecimal editor unavailable") }
+        hexEditor.setSelectedRange(NSRange(location: 0, length: (hexEditor.string as NSString).length))
+        for character in "#1a2B3c" {
+            hexEditor.insertText(String(character), replacementRange: hexEditor.selectedRange())
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(hexEditor.string == "#1a2B3c", "Custom color changed during typing")
         guard let append = accessibilityElements().first(where: {
             read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == "Append"
         }) else { fatalError("Append button unavailable") }
@@ -321,9 +358,100 @@ struct SourceMetadataHost: View {
         guard case .timelineClip(let appendedID) = placementController.selection else { fatalError("Append did not select a clip") }
         precondition(placementController.project.timelineClip(id: appendedID)?.imageAppearance?.opacity == 25,
                      "Append lost the pending opacity edit")
+        let appendedAppearance = placementController.project.timelineClip(id: appendedID)?.imageAppearance
+        precondition(appendedAppearance?.imageTransparent == false)
+        precondition(appendedAppearance?.imageBackground == ImageBackgroundColor(red: 26.0 / 255, green: 43.0 / 255, blue: 60.0 / 255),
+                     "Append lost the pending hexadecimal background color")
+        print("PASS: background color exposes its selected name, restores saved custom values, and appends the typed color")
         print("PASS: field arrows adjust the typed value, and Append commits a pending edit")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
         print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
+        guard let reset = accessibilityElements().first(where: {
+            read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == "Reset Values"
+        }) else { fatalError("Reset Values button unavailable") }
+        let priorDuration = sourceContext.imageSeconds
+        precondition(unsafeBitCast(reset.method(for: press), to: Press.self)(reset, press))
+        try await Task.sleep(for: .milliseconds(25))
+        precondition(sourceContext.imageDraft == ImageAppearance() && sourceContext.imageSeconds == priorDuration)
+        print("PASS: resetting image settings preserves duration")
+
+        var previewAnnouncements: [String] = []
+        let previewPlayer = ProjectPlayerViewModel(announcementHandler: { previewAnnouncements.append($0) })
+        previewPlayer.player.isMuted = true
+        let previewStart = ProjectTime(seconds: 0.1)
+        let previewHost = NSHostingController(rootView: ImageProjectPreview(project: placementController.project,
+            urls: [source.id: url], start: previewStart, imageName: source.name,
+            player: previewPlayer).environment(\.accessibilityEnabled, true))
+        window.contentViewController = previewHost
+        let previewView = previewHost.view
+        func previewElements() -> [NSObject] { accessibilityElements(in: previewView) }
+        func hasNamedImage() -> Bool {
+            previewElements().contains {
+                read($0, "accessibilityRole") as? String == "AXImage" &&
+                read($0, "accessibilityLabel") as? String == source.name
+            }
+        }
+        for _ in 0..<200 {
+            previewView.layoutSubtreeIfNeeded()
+            if previewPlayer.canControlPlayback && hasNamedImage() { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if !hasNamedImage() {
+            print("Preview state:", previewPlayer.canControlPlayback, previewPlayer.currentTime.seconds, previewPlayer.errorMessage as Any)
+            for element in previewElements() {
+                print("Preview element:", read(element, "accessibilityRole") as Any, read(element, "accessibilityLabel") as Any, read(element, "accessibilityValue") as Any)
+            }
+        }
+        precondition(previewPlayer.canControlPlayback && hasNamedImage(), "Preview must prepare a named project frame")
+        precondition(abs(previewPlayer.currentTime.seconds - previewStart.seconds) < 0.04)
+        precondition(previewElements().contains {
+            read($0, "accessibilityRole") as? String == "AXSlider" &&
+            read($0, "accessibilityIdentifier") as? String == "trimato.image-preview.playhead"
+        })
+        let transportLabels = previewElements().compactMap { read($0, "accessibilityLabel") as? String }
+        precondition(transportLabels.filter { $0 == "Play" }.count == 1 && !transportLabels.contains("Pause"))
+        for label in ["Step backward one frame", "Step forward one frame", "Skip back 10 seconds", "Skip forward 10 seconds"] {
+            precondition(transportLabels.contains(label), "Preview missing \(label)")
+        }
+
+        func previewKey(_ character: String, _ code: UInt16, windowNumber: Int? = nil) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber ?? window.windowNumber, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code)!
+        }
+        func waitForPlayback(_ playing: Bool) async throws {
+            for _ in 0..<40 {
+                if previewPlayer.isPlaying == playing { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            preconditionFailure("Preview playback did not reach the requested state")
+        }
+        precondition(window.makeFirstResponder(nil))
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) != nil)
+        window.simulatesKeyWindow = true
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49, windowNumber: 0)) != nil)
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) == nil)
+        try await waitForPlayback(true)
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("k", 40)) == nil)
+        try await waitForPlayback(false)
+        precondition(previewPlayer.player.rate == 0)
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("l", 37)) == nil)
+        try await waitForPlayback(true)
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("j", 38)) == nil)
+        precondition(previewPlayer.player.rate < 0, "J did not reverse playback")
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("k", 40)) == nil)
+        try await waitForPlayback(false)
+        let timecode = previewPlayer.currentTimecodeForAnnouncement
+        let announcementCount = previewAnnouncements.count
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("t", 17)) == nil)
+        precondition(Array(previewAnnouncements.dropFirst(announcementCount)) == [timecode])
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey("\u{F703}", 124)) == nil)
+        window.contentViewController = NSHostingController(rootView: EmptyView())
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(previewPlayer.handleEditorKeyEvent(previewKey(" ", 49)) != nil)
+        window.simulatesKeyWindow = false
+        precondition(previewPlayer.player.rate == 0)
+        print("PASS: native preview image and transport, scoped playback shortcuts, and shortcut release on dismissal")
         precondition(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground)
         print("PASS: native Project Source image icon, button role, accessible Image value, and unchanged foreground app")
 

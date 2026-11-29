@@ -6,9 +6,11 @@ import SwiftUI
 struct ImageCuttingBoard: View {
     @ObservedObject var context: ClipPlacementCommandContext
     @State private var preview: NSImage?
-    @State private var previewProject: TrimatoProject?
-    @State private var showingPreview = false
+    @State private var previewRequest: ImagePreviewRequest?
     @State private var trackID: UUID?
+    @State private var customBackgroundSelected = false
+    @State private var backgroundHexEdit: String?
+    @FocusState private var backgroundHexFocused: Bool
     @State private var numericEdits: [NumericField: String] = [:]
     @FocusState private var focusedField: NumericField?
     @Namespace private var numericLabels
@@ -53,14 +55,17 @@ struct ImageCuttingBoard: View {
                 Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
                 Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
                 if appearance.wrappedValue.imageTransparent == false {
-                    ColorPicker("Background Color", selection: Binding(get: {
-                        let color = appearance.wrappedValue.imageBackground ?? .black
-                        return Color(red: color.red, green: color.green, blue: color.blue)
-                    }, set: { color in
-                        if let rgb = NSColor(color).usingColorSpace(.sRGB) {
-                            appearance.wrappedValue.imageBackground = ImageBackgroundColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
-                        }
-                    }), supportsOpacity: false)
+                    Picker("Background Color", selection: Binding(get: { backgroundChoice }, set: selectBackground)) {
+                        ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
+                    }
+                    if backgroundChoice == .custom {
+                        TextField("Background Color Hexadecimal", text: Binding(
+                            get: { backgroundHexEdit ?? backgroundHex },
+                            set: { backgroundHexEdit = $0 }
+                        ), prompt: Text(""))
+                        .focused($backgroundHexFocused)
+                        .onSubmit { _ = commitBackgroundColor() }
+                    }
                 }
                 numericField(.opacity)
                 Picker("Blend Mode", selection: appearance.blend) {
@@ -69,11 +74,19 @@ struct ImageCuttingBoard: View {
             }.formStyle(.columns)
             Button("Reset Values") {
                 guard commitNumericEdits() else { return }
+                backgroundHexEdit = nil
+                customBackgroundSelected = false
                 context.imageDraft = ImageAppearance()
+                if let window = context.hostWindow, window.isKeyWindow {
+                    NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+                        .announcement: String(localized: "Image settings reset"),
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+                }
             }
             Button("Preview in Project", action: makePreview)
             if context.isTimelineEntry {
-                Button("Update Image") { if commitNumericEdits() { _ = context.performUpdate() } }
+                Button("Update Image") { if commitImageEdits() { _ = context.performUpdate() } }
             }
             Picker("Video Track", selection: $trackID) {
                 ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
@@ -85,7 +98,7 @@ struct ImageCuttingBoard: View {
             }.disabled(trackID == nil)
             ContextualHelpButton(topic: .clipEditor)
             Button("Close") {
-                if !context.isTimelineEntry || commitNumericEdits() {
+                if !context.isTimelineEntry || commitImageEdits() {
                     context.hostWindow?.performClose(nil)
                 }
             }
@@ -93,6 +106,9 @@ struct ImageCuttingBoard: View {
         .pickerStyle(.menu)
         .padding()
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: backgroundHexFocused) { _, focused in
+            if !focused { _ = commitBackgroundColor() }
+        }
         .onChange(of: focusedField) { previous, _ in
             if let previous { _ = commitNumericEdit(previous) }
         }
@@ -108,9 +124,55 @@ struct ImageCuttingBoard: View {
                 preview = NSImage(cgImage: image, size: .zero)
             } catch { if !Task.isCancelled { report(error) } }
         }
-        .sheet(isPresented: $showingPreview) {
-            if let previewProject { ImageProjectPreview(project: previewProject, urls: controller.resolvedMediaURLs(), start: controller.timelinePlayhead) }
+        .sheet(item: $previewRequest) { request in
+            ImageProjectPreview(project: request.project, urls: controller.resolvedMediaURLs(),
+                                start: request.start, imageName: request.imageName, imageEnd: request.end)
         }
+    }
+
+    private var backgroundColor: ImageBackgroundColor { appearance.wrappedValue.imageBackground ?? .black }
+
+    private var backgroundChoice: TextColorChoice {
+        if customBackgroundSelected { return .custom }
+        return TextColorChoice.allCases.first {
+            $0 != .custom && Self.backgroundColor(from: TextGeneratorColor(choice: $0)) == backgroundColor
+        } ?? .custom
+    }
+
+    private var backgroundHex: String {
+        let color = backgroundColor
+        return [color.red, color.green, color.blue].map { channel in
+            String(format: "%02X", Int((min(max(channel, 0), 1) * 255).rounded()))
+        }.joined()
+    }
+
+    private static func backgroundColor(from color: TextGeneratorColor) -> ImageBackgroundColor? {
+        guard let (red, green, blue) = color.rgb else { return nil }
+        return ImageBackgroundColor(red: red, green: green, blue: blue)
+    }
+
+    private func selectBackground(_ choice: TextColorChoice) {
+        backgroundHexEdit = nil
+        customBackgroundSelected = choice == .custom
+        if choice != .custom, let color = Self.backgroundColor(from: TextGeneratorColor(choice: choice)) {
+            appearance.wrappedValue.imageBackground = color
+        }
+    }
+
+    private func commitBackgroundColor() -> Bool {
+        guard appearance.wrappedValue.imageTransparent == false, let edit = backgroundHexEdit else { return true }
+        guard let color = Self.backgroundColor(from: TextGeneratorColor(choice: .custom, customHex: edit)) else {
+            context.presentedError = ProjectPresentedError(title: "Invalid background color",
+                message: "Enter a six-digit hexadecimal color, such as FFFFFF for white.")
+            return false
+        }
+        appearance.wrappedValue.imageBackground = color
+        backgroundHexEdit = nil
+        return true
+    }
+
+    private func commitImageEdits() -> Bool {
+        commitNumericEdits() && commitBackgroundColor()
     }
 
     private enum NumericField: String, CaseIterable {
@@ -241,48 +303,151 @@ struct ImageCuttingBoard: View {
 
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }
     private func place(_ action: PlacementAction) {
-        guard let trackID, commitNumericEdits() else { return }
+        guard let trackID, commitImageEdits() else { return }
         do { try controller.placeImage(editing: context.editSelection, settings: appearance.wrappedValue, seconds: context.imageSeconds, placement: action, trackID: trackID) }
         catch { report(error) }
     }
     private func makePreview() {
-        guard commitNumericEdits() else { return }
+        guard commitImageEdits() else { return }
         do {
             try StillImageRenderer.validate(seconds: context.imageSeconds, settings: appearance.wrappedValue)
+            guard var source = asset else { throw ProjectTimelineError.sourceAssetNotFound }
             var project = controller.project
-            if context.isTimelineEntry {
+            let clipID: UUID
+            switch context.editSelection {
+            case .timelineClip(let id), .cutaway(let id):
                 try project.updateImage(editing: context.editSelection, settings: appearance.wrappedValue, seconds: context.imageSeconds)
-            } else if var source = asset, let trackID {
+                clipID = id
+            default:
+                guard let trackID else { throw ProjectTimelineError.incompatibleTrackKind }
                 source.duration = ProjectTime(seconds: context.imageSeconds)
                 let ranges = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: source.duration))]
-                let id = try project.insert(asset: source, segments: ranges, at: controller.timelinePlayhead, onTrack: trackID)
-                try project.updateImage(editing: .timelineClip(id), settings: appearance.wrappedValue, seconds: context.imageSeconds)
+                clipID = try project.insert(asset: source, segments: ranges, at: controller.timelinePlayhead, onTrack: trackID)
+                try project.updateImage(editing: .timelineClip(clipID), settings: appearance.wrappedValue, seconds: context.imageSeconds)
             }
-            previewProject = project; showingPreview = true
+            guard let clip = project.timelineClip(id: clipID) else { throw ProjectTimelineError.clipNotFound }
+            controller.projectPlayer?.stopMixerPlayback()
+            previewRequest = ImagePreviewRequest(project: project, start: clip.visibleTimelineStart,
+                                                 end: clip.visibleTimelineEnd, imageName: source.name)
         } catch { report(error) }
     }
 }
 
-private struct ImageProjectPreview: View {
+private struct ImagePreviewRequest: Identifiable {
+    let id = UUID()
+    let project: TrimatoProject
+    let start: ProjectTime
+    let end: ProjectTime
+    let imageName: String
+}
+
+struct ImageProjectPreview: View {
     let project: TrimatoProject
     let urls: [UUID: URL]
     let start: ProjectTime
-    @StateObject private var player = ProjectPlayerViewModel()
+    let imageName: String
+    let imageEnd: ProjectTime
+    @StateObject private var player: ProjectPlayerViewModel
     @Environment(\.dismiss) private var dismiss
+
+    init(project: TrimatoProject, urls: [UUID: URL], start: ProjectTime, imageName: String,
+         imageEnd: ProjectTime? = nil, player: ProjectPlayerViewModel? = nil) {
+        self.project = project
+        self.urls = urls
+        self.start = start
+        self.imageName = imageName
+        self.imageEnd = imageEnd ?? project.duration
+        _player = StateObject(wrappedValue: player ?? ProjectPlayerViewModel())
+    }
+
     var body: some View {
-        VStack {
-            Text("Image Preview").font(.headline).accessibilityAddTraits(.isHeader)
-            VideoPlayerView(player: player.player).frame(width: 640, height: 360).accessibilityHidden(true)
-            if player.isPreparing { ProgressView("Preparing Preview") }
-            if let error = player.errorMessage { Text(error) }
-            HStack {
-                Button("Play") { player.player.play() }.disabled(!player.canControlPlayback)
-                Button("Pause") { player.player.pause() }
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        CuttingBoardLayout(heading: "Image Preview", compact: false) {
+            ZStack {
+                VideoPlayerView(player: player.player).accessibilityHidden(true)
+                if player.canControlPlayback && !player.isPlaying {
+                    ImagePreviewFrame(player: player, clock: player.playbackClock, imageName: imageName,
+                                      imageStart: start, imageEnd: imageEnd)
+                }
             }
-        }.padding()
+            .frame(width: 640, height: 280)
+        } controls: {
+            VStack(spacing: 10) {
+                if player.isPreparing { ProgressView("Preparing Preview") }
+                if let error = player.errorMessage { Text(error) }
+                TrackCuttingBoardPlayhead(player: player, points: [], markers: [],
+                    label: "Preview playhead", identifier: "trimato.image-preview.playhead",
+                    onWindowReady: { slider in
+                        if let window = slider.window { player.scopeCuttingBoardKeyboardCommands(to: window) }
+                    })
+                    .disabled(!player.canControlPlayback)
+                    .tint(EditorTheme.playhead)
+                CuttingBoardPlaybackControls(
+                    enabled: player.canControlPlayback, isPlaying: player.isPlaying,
+                    waitingForPreview: false, playbackRate: player.playbackRate,
+                    canPlayRange: player.exportRange != nil && player.canControlPlayback,
+                    playsRange: Binding(get: { player.playsCuttingBoardRange }, set: player.setPlaysCuttingBoardRange),
+                    identifier: "trimato.image-preview.playback",
+                    stepBackward: { player.stepBackward() }, skipBackward: player.seekBackward,
+                    togglePlayback: player.togglePlayback, skipForward: player.seekForward,
+                    stepForward: { player.stepForward() })
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding()
+        }
         .onAppear { player.prepare(project: project, mediaURLs: urls, initialTime: start) }
-        .onDisappear { player.player.pause(); player.cancelPreparation() }
+        .onDisappear {
+            player.scopeKeyboardCommands(to: { false })
+            player.stopMixerPlayback()
+            player.cancelPreparation()
+        }
+    }
+}
+
+private struct ImagePreviewFrame: View {
+    let player: ProjectPlayerViewModel
+    @ObservedObject var clock: ProjectPlaybackClock
+    let imageName: String
+    let imageStart: ProjectTime
+    let imageEnd: ProjectTime
+    @State private var frame: (image: CGImage, label: String)?
+    @State private var frameError: String?
+
+    var body: some View {
+        ZStack {
+            if let frame {
+                Image(frame.image, scale: 1, label: Text(frame.label))
+                    .resizable().aspectRatio(contentMode: .fit)
+                    .background(EditorTheme.workspace)
+            } else if let frameError {
+                Text(frameError)
+            }
+        }
+        .task(id: clock.time) {
+            guard let item = player.player.currentItem else { return }
+            frameError = nil
+            let generator = AVAssetImageGenerator(asset: item.asset)
+            generator.videoComposition = item.videoComposition
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 960, height: 540)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let frameDuration = item.videoComposition?.frameDuration ?? CMTime(value: 1, timescale: 30)
+            let lastFrame = max(.zero, player.duration.cmTime - frameDuration)
+            let time = min(clock.time.cmTime, lastFrame)
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await generator.image(at: time)
+                } onCancel: { generator.cancelAllCGImageGeneration() }
+                try Task.checkCancellation()
+                let time = ProjectTime(time)
+                let label = time >= imageStart && time < imageEnd ? imageName : String(localized: "Project frame")
+                frame = (result.image, label)
+            } catch {
+                if !Task.isCancelled {
+                    frame = nil
+                    frameError = String(localized: "Could not show the paused frame. Move the preview playhead to try again.")
+                }
+            }
+        }
     }
 }
 
