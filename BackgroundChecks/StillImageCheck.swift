@@ -100,6 +100,7 @@ struct SourceMetadataHost: View {
         precondition(reopened.timelineClip(id: clip)?.imageAppearance == settings)
         precondition(reopened.asset(id: source.id)?.image == source.image)
         print("PASS: image import, format selection, metadata, appearance, duration validation, independent instances, and project round trip")
+        if !CommandLine.arguments.contains("--controls-only") {
         let urls = [source.id: url]
         for blend in ImageAppearance.Blend.allCases {
             var draft = reopened
@@ -158,6 +159,7 @@ struct SourceMetadataHost: View {
         let audios = try await exported.loadTracks(withMediaType: .audio)
         precondition(videos.count == 1 && audios.isEmpty)
         print("PASS: still-image project export contains video and no fabricated audio; no app activation or playback")
+        }
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApplication.shared.finishLaunching()
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -188,16 +190,83 @@ struct SourceMetadataHost: View {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(foundImage, "Image source was not available in the native outline")
-        let board = NSHostingView(rootView: ImageCuttingBoard(context: sourceContext))
+        let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext).environment(\.accessibilityEnabled, true))
+        let board = boardController.view
         board.frame = NSRect(x: 0, y: 0, width: 740, height: 580)
-        window.contentView = board
+        window.contentViewController = boardController
         board.layoutSubtreeIfNeeded()
         func containsScrollView(_ view: NSView) -> Bool {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
         }
         precondition(!containsScrollView(board), "Image Cutting Board contains a scroll area")
-        precondition(board.fittingSize.height <= 580, "Image controls exceed the editor minimum height")
-        print("PASS: Image Cutting Board uses no native scroll area and fits the editor minimum height")
+        try await Task.sleep(for: .milliseconds(100))
+        board.layoutSubtreeIfNeeded()
+        precondition(window.contentMinSize.height >= board.fittingSize.height, "Native window minimum does not accommodate the image controls")
+        func accessibilityElements() -> [NSObject] {
+            var visited = Set<ObjectIdentifier>(), result: [NSObject] = []
+            func walk(_ object: NSObject) {
+                guard visited.insert(ObjectIdentifier(object)).inserted else { return }
+                if object.responds(to: NSSelectorFromString("accessibilityRole")) { result.append(object) }
+                if object.responds(to: NSSelectorFromString("accessibilityChildren")),
+                   let children = object.value(forKey: "accessibilityChildren") as? [NSObject] { children.forEach(walk) }
+            }
+            walk(board)
+            return result
+        }
+        func read(_ element: NSObject, _ key: String) -> Any? {
+            element.responds(to: NSSelectorFromString(key)) ? element.value(forKey: key) : nil
+        }
+        let fields = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXTextField" }
+        precondition(fields.count == 6)
+        func nativeFields(_ view: NSView) -> [NSTextField] {
+            (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? view.subviews.flatMap(nativeFields)
+        }
+        let native = nativeFields(board)
+        precondition(native.count == 6)
+        let expectedLabels = ["Duration in Seconds", "Scale in Percent", "Horizontal Offset in Percent", "Vertical Offset in Percent", "Rotation in Degrees", "Opacity in Percent"]
+        let labelValues = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXStaticText" }.compactMap { element -> String? in
+            let value = read(element, "accessibilityValue")
+            return (value as? NSAttributedString)?.string ?? value as? String
+        }
+        print("Visible field labels: \(labelValues)")
+        precondition(expectedLabels.allSatisfy { labelValues.contains($0) }, "A visible field label is missing")
+        let fieldLabels = labelValues.filter { expectedLabels.contains($0) }
+        precondition(fieldLabels == expectedLabels, "Numeric field labels are out of order")
+        let positions = native.map { $0.convert($0.bounds, to: board).midY }
+        precondition(zip(positions, positions.dropFirst()).allSatisfy { $0 < $1 }, "Numeric fields are not in vertical order")
+        window.recalculateKeyViewLoop()
+        var keyView: NSView? = native.first
+        var visitedKeys = Set<ObjectIdentifier>(), keyboardFields: [ObjectIdentifier] = []
+        while let current = keyView, visitedKeys.insert(ObjectIdentifier(current)).inserted {
+            if native.contains(where: { $0 === current }) { keyboardFields.append(ObjectIdentifier(current)) }
+            keyView = current.nextValidKeyView
+        }
+        precondition(keyboardFields == native.map(ObjectIdentifier.init), "Keyboard field order differs from visual order")
+        print("PASS: all six visible unit labels and the native keyboard field order match the linear layout")
+
+        let entries = ["2.75", "125.5", "-12.25", "18.75", "45.25", "63.5"]
+        for (index, entry) in entries.enumerated() {
+            let field = native[index]
+            precondition(window.makeFirstResponder(field))
+            guard let editor = field.currentEditor() as? NSTextView else { fatalError("Native field editor unavailable") }
+            editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+            editor.insertText(entry, replacementRange: editor.selectedRange())
+            precondition(window.makeFirstResponder(nil))
+            try await Task.sleep(for: .milliseconds(20))
+            let actual: Double
+            switch index {
+            case 0: actual = sourceContext.imageSeconds
+            case 1: actual = sourceContext.imageDraft!.scale
+            case 2: actual = sourceContext.imageDraft!.horizontal
+            case 3: actual = sourceContext.imageDraft!.vertical
+            case 4: actual = sourceContext.imageDraft!.rotation!
+            default: actual = sourceContext.imageDraft!.opacity
+            }
+            precondition(abs(actual - Double(entry)!) < 0.00001, "Typed value did not reach image settings: \(entry), got \(actual)")
+        }
+        print("PASS: six native text fields accept precise decimal values, including negative offsets")
+        precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
+        print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
         precondition(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground)
         print("PASS: native Project Source image icon, button role, accessible Image value, and unchanged foreground app")
 

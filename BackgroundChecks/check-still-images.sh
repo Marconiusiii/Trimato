@@ -11,4 +11,4 @@ ln -s "$check_root/../Trimato/Trimato/Resources/Tools/ffprobe" "$scratch/Check.a
 xcrun swiftc -parse-as-library -module-cache-path "$scratch/ModuleCache" -I "$products" \
     "$check_root/StillImageCheck.swift" "$binary_directory/Trimato.debug.dylib" \
     -Xlinker -rpath -Xlinker "$binary_directory" -o "$scratch/Check.app/Contents/MacOS/check"
-"$scratch/Check.app/Contents/MacOS/check"
+"$scratch/Check.app/Contents/MacOS/check" "${@:2}"

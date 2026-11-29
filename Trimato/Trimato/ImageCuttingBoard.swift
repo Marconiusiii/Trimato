@@ -29,70 +29,64 @@ struct ImageCuttingBoard: View {
     private var tracks: [TimelineTrack] { controller.project.orderedTimelineTracks.filter { $0.kind == .video } }
 
     var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Image Cutting Board").font(.headline).accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let preview {
-                        Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
-                            .frame(maxHeight: 180).accessibilityLabel(asset?.name ?? "Image")
-                    }
-                    TextField("Duration in Seconds", value: $context.imageSeconds, format: .number)
-                    Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
-                    if appearance.wrappedValue.imageTransparent == false {
-                        ColorPicker("Background Color", selection: Binding(get: {
-                            let color = appearance.wrappedValue.imageBackground ?? .black
-                            return Color(red: color.red, green: color.green, blue: color.blue)
-                        }, set: { color in
-                            if let rgb = NSColor(color).usingColorSpace(.sRGB) {
-                                appearance.wrappedValue.imageBackground = ImageBackgroundColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
-                            }
-                        }), supportsOpacity: false)
-                    }
-                    Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
-                        ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Picker("Position", selection: appearance.position) {
-                        ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 12) {
-                    valueSlider("Scale", value: Binding(get: { appearance.wrappedValue.scale }, set: {
-                        appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize), still: true)
-                    }), range: 0...400, unit: "percent")
-                    valueSlider("Rotation", value: Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
-                        appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize))
-                    }), range: -180...180, unit: "degrees")
-                    Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
-                    valueSlider("Horizontal Offset", value: appearance.horizontal, range: -200...200, unit: "percent")
-                    valueSlider("Vertical Offset", value: appearance.vertical, range: -200...200, unit: "percent")
-                    valueSlider("Opacity", value: appearance.opacity, range: 0...100, unit: "percent")
-                    Picker("Blend Mode", selection: appearance.blend) {
-                        ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Button("Reset Values") { context.imageDraft = ImageAppearance() }
-                    Button("Preview in Project", action: makePreview)
-                    if context.isTimelineEntry {
-                        Button("Update Image") { _ = context.performUpdate() }
-                    }
-                    Picker("Video Track", selection: $trackID) {
-                        ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                    HStack {
-                        Button("Append") { place(.append) }
-                        Menu("Add at Playhead") {
-                            Button("Insert and Split") { place(.insert) }
-                            Button("Insert and Replace") { place(.replaceRemainder) }
+            if let preview {
+                Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
+                    .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
+            }
+            Form {
+                numericField("Duration in Seconds", value: $context.imageSeconds, formatter: Self.durationFormatter)
+                Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
+                    ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Position", selection: appearance.position) {
+                    ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numericField("Scale in Percent", value: Binding(get: { appearance.wrappedValue.scale }, set: {
+                    appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize), still: true)
+                }), formatter: Self.scaleFormatter)
+                numericField("Horizontal Offset in Percent", value: appearance.horizontal, formatter: Self.offsetFormatter)
+                numericField("Vertical Offset in Percent", value: appearance.vertical, formatter: Self.offsetFormatter)
+                numericField("Rotation in Degrees", value: Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
+                    appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize))
+                }), formatter: Self.rotationFormatter)
+                Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
+                Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
+                if appearance.wrappedValue.imageTransparent == false {
+                    ColorPicker("Background Color", selection: Binding(get: {
+                        let color = appearance.wrappedValue.imageBackground ?? .black
+                        return Color(red: color.red, green: color.green, blue: color.blue)
+                    }, set: { color in
+                        if let rgb = NSColor(color).usingColorSpace(.sRGB) {
+                            appearance.wrappedValue.imageBackground = ImageBackgroundColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
                         }
-                    }.disabled(trackID == nil)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    }), supportsOpacity: false)
+                }
+                numericField("Opacity in Percent", value: appearance.opacity, formatter: Self.opacityFormatter)
+                Picker("Blend Mode", selection: appearance.blend) {
+                    ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            }.formStyle(.columns)
+            Button("Reset Values") { context.imageDraft = ImageAppearance() }
+            Button("Preview in Project", action: makePreview)
+            if context.isTimelineEntry {
+                Button("Update Image") { _ = context.performUpdate() }
             }
-            HStack {
-                ContextualHelpButton(topic: .clipEditor)
-                Spacer()
-                Button("Close") { context.hostWindow?.performClose(nil) }
+            Picker("Video Track", selection: $trackID) {
+                ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
             }
-        }.padding()
+            Button("Append") { place(.append) }.disabled(trackID == nil)
+            Menu("Add at Playhead") {
+                Button("Insert and Split") { place(.insert) }
+                Button("Insert and Replace") { place(.replaceRemainder) }
+            }.disabled(trackID == nil)
+            ContextualHelpButton(topic: .clipEditor)
+            Button("Close") { context.hostWindow?.performClose(nil) }
+        }
+        .pickerStyle(.menu)
+        .padding()
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             trackID = tracks.first(where: { $0.id == controller.activeTimelineTrackID })?.id ?? tracks.first?.id
             context.finishOpening()
@@ -110,14 +104,26 @@ struct ImageCuttingBoard: View {
         }
     }
 
-    private func valueSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
-        HStack {
-            Slider(value: value, in: range) { Text(title) }
-                .accessibilityValue("\(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1)))) \(unit)")
-            Text(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + " " + unit)
-                .accessibilityHidden(true)
-        }
+    private static func formatter(_ range: ClosedRange<Double>) -> NumberFormatter {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.maximumFractionDigits = 6
+        formatter.minimum = NSNumber(value: range.lowerBound)
+        formatter.maximum = NSNumber(value: range.upperBound)
+        return formatter
     }
+    private static let durationFormatter = formatter(0.01...86400)
+    private static let scaleFormatter = formatter(0...400)
+    private static let offsetFormatter = formatter(-200...200)
+    private static let rotationFormatter = formatter(-180...180)
+    private static let opacityFormatter = formatter(0...100)
+
+    private func numericField(_ title: String, value: Binding<Double>, formatter: NumberFormatter) -> some View {
+        TextField(title, value: value, formatter: formatter, prompt: Text(""))
+            .frame(minWidth: 120)
+    }
+
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }
     private func place(_ action: PlacementAction) {
         guard let trackID else { return }
