@@ -96,10 +96,10 @@ struct ContentView: View {
             }
         }
         .operationProgress(viewModel.isExporting ? OperationProgress(
-            title: "Exporting Clip", progress: viewModel.exportProgress, cancel: viewModel.cancelExport
+            title: viewModel.exportProgressTitle, progress: viewModel.exportProgress, cancel: viewModel.cancelExport
         ) : nil, outcome: viewModel.exportErrorMessage == nil ? .completed : .failed)
         .applicationMessage(viewModel.exportErrorMessage.map {
-            ApplicationMessageDescriptor(title: "Clip Could Not Be Exported", message: $0)
+            ApplicationMessageDescriptor(title: viewModel.exportFailureTitle, message: $0)
         }) {
             viewModel.dismissExportError()
         }
@@ -226,6 +226,11 @@ struct ClipExportControlsView: View {
             .buttonStyle(.borderedProminent)
             .editorPrimaryAction()
             .disabled(!viewModel.canExport)
+
+            if viewModel.showsWaveformExport {
+                Button("Export Waveform Image\u{2026}", action: viewModel.exportWaveformImage)
+                    .disabled(!viewModel.canExportWaveform)
+            }
 
             if !viewModel.isExporting, let exportStatus = viewModel.exportStatus {
                 Text(exportStatus)

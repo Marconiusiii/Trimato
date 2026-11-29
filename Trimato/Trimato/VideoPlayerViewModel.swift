@@ -176,6 +176,8 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     @Published private(set) var isExporting = false
+    @Published private(set) var exportProgressTitle = "Exporting Clip"
+    private(set) var exportFailureTitle = "Clip Could Not Be Exported"
     @Published private(set) var exportStatus: String?
     @Published private(set) var exportProgress: Double?
     @Published private(set) var exportErrorMessage: String?
@@ -327,6 +329,14 @@ final class VideoPlayerViewModel: ObservableObject {
         guard hasMedia, clipEffectsReady, !isExporting, !isPresentingExportPanel, !isApplyingEdit else { return false }
         if inMarker == nil, outMarker == nil { return true }
         return Self.validExportRange(inMarker: inMarker, outMarker: outMarker) != nil
+    }
+
+    var showsWaveformExport: Bool { mediaSource?.hasAudio == true }
+
+    var canExportWaveform: Bool {
+        guard showsWaveformExport, hasMedia, !isLoadingMedia, !isExporting,
+              !isPresentingExportPanel, !isApplyingEdit, let editTimeline else { return false }
+        return !WaveformImageExporter.sourceRanges(in: editTimeline, inMarker: inMarker, outMarker: outMarker).isEmpty
     }
 
     var canDeleteSelection: Bool {
@@ -1134,6 +1144,29 @@ final class VideoPlayerViewModel: ObservableObject {
         }
     }
 
+    func exportWaveformImage() {
+        guard canExportWaveform, NSApp.modalWindow == nil,
+              let window = NSApp.keyWindow, window.attachedSheet == nil,
+              let mediaSource, let editTimeline else { return }
+        let ranges = WaveformImageExporter.sourceRanges(in: editTimeline, inMarker: inMarker, outMarker: outMarker)
+        let baseName = mediaSource.originalURL.deletingPathExtension().lastPathComponent + "-waveform"
+        let panel = WaveformImageSavePanel(baseName: baseName)
+        let asset = mediaSource.usesProxy ? mediaSource.playbackAsset : mediaSource.originalAsset
+        isPresentingExportPanel = true
+        Task { @MainActor [weak self] in
+            let selection = await panel.selection(parentWindow: window)
+            guard let self else { return }
+            self.isPresentingExportPanel = false
+            guard let selection else { return }
+            self.runClipExport(outputURL: selection.url, status: "Exporting waveform image",
+                               progressTitle: "Exporting Waveform Image", initialProgress: 0,
+                               failureTitle: "Waveform Image Could Not Be Exported") { progress in
+                try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
+                    protecting: mediaSource.originalURL, format: selection.format, to: selection.url, progress: progress)
+            }
+        }
+    }
+
     private func startClipExport(
         mediaSource: MediaSource,
         sourceRanges: [CMTimeRange],
@@ -1141,39 +1174,44 @@ final class VideoPlayerViewModel: ObservableObject {
         outputURL: URL,
         audioMode: ExportAudioMode
     ) {
-        isExporting = true
-        exportStatus = "Exporting clip"
-        exportProgress = format == .original ? nil : 0
+        let original = self.mediaSource?.originalURL
+        runClipExport(outputURL: outputURL, status: "Exporting clip",
+                      progressTitle: "Exporting Clip", initialProgress: format == .original ? nil : 0,
+                      failureTitle: "Clip Could Not Be Exported") { progress in
+            if let original {
+                try ExportFileCommit.protectSources([original], destination: outputURL)
+            }
+            switch mediaSource.mode {
+            case .nativePassthrough:
+                try await ClipExporter.export(
+                    asset: mediaSource.originalAsset, sourceRanges: sourceRanges,
+                    sourceContentType: mediaSource.contentType, format: format,
+                    to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, progress: progress
+                )
+            case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
+                try await FFmpegClipExporter.export(
+                    sourceURL: mediaSource.originalURL, sourceRanges: sourceRanges,
+                    hasAudio: mediaSource.hasAudio, format: format,
+                    to: outputURL, audioMode: audioMode, progress: progress
+                )
+            }
+        }
+    }
+
+    private func runClipExport(outputURL: URL, status: String, progressTitle: String,
+                               initialProgress: Double?, failureTitle: String,
+                               operation: @escaping (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void) {
+        exportProgressTitle = progressTitle
+        exportFailureTitle = failureTitle
+        exportStatus = status
+        exportProgress = initialProgress
         exportErrorMessage = nil
+        isExporting = true
         announce("Export started")
         exportTask = Task { @MainActor in
             defer { outputURL.stopAccessingSecurityScopedResource() }
             do {
-                if let original = self.mediaSource?.originalURL {
-                    try ExportFileCommit.protectSources([original], destination: outputURL)
-                }
-                switch mediaSource.mode {
-                case .nativePassthrough:
-                    try await ClipExporter.export(
-                        asset: mediaSource.originalAsset,
-                        sourceRanges: sourceRanges,
-                        sourceContentType: mediaSource.contentType,
-                        format: format,
-                        to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial
-                    ) { [weak self] progress in
-                        self?.exportProgress = progress
-                    }
-                case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
-                    try await FFmpegClipExporter.export(
-                        sourceURL: mediaSource.originalURL,
-                        sourceRanges: sourceRanges,
-                        hasAudio: mediaSource.hasAudio,
-                        format: format,
-                        to: outputURL, audioMode: audioMode
-                    ) { [weak self] progress in
-                        self?.exportProgress = progress
-                    }
-                }
+                try await operation { [weak self] progress in self?.exportProgress = progress }
                 try Task.checkCancellation()
                 self.isExporting = false
                 self.exportProgress = nil
@@ -1199,7 +1237,7 @@ final class VideoPlayerViewModel: ObservableObject {
                     let message = ProjectExporter.userFacingMessage(for: error)
                     self.exportStatus = "Export failed"
                     self.exportErrorMessage = message
-                    self.announce("Clip could not be exported. \(message)")
+                    self.announce("\(failureTitle). \(message)")
                 }
             }
         }
