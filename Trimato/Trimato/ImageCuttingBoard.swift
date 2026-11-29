@@ -9,6 +9,9 @@ struct ImageCuttingBoard: View {
     @State private var previewProject: TrimatoProject?
     @State private var showingPreview = false
     @State private var trackID: UUID?
+    @State private var numericEdits: [NumericField: String] = [:]
+    @FocusState private var focusedField: NumericField?
+    @Namespace private var numericLabels
     private var controller: ProjectController { context.controller }
     private var asset: MediaAssetRecord? { controller.asset(for: context.editSelection) }
     private var appearance: Binding<ImageAppearance> {
@@ -36,21 +39,17 @@ struct ImageCuttingBoard: View {
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
             }
             Form {
-                numericField("Duration", value: $context.imageSeconds, formatter: Self.durationFormatter)
+                numericField(.duration)
                 Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
                     ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Picker("Position", selection: appearance.position) {
                     ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numericField("Scale", value: Binding(get: { appearance.wrappedValue.scale }, set: {
-                    appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize), still: true)
-                }), formatter: Self.scaleFormatter)
-                numericField("Horizontal Offset", value: appearance.horizontal, formatter: Self.offsetFormatter)
-                numericField("Vertical Offset", value: appearance.vertical, formatter: Self.offsetFormatter)
-                numericField("Rotation", value: Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
-                    appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize))
-                }), formatter: Self.rotationFormatter)
+                numericField(.scale)
+                numericField(.horizontalOffset)
+                numericField(.verticalOffset)
+                numericField(.rotation)
                 Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
                 Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
                 if appearance.wrappedValue.imageTransparent == false {
@@ -63,15 +62,18 @@ struct ImageCuttingBoard: View {
                         }
                     }), supportsOpacity: false)
                 }
-                numericField("Opacity", value: appearance.opacity, formatter: Self.opacityFormatter)
+                numericField(.opacity)
                 Picker("Blend Mode", selection: appearance.blend) {
                     ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }.formStyle(.columns)
-            Button("Reset Values") { context.imageDraft = ImageAppearance() }
+            Button("Reset Values") {
+                guard commitNumericEdits() else { return }
+                context.imageDraft = ImageAppearance()
+            }
             Button("Preview in Project", action: makePreview)
             if context.isTimelineEntry {
-                Button("Update Image") { _ = context.performUpdate() }
+                Button("Update Image") { if commitNumericEdits() { _ = context.performUpdate() } }
             }
             Picker("Video Track", selection: $trackID) {
                 ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
@@ -82,11 +84,18 @@ struct ImageCuttingBoard: View {
                 Button("Insert and Replace") { place(.replaceRemainder) }
             }.disabled(trackID == nil)
             ContextualHelpButton(topic: .clipEditor)
-            Button("Close") { context.hostWindow?.performClose(nil) }
+            Button("Close") {
+                if !context.isTimelineEntry || commitNumericEdits() {
+                    context.hostWindow?.performClose(nil)
+                }
+            }
         }
         .pickerStyle(.menu)
         .padding()
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: focusedField) { previous, _ in
+            if let previous { _ = commitNumericEdit(previous) }
+        }
         .onAppear {
             trackID = tracks.first(where: { $0.id == controller.activeTimelineTrackID })?.id ?? tracks.first?.id
             context.finishOpening()
@@ -104,42 +113,140 @@ struct ImageCuttingBoard: View {
         }
     }
 
-    private static func formatter(_ range: ClosedRange<Double>, unit: String) -> NumberFormatter {
+    private enum NumericField: String, CaseIterable {
+        case duration = "Duration"
+        case scale = "Scale"
+        case horizontalOffset = "Horizontal Offset"
+        case verticalOffset = "Vertical Offset"
+        case rotation = "Rotation"
+        case opacity = "Opacity"
+
+        var range: ClosedRange<Double> {
+            switch self {
+            case .duration: 0.01...86400
+            case .scale: 0...400
+            case .horizontalOffset, .verticalOffset: -200...200
+            case .rotation: -180...180
+            case .opacity: 0...100
+            }
+        }
+
+        var unit: String {
+            switch self {
+            case .duration: " s"
+            case .rotation: "°"
+            default: "%"
+            }
+        }
+    }
+
+    private static let formatters = Dictionary(uniqueKeysWithValues: NumericField.allCases.map { field in
         let formatter = NumberFormatter()
-        if unit == "%" {
+        if field.unit == "%" {
             formatter.numberStyle = .percent
-            // Image settings store percentage points, so 100 means 100 percent.
+            // Image settings store percentage points.
             formatter.multiplier = 1
         } else {
             formatter.numberStyle = .decimal
-            formatter.positiveSuffix = unit
-            formatter.negativeSuffix = unit
+            formatter.positiveSuffix = field.unit
+            formatter.negativeSuffix = field.unit
         }
-        formatter.isLenient = true
         formatter.usesGroupingSeparator = false
         formatter.maximumFractionDigits = 6
-        formatter.minimum = NSNumber(value: range.lowerBound)
-        formatter.maximum = NSNumber(value: range.upperBound)
-        return formatter
-    }
-    private static let durationFormatter = formatter(0.01...86400, unit: " s")
-    private static let scaleFormatter = formatter(0...400, unit: "%")
-    private static let offsetFormatter = formatter(-200...200, unit: "%")
-    private static let rotationFormatter = formatter(-180...180, unit: "°")
-    private static let opacityFormatter = formatter(0...100, unit: "%")
+        return (field, formatter)
+    })
 
-    private func numericField(_ title: String, value: Binding<Double>, formatter: NumberFormatter) -> some View {
-        TextField(title, value: value, formatter: formatter, prompt: Text(""))
-            .frame(minWidth: 120)
+    private func value(for field: NumericField) -> Binding<Double> {
+        let frame = CGRect(origin: .zero, size: frameSize)
+        switch field {
+        case .duration: return $context.imageSeconds
+        case .scale:
+            return Binding(get: { appearance.wrappedValue.scale }, set: {
+                appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: frame, still: true)
+            })
+        case .horizontalOffset: return appearance.horizontal
+        case .verticalOffset: return appearance.vertical
+        case .rotation:
+            return Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
+                appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: frame)
+            })
+        case .opacity: return appearance.opacity
+        }
+    }
+
+    private func formattedValue(_ field: NumericField) -> String {
+        Self.formatters[field]!.string(from: NSNumber(value: value(for: field).wrappedValue)) ?? ""
+    }
+
+    private func numericField(_ field: NumericField) -> some View {
+        LabeledContent {
+            HStack {
+                TextField(field.rawValue, text: Binding(
+                    get: { numericEdits[field] ?? formattedValue(field) },
+                    set: { numericEdits[field] = $0 }
+                ), prompt: Text(""))
+                .labelsHidden()
+                .accessibilityLabeledPair(role: .content, id: field, in: numericLabels)
+                .frame(minWidth: 120)
+                .focused($focusedField, equals: field)
+                .onSubmit { _ = commitNumericEdit(field) }
+                .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
+                    guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+                    step(field, by: key.key == .upArrow ? 1 : -1)
+                    return .handled
+                }
+                Stepper("\(field.rawValue) adjustment", onIncrement: {
+                    step(field, by: 1)
+                }, onDecrement: {
+                    step(field, by: -1)
+                })
+                .labelsHidden()
+                // The editable field also adjusts with Up and Down.
+                .accessibilityHidden(true)
+            }
+        } label: {
+            Text(field.rawValue)
+                .accessibilityLabeledPair(role: .label, id: field, in: numericLabels)
+        }
+    }
+
+    @discardableResult
+    private func commitNumericEdit(_ field: NumericField) -> Bool {
+        guard let edit = numericEdits[field] else { return true }
+        let formatter = Self.formatters[field]!
+        let input = edit.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The system formatter parses the unit when supplied. Try the locale's
+        // suffix as well so users can enter a plain number.
+        let suffix = input.hasPrefix(formatter.minusSign) ? formatter.negativeSuffix : formatter.positiveSuffix
+        guard let number = (formatter.number(from: input) ?? formatter.number(from: input + (suffix ?? "")))?.doubleValue,
+              field.range.contains(number) else {
+            context.presentedError = ProjectPresentedError(title: "Invalid \(field.rawValue)",
+                message: "Enter a value from \(formatter.string(from: NSNumber(value: field.range.lowerBound)) ?? "") to \(formatter.string(from: NSNumber(value: field.range.upperBound)) ?? "").")
+            return false
+        }
+        value(for: field).wrappedValue = number
+        numericEdits[field] = nil
+        return true
+    }
+
+    private func commitNumericEdits() -> Bool {
+        NumericField.allCases.allSatisfy { commitNumericEdit($0) }
+    }
+
+    private func step(_ field: NumericField, by amount: Double) {
+        guard commitNumericEdit(field) else { return }
+        let binding = value(for: field)
+        binding.wrappedValue = min(max(binding.wrappedValue + amount, field.range.lowerBound), field.range.upperBound)
     }
 
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }
     private func place(_ action: PlacementAction) {
-        guard let trackID else { return }
+        guard let trackID, commitNumericEdits() else { return }
         do { try controller.placeImage(editing: context.editSelection, settings: appearance.wrappedValue, seconds: context.imageSeconds, placement: action, trackID: trackID) }
         catch { report(error) }
     }
     private func makePreview() {
+        guard commitNumericEdits() else { return }
         do {
             try StillImageRenderer.validate(seconds: context.imageSeconds, settings: appearance.wrappedValue)
             var project = controller.project

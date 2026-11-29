@@ -217,7 +217,7 @@ struct SourceMetadataHost: View {
             element.responds(to: NSSelectorFromString(key)) ? element.value(forKey: key) : nil
         }
         let fields = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXTextField" }
-        precondition(fields.count == 6)
+        precondition(fields.count == 6, "Expected six editable accessibility fields, found \(fields.count)")
         func nativeFields(_ view: NSView) -> [NSTextField] {
             (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? view.subviews.flatMap(nativeFields)
         }
@@ -253,7 +253,11 @@ struct SourceMetadataHost: View {
                 precondition(window.makeFirstResponder(field))
                 guard let editor = field.currentEditor() as? NSTextView else { fatalError("Native field editor unavailable") }
                 editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
-                editor.insertText(entry, replacementRange: editor.selectedRange())
+                for character in entry {
+                    editor.insertText(String(character), replacementRange: editor.selectedRange())
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                precondition(editor.string == entry, "Text changed before commit: expected \(entry), got \(editor.string)")
                 precondition(window.makeFirstResponder(nil))
                 try await Task.sleep(for: .milliseconds(20))
                 let actual: Double
@@ -273,6 +277,51 @@ struct SourceMetadataHost: View {
             }
         }
         print("PASS: six native fields accept numbers with or without units and expose formatted values with units")
+        let scaleField = native[1]
+        precondition(window.makeFirstResponder(scaleField))
+        guard let scaleEditor = scaleField.currentEditor() as? NSTextView else { fatalError("Scale editor unavailable") }
+        scaleEditor.setSelectedRange(NSRange(location: 0, length: (scaleEditor.string as NSString).length))
+        for digit in ["2", "5"] {
+            scaleEditor.insertText(digit, replacementRange: scaleEditor.selectedRange())
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(scaleEditor.string == "25")
+        func sendArrow(_ character: String, keyCode: UInt16) async throws {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: false, keyCode: keyCode)!
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await sendArrow("\u{F700}", keyCode: 126)
+        precondition(sourceContext.imageDraft?.scale == 26, "Up Arrow did not adjust the focused field")
+        try await sendArrow("\u{F701}", keyCode: 125)
+        precondition(sourceContext.imageDraft?.scale == 25, "Down Arrow did not adjust the focused field")
+        let steppers = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXIncrementor" }
+        precondition(steppers.isEmpty, "Found \(steppers.count) separate accessibility steppers")
+        precondition(accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXTextField" }.count == 6)
+        print("PASS: six editable accessibility fields and no separate stepper stops")
+        let opacityField = native[5]
+        precondition(window.makeFirstResponder(opacityField))
+        guard let opacityEditor = opacityField.currentEditor() as? NSTextView else { fatalError("Opacity editor unavailable") }
+        opacityEditor.setSelectedRange(NSRange(location: 0, length: (opacityEditor.string as NSString).length))
+        for digit in ["2", "5"] {
+            opacityEditor.insertText(digit, replacementRange: opacityEditor.selectedRange())
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let append = accessibilityElements().first(where: {
+            read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == "Append"
+        }) else { fatalError("Append button unavailable") }
+        let press = NSSelectorFromString("accessibilityPerformPress")
+        precondition(append.responds(to: press))
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        precondition(unsafeBitCast(append.method(for: press), to: Press.self)(append, press))
+        try await Task.sleep(for: .milliseconds(25))
+        guard case .timelineClip(let appendedID) = placementController.selection else { fatalError("Append did not select a clip") }
+        precondition(placementController.project.timelineClip(id: appendedID)?.imageAppearance?.opacity == 25,
+                     "Append lost the pending opacity edit")
+        print("PASS: field arrows adjust the typed value, and Append commits a pending edit")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
         print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
         precondition(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground)
