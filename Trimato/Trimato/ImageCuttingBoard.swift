@@ -31,8 +31,8 @@ struct ImageCuttingBoard: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text("Image Cutting Board").font(.headline).accessibilityAddTraits(.isHeader)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
                     if let preview {
                         Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
                             .frame(maxHeight: 180).accessibilityLabel(asset?.name ?? "Image")
@@ -55,6 +55,8 @@ struct ImageCuttingBoard: View {
                     Picker("Position", selection: appearance.position) {
                         ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 12) {
                     valueSlider("Scale", value: Binding(get: { appearance.wrappedValue.scale }, set: {
                         appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize), still: true)
                     }), range: 0...400, unit: "percent")
@@ -70,7 +72,9 @@ struct ImageCuttingBoard: View {
                     }
                     Button("Reset Values") { context.imageDraft = ImageAppearance() }
                     Button("Preview in Project", action: makePreview)
-                    Button(context.isTimelineEntry ? "Update Image" : "Save Image Settings") { _ = context.performUpdate() }
+                    if context.isTimelineEntry {
+                        Button("Update Image") { _ = context.performUpdate() }
+                    }
                     Picker("Video Track", selection: $trackID) {
                         ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
                     }
@@ -81,8 +85,8 @@ struct ImageCuttingBoard: View {
                             Button("Insert and Replace") { place(.replaceRemainder) }
                         }
                     }.disabled(trackID == nil)
-                }.padding()
-            }.accessibilityLabel("Image Cutting Board")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack {
                 ContextualHelpButton(topic: .clipEditor)
                 Spacer()
@@ -111,6 +115,7 @@ struct ImageCuttingBoard: View {
             Slider(value: value, in: range) { Text(title) }
                 .accessibilityValue("\(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1)))) \(unit)")
             Text(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + " " + unit)
+                .accessibilityHidden(true)
         }
     }
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }

@@ -258,7 +258,7 @@ final class ClipPlacementCommandContext: ObservableObject {
     }
 
     var hasUncommittedChanges: Bool {
-        imageChanged || (isTimelineEntry && (draft.hasChanges || audioSettings != baselineAudioSettings || filters != baselineFilters))
+        isTimelineEntry && (imageChanged || draft.hasChanges || audioSettings != baselineAudioSettings || filters != baselineFilters)
     }
 
     var canUpdate: Bool {
@@ -266,7 +266,8 @@ final class ClipPlacementCommandContext: ObservableObject {
     }
 
     var hasPendingQuitChanges: Bool {
-        hasUncommittedChanges || audioSettings != baselineAudioSettings || filters != baselineFilters
+        if imageDraft != nil { return hasUncommittedChanges }
+        return hasUncommittedChanges || audioSettings != baselineAudioSettings || filters != baselineFilters
     }
 
     func refreshCommittedEffects() {
@@ -406,6 +407,7 @@ final class ClipPlacementCommandContext: ObservableObject {
 
     @discardableResult
     func performUpdate() -> Bool {
+        guard isTimelineEntry else { return false }
         if let imageDraft {
             do {
                 try controller.updateImage(editing: editSelection, settings: imageDraft, seconds: imageSeconds)
@@ -413,7 +415,6 @@ final class ClipPlacementCommandContext: ObservableObject {
                 return true
             } catch { presentedError = ProjectPresentedError(title: "Could Not Update Image", message: error.localizedDescription); return false }
         }
-        guard isTimelineEntry else { return false }
         guard !segments.isEmpty else {
             presentedError = ProjectPresentedError(
                 title: "Clip Could Not Be Updated",
@@ -840,10 +841,10 @@ private struct ClipEditorCloseConfirmationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(commandContext.imageDraft != nil ? "Save Image Settings Before Closing?" : "Update Clip Before Closing?")
+            Text("Update Clip Before Closing?")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text(commandContext.imageDraft != nil ? "The image settings have changes that have not been applied to the project." : "This timeline clip has changes that have not been applied to the project.")
+            Text("This timeline clip has changes that have not been applied to the project.")
             HStack {
                 Button("Cancel") { commandContext.chooseCloseDecision(.cancel) }
                     .keyboardShortcut(.cancelAction)
@@ -851,7 +852,7 @@ private struct ClipEditorCloseConfirmationView: View {
                 Button("Close without Updating", role: .destructive) {
                     commandContext.chooseCloseDecision(.discard)
                 }
-                NativeDefaultButton(title: commandContext.imageDraft != nil ? "Save Image Settings" : "Update Clip") {
+                NativeDefaultButton(title: commandContext.imageDraft != nil ? "Update Image" : "Update Clip") {
                     commandContext.chooseCloseDecision(.update)
                 }
             }
