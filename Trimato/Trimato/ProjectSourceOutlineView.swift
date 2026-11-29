@@ -348,6 +348,7 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
                 button.configure(
                     assetID: assetID,
                     title: node.name,
+                    kind: source?.controller.project.asset(id: assetID)?.mediaKind ?? .audio,
                     missing: source?.controller.mediaFiles.missingIDs.contains(assetID) == true,
                     owner: self,
                     accessibilityIdentifier: accessibilityIdentifier(for: node.id)
@@ -681,13 +682,19 @@ private final class ProjectSourceAppKitOutlineView: NSOutlineView {
 private final class ProjectSourceAssetButton: NSButton {
     private var baseTitle = ""
     private var sourceMissing = false
+    private var mediaKind = ProjectMediaKind.audio
+    private var renderedKind: ProjectMediaKind?
     func setSourceMissing(_ missing: Bool) {
         let label = baseTitle + (missing ? ", Source Missing" : "")
-        guard title != label || sourceMissing != missing else { return }
+        guard title != label || sourceMissing != missing || renderedKind != mediaKind else { return }
+        renderedKind = mediaKind
+
         sourceMissing = missing
         title = label
-        image = missing ? NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil) : nil
-        imagePosition = missing ? .imageLeading : .noImage
+        image = NSImage(systemSymbolName: missing ? "exclamationmark.triangle.fill" : mediaKind.symbol, accessibilityDescription: nil)
+        setAccessibilityValue(mediaKind.rawValue)
+        cell?.setAccessibilityValue(mediaKind.rawValue)
+        imagePosition = .imageLeading
     }
     private var assetID: UUID?
     private weak var owner: ProjectSourceNativeOutline.Coordinator?
@@ -709,12 +716,14 @@ private final class ProjectSourceAssetButton: NSButton {
     func configure(
         assetID: UUID,
         title: String,
+        kind: ProjectMediaKind,
         missing: Bool,
         owner: ProjectSourceNativeOutline.Coordinator,
         accessibilityIdentifier: String
     ) {
         self.assetID = assetID
         self.baseTitle = title
+        self.mediaKind = kind
         setSourceMissing(missing)
         self.owner = owner
         setAccessibilityLabel(nil)

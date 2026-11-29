@@ -1095,8 +1095,9 @@ extension TrimatoProject {
         }).first(where: \.hasVideo),
               let width = asset.naturalWidth,
               let height = asset.naturalHeight else { return }
-        format.width = width
-        format.height = height
+        let scale = asset.image == nil ? 1.0 : min(1.0, 8192.0 / Double(max(width, height)))
+        format.width = asset.image == nil ? width : max(2, Int(Double(width) * scale) / 2 * 2)
+        format.height = asset.image == nil ? height : max(2, Int(Double(height) * scale) / 2 * 2)
         format.frameRate = ProjectFormat.stableFrameRate(asset.frameRate ?? 30)
     }
 
@@ -1558,15 +1559,18 @@ extension TrimatoProject {
     private mutating func resolveAutomaticFormat(from asset: MediaAssetRecord) {
         guard format.mode == .automatic, !format.isResolved,
               let width = asset.naturalWidth, let height = asset.naturalHeight else { return }
-        format.width = width
-        format.height = height
+        let scale = asset.image == nil ? 1.0 : min(1.0, 8192.0 / Double(max(width, height)))
+        format.width = asset.image == nil ? width : max(2, Int(Double(width) * scale) / 2 * 2)
+        format.height = asset.image == nil ? height : max(2, Int(Double(height) * scale) / 2 * 2)
         format.frameRate = ProjectFormat.stableFrameRate(asset.frameRate ?? 30)
     }
 
     private func makeTimelineClip(asset: MediaAssetRecord, segments: [SourceSegment]?) throws -> TimelineClip {
         let selected = (segments ?? asset.sourceEdit).filter { $0.duration.isPositive }
         guard !selected.isEmpty else { throw ProjectTimelineError.emptyIncomingClip }
-        return TimelineClip(assetID: asset.id, name: asset.name, segments: selected)
+        var clip = TimelineClip(assetID: asset.id, name: asset.name, segments: selected)
+        clip.imageAppearance = asset.image
+        return clip
     }
 
     private func timelineDestination(
@@ -1623,6 +1627,8 @@ extension TrimatoProject {
         let originalTrackID = tracks.first { $0.clips.contains { $0.id == clip.id } }?.id ?? clip.effectDefaultsTrackID
         left.effectDefaultsTrackID = originalTrackID
         right.effectDefaultsTrackID = originalTrackID
+        left.imageAppearance = clip.imageAppearance
+        right.imageAppearance = clip.imageAppearance
         left.filters = clip.filters
         right.filters = clip.filters
         left.isIndependentAudio = clip.isIndependentAudio

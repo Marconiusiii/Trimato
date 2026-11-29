@@ -82,6 +82,7 @@ enum ProjectImportCoordinator {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
+        if MediaSelection.isImage(url) { return try StillImageRenderer.importRecord(url) }
         let metadata = try await metadata(for: url)
         let bookmark = try? url.bookmarkData(
             options: [.withSecurityScope],

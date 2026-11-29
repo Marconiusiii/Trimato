@@ -7,8 +7,15 @@ import UniformTypeIdentifiers
 nonisolated enum MediaSelection {
     static let additionalExtensions = ["mkv", "webm", "ts", "mts", "m2ts", "vob", "wmv", "flv"]
 
+    static let imageTypes: [UTType] = [.jpeg, .png, .heic, .heif]
+
+    static func isImage(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return imageTypes.contains { type.conforms(to: $0) }
+    }
+
     static var mediaTypes: [UTType] {
-        [.movie, .audio] + additionalExtensions.compactMap { UTType(filenameExtension: $0) }
+        [.movie, .audio] + imageTypes + additionalExtensions.compactMap { UTType(filenameExtension: $0) }
     }
 
     static func isSupportedMedia(_ url: URL, contentType: UTType? = nil) -> Bool {
@@ -19,11 +26,11 @@ nonisolated enum MediaSelection {
         let ext = resourceExtension.flatMap { $0.isEmpty ? nil : $0 } ?? url.pathExtension
         if additionalExtensions.contains(ext.lowercased()) { return true }
         let types = [contentType, values?.contentType, UTType(filenameExtension: ext)].compactMap { $0 }
-        return types.contains { $0.conforms(to: .movie) || $0.conforms(to: .audio) }
+        return types.contains { type in type.conforms(to: .movie) || type.conforms(to: .audio) || imageTypes.contains { type.conforms(to: $0) } }
     }
 
     @MainActor static func configure(_ panel: NSOpenPanel, importing: Bool = false) {
-        panel.allowedContentTypes = mediaTypes + (importing ? [.subRipCaption, .webVTTCaption, .folder] : [])
+        panel.allowedContentTypes = (importing ? mediaTypes : [.movie, .audio] + additionalExtensions.compactMap { UTType(filenameExtension: $0) }) + (importing ? [.subRipCaption, .webVTTCaption, .folder] : [])
         panel.treatsFilePackagesAsDirectories = false
         panel.canChooseFiles = true
         panel.canChooseDirectories = importing

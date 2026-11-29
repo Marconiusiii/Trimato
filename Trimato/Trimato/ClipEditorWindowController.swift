@@ -92,7 +92,7 @@ final class ClipEditorCommandRouter: ObservableObject {
         if command == .update { return context.canUpdate }
         guard context.canPlace else { return false }
         if command == .insertOnTopWithAudio || command == .insertOnTopOverAudio {
-            return context.editsVideo
+            return context.editsVideo && context.imageDraft == nil
         }
         return true
     }
@@ -136,6 +136,12 @@ final class ClipPlacementCommandContext: ObservableObject {
         }
         return controller.asset(for: editSelection)?.hasVideo == true
     }
+
+    @Published var imageDraft: ImageAppearance?
+    @Published var imageSeconds = 5.0
+    private var baselineImage: ImageAppearance?
+    private var baselineImageSeconds = 5.0
+    var imageChanged: Bool { imageDraft != baselineImage || imageSeconds != baselineImageSeconds }
 
     @Published private(set) var segments: [SourceSegment]
     @Published private(set) var isKeyWindow = false
@@ -195,6 +201,13 @@ final class ClipPlacementCommandContext: ObservableObject {
         self.editSelection = editSelection
         self.segments = segments
         draft = ClipEditorDraft(segments: segments)
+        if let source = controller.asset(for: editSelection), let appearance = source.image {
+            let clip: TimelineClip? = if case .timelineClip(let id) = editSelection { controller.project.timelineClip(id: id) } else { nil }
+            imageDraft = clip?.imageAppearance ?? appearance
+            baselineImage = imageDraft
+            imageSeconds = clip?.duration.seconds ?? source.duration.seconds
+            baselineImageSeconds = imageSeconds
+        }
         if case .timelineClip(let id) = editSelection,
            controller.project.tracks.contains(where: { $0.kind == .audio && $0.clips.contains { $0.id == id } }) {
             let settings = controller.project.timelineClip(id: id)?.audioSettings ?? .neutral
@@ -245,7 +258,7 @@ final class ClipPlacementCommandContext: ObservableObject {
     }
 
     var hasUncommittedChanges: Bool {
-        isTimelineEntry && (draft.hasChanges || audioSettings != baselineAudioSettings || filters != baselineFilters)
+        imageChanged || (isTimelineEntry && (draft.hasChanges || audioSettings != baselineAudioSettings || filters != baselineFilters))
     }
 
     var canUpdate: Bool {
@@ -309,6 +322,12 @@ final class ClipPlacementCommandContext: ObservableObject {
                 message: ProjectTimelineError.emptyIncomingClip.localizedDescription
             )
             return nil
+        }
+        if let imageDraft {
+            guard let destination = trackID ?? controller.activeTimelineTrack.flatMap({ $0.kind == .video ? $0.id : nil }) ?? controller.project.tracks.first(where: { $0.kind == .video })?.id else { return nil }
+            do {
+                return try controller.placeImage(editing: editSelection, settings: imageDraft, seconds: imageSeconds, placement: placement, trackID: destination)
+            } catch { presentPlacementError(placement, trackID: destination, message: error.localizedDescription); return nil }
         }
         do {
             let placedID: UUID
@@ -387,6 +406,13 @@ final class ClipPlacementCommandContext: ObservableObject {
 
     @discardableResult
     func performUpdate() -> Bool {
+        if let imageDraft {
+            do {
+                try controller.updateImage(editing: editSelection, settings: imageDraft, seconds: imageSeconds)
+                baselineImage = imageDraft; baselineImageSeconds = imageSeconds
+                return true
+            } catch { presentedError = ProjectPresentedError(title: "Could Not Update Image", message: error.localizedDescription); return false }
+        }
         guard isTimelineEntry else { return false }
         guard !segments.isEmpty else {
             presentedError = ProjectPresentedError(
@@ -561,7 +587,7 @@ final class ClipEditorWindowCoordinator: ObservableObject {
             initialSegments: segments,
             commandContext: commandContext
         )
-        let editorName = ClipEditorMediaKind.name(hasVideo: commandContext.editsVideo)
+        let editorName = asset.image != nil ? "Image Cutting Board" : ClipEditorMediaKind.name(hasVideo: commandContext.editsVideo)
         let windowController = ClipEditorWindowController(
             title: "\(asset.name) (\(editorName))",
             rootView: rootView,
@@ -663,6 +689,10 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
             validate: { [weak commandContext] in
                 guard let commandContext, !commandContext.segments.isEmpty else {
                     throw QuitDraftError(message: "Set a valid In and Out range in the cutting board before saving.")
+                }
+                if let image = commandContext.imageDraft {
+                    try StillImageRenderer.validate(seconds: commandContext.imageSeconds, settings: image)
+                    return
                 }
                 guard commandContext.isTimelineEntry else {
                     throw QuitDraftError(message: "Add the source clip to a track before saving its effects and audio settings.")
@@ -773,13 +803,14 @@ private struct ClipEditorWindowView: View {
     @ObservedObject var commandContext: ClipPlacementCommandContext
 
     var body: some View {
-        SourceClipEditorView(
-            controller: controller,
-            asset: asset,
-            editSelection: editSelection,
-            initialSegments: initialSegments,
-            commandContext: commandContext
-        )
+        Group {
+            if asset.image != nil {
+                ImageCuttingBoard(context: commandContext)
+            } else {
+                SourceClipEditorView(controller: controller, asset: asset, editSelection: editSelection,
+                    initialSegments: initialSegments, commandContext: commandContext)
+            }
+        }
         .focusedObject(controller)
         .focusedObject(commandContext)
         .onExitCommand {
@@ -809,10 +840,10 @@ private struct ClipEditorCloseConfirmationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Update Clip Before Closing?")
+            Text(commandContext.imageDraft != nil ? "Save Image Settings Before Closing?" : "Update Clip Before Closing?")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("This timeline clip has changes that have not been applied to the project.")
+            Text(commandContext.imageDraft != nil ? "The image settings have changes that have not been applied to the project." : "This timeline clip has changes that have not been applied to the project.")
             HStack {
                 Button("Cancel") { commandContext.chooseCloseDecision(.cancel) }
                     .keyboardShortcut(.cancelAction)
@@ -820,7 +851,7 @@ private struct ClipEditorCloseConfirmationView: View {
                 Button("Close without Updating", role: .destructive) {
                     commandContext.chooseCloseDecision(.discard)
                 }
-                NativeDefaultButton(title: "Update Clip") {
+                NativeDefaultButton(title: commandContext.imageDraft != nil ? "Save Image Settings" : "Update Clip") {
                     commandContext.chooseCloseDecision(.update)
                 }
             }

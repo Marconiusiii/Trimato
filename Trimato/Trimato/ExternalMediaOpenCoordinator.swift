@@ -62,6 +62,7 @@ final class ExternalMediaOpenCoordinator: ObservableObject {
         guard url.isFileURL,
               url.pathExtension.caseInsensitiveCompare("trimato") != .orderedSame,
               MediaSelection.isSupportedMedia(url) else { return .ignore }
+        if MediaSelection.isImage(url), !hasActiveProject { return .ignore }
         return hasActiveProject ? .activeProject : .standaloneEditor
     }
 

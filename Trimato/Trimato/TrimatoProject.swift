@@ -90,6 +90,7 @@ nonisolated struct MediaAssetRecord: Codable, Hashable, Identifiable, Sendable {
     var playbackMode: ProjectMediaPlaybackMode? = nil
     var proxyCacheKey: UUID? = nil
     var sourceFingerprint: SourceMediaFingerprint? = nil
+    var image: ImageAppearance? = nil
     var generator: GeneratorDefinition? = nil
     var recordingPurpose: RecordingPurpose? = nil
     var recordingRelativePath: String? = nil
@@ -142,6 +143,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
     var isIndependentAudio = false
     var filters: [ClipFilter] = []
     var effectDefaultsTrackID: UUID? = nil
+    var imageAppearance: ImageAppearance? = nil
 
     var duration: ProjectTime {
         segments.reduce(.zero) { $0 + $1.duration }
@@ -214,7 +216,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, assetID, name, segments, labelOrdinal, customName
-        case timelineStart, linkedClipID, audioSettings, isIndependentAudio, filters, effectDefaultsTrackID
+        case timelineStart, linkedClipID, audioSettings, isIndependentAudio, filters, effectDefaultsTrackID, imageAppearance
     }
 
     init(from decoder: Decoder) throws {
@@ -231,6 +233,7 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
         isIndependentAudio = try container.decodeIfPresent(Bool.self, forKey: .isIndependentAudio) ?? false
         filters = try container.decodeIfPresent([ClipFilter].self, forKey: .filters) ?? []
         effectDefaultsTrackID = try container.decodeIfPresent(UUID.self, forKey: .effectDefaultsTrackID)
+        imageAppearance = try container.decodeIfPresent(ImageAppearance.self, forKey: .imageAppearance)
     }
 
     static func letterLabel(for ordinal: Int) -> String {
@@ -285,7 +288,7 @@ nonisolated struct CuttingBoardFile: Codable, Equatable, Sendable {
 }
 
 nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 7
+    static let currentSchemaVersion = 8
     var cuttingBoard: CuttingBoardFile?
 
     var schemaVersion = currentSchemaVersion
@@ -358,7 +361,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(cuttingBoard == nil ? 6 : Self.currentSchemaVersion, forKey: .schemaVersion)
+        try container.encode(media.contains { $0.image != nil } ? Self.currentSchemaVersion : (cuttingBoard == nil ? 6 : Self.currentSchemaVersion), forKey: .schemaVersion)
         if let cuttingBoard {
             try container.encode("clip", forKey: .documentKind)
             try container.encode(cuttingBoard, forKey: .cuttingBoard)

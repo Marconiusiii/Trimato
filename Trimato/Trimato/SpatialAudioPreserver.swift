@@ -278,6 +278,16 @@ nonisolated struct SpatialAudioPlan: Sendable {
                 }
                 return replacement
             }
+            if let blended = original as? ImageBlendInstruction {
+                var remapped: [CMPersistentTrackID: [(CMTimeRange, ImageAppearance.Blend)]] = [:]
+                for (id, values) in blended.blends {
+                    guard let track = tracks[id] else { throw SpatialAudioError.invalidMovie }
+                    remapped[track.trackID] = values
+                }
+                let instruction = ImageBlendInstruction.wrapping(copy, blends: remapped)
+                instruction.outputColorSpace = blended.outputColorSpace
+                return instruction
+            }
             return copy
         }
         if let track = tracks[result.sourceTrackIDForFrameTiming] { result.sourceTrackIDForFrameTiming = track.trackID }

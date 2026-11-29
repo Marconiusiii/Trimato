@@ -190,7 +190,16 @@ nonisolated enum ProjectCompositionBuilder {
         audioMode: ExportAudioMode = .preserveSpatial,
         forceSpatialProcessing: Bool = false
     ) async throws -> ProjectCompositionResult {
-        try await MediaJobContext.$priority.withValue(purpose == .preview ? .interactive : .background) {
+        if project.tracks.flatMap(\.clips).contains(where: { project.asset(id: $0.assetID)?.image != nil }) {
+            let (prepared, urls, images) = try await StillImageRenderer.prepare(project: project, urls: mediaURLs)
+            do {
+                var result = try await build(project: prepared, mediaURLs: urls, purpose: purpose, progress: progress,
+                    preserveHDR: preserveHDR, audioMode: audioMode, forceSpatialProcessing: forceSpatialProcessing)
+                result.temporaryMediaURLs += images
+                return result
+            } catch { images.forEach { try? FileManager.default.removeItem(at: $0) }; throw error }
+        }
+        return try await MediaJobContext.$priority.withValue(purpose == .preview ? .interactive : .background) {
             if audioMode == .highQualityStereo {
                 // Use the same sample-aligned rendered edit for both delivery
                 // choices whenever the project supports spatial processing.
@@ -363,6 +372,7 @@ nonisolated enum ProjectCompositionBuilder {
                 }
             }
         }
+        var imageBlends: [CMPersistentTrackID: [(CMTimeRange, ImageAppearance.Blend)]] = [:]
         var primaryTransforms: [(ProjectTimeRange, CGAffineTransform)] = []
         var cutawayTransforms: [(ProjectTimeRange, CGAffineTransform)] = []
         for cutaway in project.cutaways {
@@ -390,6 +400,9 @@ nonisolated enum ProjectCompositionBuilder {
                 )
             }
             guard let cutawayVideo else { throw ProjectCompositionError.cannotCreateTrack }
+            if let appearance = project.timelineClip(id: cutaway.id)?.imageAppearance, appearance.blend != .normal {
+                imageBlends[cutawayVideo.trackID, default: []].append((CMTimeRange(start: cutaway.start.cmTime, duration: cutaway.duration.cmTime), appearance.blend))
+            }
             let transform = try await cachedDisplayTransform(
                 for: assetRecord.id,
                 track: video,
@@ -460,6 +473,9 @@ nonisolated enum ProjectCompositionBuilder {
                         renderSize: renderSize,
                         cache: &videoTransforms
                     )
+                    if let appearance = clip.imageAppearance, appearance.blend != .normal {
+                        imageBlends[compositionTrack.trackID, default: []].append((CMTimeRange(start: clip.visibleTimelineStart.cmTime, duration: clip.visibleDuration.cmTime), appearance.blend))
+                    }
                     var destination = clip.visibleTimelineStart
                     for segment in clip.visibleSegments {
                         try compositionTrack.insertTimeRange(segment.sourceRange.cmTimeRange, of: source, at: destination.cmTime)
@@ -754,6 +770,14 @@ nonisolated enum ProjectCompositionBuilder {
                 primaryTimelineTrack: project.tracks.first(where: { $0.role == .primaryVideo }),
                 timelineTracks: project.tracks
             )
+            if !imageBlends.isEmpty {
+                composition.customVideoCompositorClass = ImageBlendCompositor.self
+                composition.instructions = composition.instructions.compactMap { ($0 as? AVVideoCompositionInstruction).map { {
+                    let instruction = ImageBlendInstruction.wrapping($0, blends: imageBlends)
+                    if colorPolicy == .hlg { instruction.outputColorSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)! }
+                    return instruction
+                }($0) } }
+            }
             if purpose == .finalExport, colorPolicy == .sdr {
                 try CaptionOverlayRenderer.apply(
                     cues: project.captionTrack?.captionCues ?? [],

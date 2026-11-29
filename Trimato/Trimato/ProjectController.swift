@@ -442,6 +442,43 @@ final class ProjectController: ObservableObject {
         projectPlayer?.clearCaptionMarkers()
     }
 
+    func updateImage(editing: EditorSelection, settings: ImageAppearance, seconds: Double) throws {
+        try mutateProjectThrowing(actionName: "Update Image") { project in
+            try project.updateImage(editing: editing, settings: settings, seconds: seconds)
+        }
+    }
+
+    @discardableResult
+    func placeImage(editing: EditorSelection, settings: ImageAppearance, seconds: Double,
+                    placement: PlacementAction, trackID: UUID) throws -> UUID {
+        guard let source = asset(for: editing), source.image != nil else { throw ProjectTimelineError.sourceAssetNotFound }
+        try StillImageRenderer.validate(seconds: seconds, settings: settings)
+        var placed: UUID?
+        try mutateProjectThrowing(actionName: placement.undoName) { project in
+            var record = source
+            record.duration = ProjectTime(seconds: seconds)
+            let ranges = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: record.duration))]
+            let id: UUID
+            switch placement {
+            case .append: id = try project.append(asset: record, segments: ranges, toTrack: trackID)
+            case .insert: id = try project.insert(asset: record, segments: ranges, at: timelinePlayhead, onTrack: trackID)
+            case .replaceRemainder: id = try project.replaceRemainder(with: record, segments: ranges, at: timelinePlayhead, onTrack: trackID)
+            default: throw ProjectTimelineError.unsupportedPlacement
+            }
+            placed = id
+            for ti in project.tracks.indices {
+                if let ci = project.tracks[ti].clips.firstIndex(where: { $0.id == id }) { project.tracks[ti].clips[ci].imageAppearance = settings }
+            }
+            if let index = project.primaryTimeline.firstIndex(where: { $0.id == id }) {
+                project.primaryTimeline[index].imageAppearance = settings
+            }
+        }
+        guard let placed else { throw ProjectTimelineError.clipNotFound }
+        selection = .timelineClip(placed)
+        advanceAfterInsertion(placement, clipID: placed)
+        return placed
+    }
+
     func updateGenerator(_ definition: GeneratorDefinition, editing: EditorSelection, expectedProject: TrimatoProject) throws {
         try definition.validate()
         guard project == expectedProject else { throw MediaSourceError.unreadable("The project changed while preparing the generator. Try updating again.") }
@@ -635,6 +672,7 @@ final class ProjectController: ObservableObject {
         let panel = NSOpenPanel()
         panel.title = "Relink \(asset.name)"
         MediaSelection.configure(panel)
+        if asset.image != nil { panel.allowedContentTypes = MediaSelection.imageTypes }
         projectFilePanel = panel
         panel.beginSheetModal(for: parentWindow) { [weak self] response in
             guard let self else { return }
@@ -659,6 +697,11 @@ final class ProjectController: ObservableObject {
             defer { isRelinkingMedia = false }
             do {
                 var replacement = try await ProjectImportCoordinator.importAsset(at: url)
+                if asset.image != nil {
+                    guard replacement.image != nil else { throw MediaSourceError.unreadable("Choose a JPEG, PNG, or HEIF image to relink this source.") }
+                    replacement.image = asset.image
+                    replacement.duration = max(asset.duration, MediaFileAccess.requiredEnd(for: asset.id, in: project))
+                }
                 guard (!asset.hasVideo || replacement.hasVideo), (!asset.hasAudio || replacement.hasAudio),
                       replacement.duration >= MediaFileAccess.requiredEnd(for: asset.id, in: project) else {
                     throw QuitDraftError(message: "Choose media with the audio and video required by this source and enough duration for its existing edits.")
@@ -2210,6 +2253,13 @@ final class ProjectController: ObservableObject {
         progress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> MediaSource? {
         guard var asset = project.asset(id: requestedAsset.id) else { return nil }
+        if let settings = asset.image {
+            guard let source = resolveURL(for: asset) else { throw ProjectCompositionError.missingMedia(asset.name) }
+            let url = try await StillImageRenderer.render(source: source, settings: settings, seconds: asset.duration.seconds,
+                width: project.format.width ?? 1920, height: project.format.height ?? 1080, frameRate: project.format.frameRate ?? 30)
+            return .native(url: url, asset: AVURLAsset(url: url), contentType: .quickTimeMovie,
+                mode: .nativePassthrough, hasVideo: true, hasAudio: false)
+        }
         if let generator = asset.generator {
             let url = try await GeneratorRenderer.ensure(generator)
             return .native(url: url, asset: AVURLAsset(url: url), contentType: nil, mode: .nativePlaybackMP4Export, hasVideo: asset.hasVideo, hasAudio: asset.hasAudio)
@@ -3055,6 +3105,11 @@ final class ProjectController: ObservableObject {
         if movingTimelineClipID != nil { clearClipMovement() }
         var located = project
         if inheritsTrackEffects { located.inheritTrackEffects(from: previous) }
+        for ti in located.tracks.indices {
+            for ci in located.tracks[ti].clips.indices where located.tracks[ti].clips[ci].imageAppearance == nil {
+                located.tracks[ti].clips[ci].imageAppearance = located.asset(id: located.tracks[ti].clips[ci].assetID)?.image
+            }
+        }
         for index in located.media.indices {
             guard let location = mediaLocationOverrides[located.media[index].id] else { continue }
             located.media[index].originalPath = location.originalPath

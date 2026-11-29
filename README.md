@@ -10,6 +10,8 @@ Trimato is free, with optional support. Choose Support Trimato from the Trimato 
 
 ## Features
 
+- Import JPEG, PNG, and HEIC/HEIF photos and graphics. Use the Image Cutting Board to set duration, sizing, placement, transparency, and blending over video.
+
 - Edit standalone audio and video clips or arrange multiple tracks in a saved `.trimato` project.
 - Mark ranges, split and trim clips, and make non-destructive edits that preserve the original media. Confirm deletion of populated tracks and continue through Timeline Clips after removing content.
 - Navigate numbered edit points in the Cutting Board and adjust the source boundaries on either side of a cut, with Undo and Redo.
