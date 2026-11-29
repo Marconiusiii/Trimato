@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TextGeneratorControls: View {
     @Binding var definition: GeneratorDefinition
+    @AppStorage(AppPreferenceKey.colorEntryFormat) private var colorEntryFormat = ColorEntryFormat.rgb
     @State private var expandedSection: Section?
     @State private var fitReport: ApplicationMessageDescriptor?
 
@@ -57,6 +58,11 @@ struct TextGeneratorControls: View {
                 definition.textSettings.apply(definition.textSettings.template)
             }
         }
+        .onChange(of: colorEntryFormat, initial: true) { _, format in
+            definition.textSettings.color.resetInput(for: format)
+            definition.textSettings.outlineColor.resetInput(for: format)
+            definition.textSettings.panelColor.resetInput(for: format)
+        }
         .applicationMessage(fitReport) { fitReport = nil }
     }
 
@@ -84,19 +90,19 @@ struct TextGeneratorControls: View {
 
     private var appearanceControls: some View {
         Group {
-            colorControls("Text Color", color: settings.color)
+            colorControls("Text Color", channelPrefix: "Text", color: settings.color)
             Picker("Full-frame Background", selection: settings.background) {
                 ForEach(TextBackground.allCases) { Text($0.title).tag($0) }
             }
 
             Toggle("Outline", isOn: settings.outlineEnabled)
             if definition.textSettings.outlineEnabled {
-                colorControls("Outline Color", color: settings.outlineColor)
+                colorControls("Outline Color", channelPrefix: "Outline", color: settings.outlineColor)
             }
             Toggle("Shadow", isOn: settings.shadowEnabled)
             Toggle("Text Backing Panel", isOn: settings.panelEnabled)
             if definition.textSettings.panelEnabled {
-                colorControls("Panel Color", color: settings.panelColor)
+                colorControls("Panel Color", channelPrefix: "Panel", color: settings.panelColor)
                 TextField("Panel Opacity in Percent", value: settings.panelOpacity,
                           format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
             }
@@ -123,16 +129,8 @@ struct TextGeneratorControls: View {
         }
     }
 
-    @ViewBuilder
-    private func colorControls(_ title: String, color: Binding<TextGeneratorColor>) -> some View {
-        Picker(title, selection: color.choice) {
-            ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
-        }
-
-        if color.wrappedValue.choice == .custom {
-            TextField("\(title) Hexadecimal", text: color.customHex, prompt: Text(""))
-                .help("Enter a six-digit hexadecimal color, such as FFFFFF for white.")
-        }
+    private func colorControls(_ title: String, channelPrefix: String, color: Binding<TextGeneratorColor>) -> some View {
+        TextGeneratorColorControls(title: title, channelPrefix: channelPrefix, color: color, format: colorEntryFormat)
     }
 
     private func expanded(_ section: Section) -> Binding<Bool> {
@@ -140,6 +138,27 @@ struct TextGeneratorControls: View {
             if isExpanded { expandedSection = section }
             else if expandedSection == section { expandedSection = nil }
         })
+    }
+}
+
+struct TextGeneratorColorControls: View {
+    let title: String
+    let channelPrefix: String
+    @Binding var color: TextGeneratorColor
+    let format: ColorEntryFormat
+
+    var body: some View {
+        Picker(title, selection: Binding(get: { color.choice }, set: { color.selectColor($0) })) {
+            ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
+        }
+        if color.choice == .custom {
+            ForEach(format.fields, id: \.self) { field in
+                TextField("\(channelPrefix) \(field.rawValue)", text: Binding(
+                    get: { color.text(for: field, format: format) },
+                    set: { color.setText($0, for: field, format: format) }
+                ), prompt: Text(""))
+            }
+        }
     }
 }
 

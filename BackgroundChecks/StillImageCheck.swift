@@ -27,6 +27,23 @@ struct SourceMetadataHost: View {
     }
 }
 
+@MainActor
+final class GeneratorColorCheckState: ObservableObject {
+    @Published var color: TextGeneratorColor
+    init(color: TextGeneratorColor) { self.color = color }
+}
+
+struct GeneratorColorCheckHost: View {
+    @ObservedObject var state: GeneratorColorCheckState
+    @AppStorage(AppPreferenceKey.colorEntryFormat) private var format = ColorEntryFormat.rgb
+    var body: some View {
+        Form {
+            TextGeneratorColorControls(title: "Outline Color", channelPrefix: "Outline", color: $state.color, format: format)
+        }.formStyle(.columns)
+            .onChange(of: format, initial: true) { _, format in state.color.resetInput(for: format) }
+    }
+}
+
 @main struct StillImageCheck {
     @MainActor static func main() async throws {
         precondition(NSApp == nil)
@@ -215,7 +232,11 @@ struct SourceMetadataHost: View {
         precondition(foundImage, "Image source was not available in the native outline")
         var placementFeedback: [String] = []
         sourceContext.placementFeedback = { placementFeedback.append($0) }
-        let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext).environment(\.accessibilityEnabled, true))
+        let preferenceDomain = "Trimato.ColorEntryCheck.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: preferenceDomain)!
+        defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+        let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(preferences))
         let board = boardController.view
         board.frame = NSRect(x: 0, y: 0, width: 740, height: 580)
         window.contentViewController = boardController
@@ -361,19 +382,19 @@ struct SourceMetadataHost: View {
         }, "Background color must expose its selected name")
         sourceContext.imageDraft?.imageBackground = ImageBackgroundColor(red: 18.0 / 255, green: 52.0 / 255, blue: 86.0 / 255)
         try await Task.sleep(for: .milliseconds(100))
-        guard let hexField = nativeFields(board).first(where: { $0.stringValue == "123456" }) else {
-            fatalError("Saved custom color did not populate the hexadecimal field")
+        let rgbFields = nativeFields(board)
+        precondition(rgbFields.count == 9)
+        precondition(Array(rgbFields[5...7]).map(\.stringValue) == ["18", "52", "86"])
+        precondition(visibleText().filter { ["Red", "Green", "Blue", "Opacity"].contains($0) } == ["Red", "Green", "Blue", "Opacity"])
+        try await type("256", in: rgbFields[5], window: window)
+        let beforeInvalidColor = placementController.project
+        precondition(sourceContext.place(.append, onTrack: track) == nil)
+        precondition(placementController.project == beforeInvalidColor && placementFeedback.isEmpty)
+        precondition(sourceContext.presentedError?.message.contains("0 to 255") == true)
+        sourceContext.presentedError = nil
+        for (field, value) in zip(rgbFields[5...7], ["125", "0", "255"]) {
+            try await type(value, in: field, window: window)
         }
-        precondition(visibleText().contains("Background Color Hexadecimal"))
-        precondition(nativeFields(board)[5] === hexField, "Hexadecimal field must precede Opacity")
-        precondition(window.makeFirstResponder(hexField))
-        guard let hexEditor = hexField.currentEditor() as? NSTextView else { fatalError("Hexadecimal editor unavailable") }
-        hexEditor.setSelectedRange(NSRange(location: 0, length: (hexEditor.string as NSString).length))
-        for character in "#1a2B3c" {
-            hexEditor.insertText(String(character), replacementRange: hexEditor.selectedRange())
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        precondition(hexEditor.string == "#1a2B3c", "Custom color changed during typing")
         guard let append = accessibilityElements().first(where: {
             read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == "Append"
         }) else { fatalError("Append button unavailable") }
@@ -387,10 +408,10 @@ struct SourceMetadataHost: View {
                      "Append lost the pending opacity edit")
         let appendedAppearance = placementController.project.timelineClip(id: appendedID)?.imageAppearance
         precondition(appendedAppearance?.imageTransparent == false)
-        precondition(appendedAppearance?.imageBackground == ImageBackgroundColor(red: 26.0 / 255, green: 43.0 / 255, blue: 60.0 / 255),
-                     "Append lost the pending hexadecimal background color")
+        precondition(appendedAppearance?.imageBackground == ImageBackgroundColor(red: 125.0 / 255, green: 0, blue: 1),
+                     "Append lost the pending RGB background color")
         precondition(placementFeedback == ["Clip appended"], "Append must confirm exactly once")
-        print("PASS: background color exposes its selected name, restores saved custom values, and appends the typed color")
+        print("PASS: Image Cutting Board restores RGB values, rejects 256, and appends a color typed one digit at a time")
         print("PASS: field arrows adjust the typed value, and Append commits a pending edit")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
         print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
@@ -422,6 +443,7 @@ struct SourceMetadataHost: View {
             precondition(window.makeFirstResponder(field))
             guard let editor = field.currentEditor() as? NSTextView else { fatalError("Image field editor unavailable") }
             editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+            if text.isEmpty { editor.deleteBackward(nil) }
             for character in text {
                 editor.insertText(String(character), replacementRange: editor.selectedRange())
                 try await Task.sleep(for: .milliseconds(25))
@@ -517,6 +539,12 @@ struct SourceMetadataHost: View {
             precondition(unsafeBitCast(button.method(for: press), to: Press.self)(button, press), "\(name) could not be activated")
         }
         guard let launcher = button("Preview in Project", in: actualHost.view) else { fatalError("Preview button unavailable") }
+        let setFocused = NSSelectorFromString("setAccessibilityFocused:")
+        if launcher.responds(to: setFocused) {
+            typealias SetFocus = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(launcher.method(for: setFocused), to: SetFocus.self)(launcher, setFocused, true)
+        }
+        print("Initial preview button accessibility focus:", read(launcher, "isAccessibilityFocused") as Any)
         activate(launcher, name: "Preview in Project")
         for _ in 0..<120 {
             if window.attachedSheet?.contentView != nil { break }
@@ -675,6 +703,91 @@ struct SourceMetadataHost: View {
         precondition(!missingContext.canPlace && missingContext.place(.append, onTrack: track) == nil)
         precondition(missingController.project == missingProject)
         print("PASS: unresolved images explain recovery and block placement")
+
+        let legacyData = Data(##"{"choice":"custom","customHex":"#123456"}"##.utf8)
+        let legacyColor = try JSONDecoder().decode(TextGeneratorColor.self, from: legacyData)
+        let generatorState = GeneratorColorCheckState(color: legacyColor)
+        let generatorHost = NSHostingController(rootView: GeneratorColorCheckHost(state: generatorState)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(preferences))
+        window.contentViewController = generatorHost
+        try await Task.sleep(for: .milliseconds(100))
+        let generatorFields = nativeFields(generatorHost.view)
+        precondition(generatorFields.map(\.stringValue) == ["18", "52", "86"])
+        let generatorLabels = accessibilityElements(in: generatorHost.view).compactMap { read($0, "accessibilityValue") as? String }
+        precondition(generatorLabels.filter { ["Outline Red", "Outline Green", "Outline Blue"].contains($0) } ==
+            ["Outline Red", "Outline Green", "Outline Blue"])
+        precondition(generatorState.color == legacyColor)
+        for invalid in ["", "256", "-1", "1.5"] {
+            try await type(invalid, in: generatorFields[0], window: window)
+            precondition(generatorState.color.rgb == nil, "Invalid RGB entry was accepted")
+        }
+        for (field, value) in zip(generatorFields, ["255", "0", "125"]) {
+            try await type(value, in: field, window: window)
+        }
+        guard let (red, green, blue) = generatorState.color.rgb else { fatalError("Valid RGB color unavailable") }
+        precondition(red == 1 && green == 0 && blue == 125.0 / 255)
+        let savedColor = try JSONDecoder().decode(TextGeneratorColor.self, from: JSONEncoder().encode(generatorState.color))
+        precondition(savedColor == generatorState.color)
+        print("PASS: generator RGB fields have contextual labels, reject invalid input, and preserve saved color compatibility")
+
+        preferences.set(ColorEntryFormat.hsl.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(generatorState.color == savedColor, "A format change altered a saved color")
+        let hslLabels = accessibilityElements(in: generatorHost.view).compactMap { read($0, "accessibilityValue") as? String }
+        precondition(hslLabels.filter { ["Outline Hue in Degrees", "Outline Saturation in Percent", "Outline Lightness in Percent"].contains($0) } ==
+            ["Outline Hue in Degrees", "Outline Saturation in Percent", "Outline Lightness in Percent"])
+        let hslFields = nativeFields(generatorHost.view)
+        precondition(hslFields.count == 3)
+        for invalid in ["361", "40junk"] {
+            try await type(invalid, in: hslFields[0], window: window)
+            precondition(generatorState.color.invalidInput == .hue)
+        }
+        let decimalHue = 120.5.formatted(.number.grouping(.never))
+        try await type(decimalHue, in: hslFields[0], window: window)
+        precondition(generatorState.color.invalidInput == nil)
+        for (field, value) in zip(hslFields, ["120", "100", "50"]) {
+            try await type(value, in: field, window: window)
+        }
+        precondition(generatorState.color.hex == "00FF00")
+        let greenColor = generatorState.color
+        preferences.set(ColorEntryFormat.hexadecimal.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(generatorState.color == greenColor)
+        precondition(nativeFields(generatorHost.view).map(\.stringValue) == ["00FF00"])
+        let hexField = nativeFields(generatorHost.view)[0]
+        try await type("#8040C0", in: hexField, window: window)
+        precondition(generatorState.color.hex == "8040C0")
+        preferences.set(ColorEntryFormat.rgb.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(nativeFields(generatorHost.view).map(\.stringValue) == ["128", "64", "192"])
+        precondition(generatorState.color.hex == "8040C0")
+
+        precondition(ColorEntryFormat.allCases == [.rgb, .hsl, .hexadecimal])
+
+        sourceContext.imageDraft?.imageTransparent = false
+        sourceContext.imageDraft?.imageBackground = ImageBackgroundColor(red: 0.12345, green: 0.45678, blue: 0.78901)
+        window.contentViewController = boardController
+        try await Task.sleep(for: .milliseconds(100))
+        let originalColor = sourceContext.imageDraft?.imageBackground
+        preferences.set(ColorEntryFormat.hsl.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(sourceContext.imageDraft?.imageBackground == originalColor)
+        precondition(visibleText().contains("Hue in Degrees") && !visibleText().contains("Red"))
+        let imageHSL = nativeFields(board)
+        for (field, value) in zip(imageHSL[5...7], ["240", "100", "50"]) {
+            try await type(value, in: field, window: window)
+        }
+        precondition(sourceContext.prepareImageInput())
+        precondition(sourceContext.imageDraft?.imageBackground == ImageBackgroundColor(red: 0, green: 0, blue: 1))
+        preferences.set(ColorEntryFormat.hexadecimal.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(visibleText().contains("Background Color Hexadecimal") && !visibleText().contains("Hue in Degrees"))
+        let imageHex = nativeFields(board)[5]
+        precondition(imageHex.stringValue == "0000FF")
+        try await type("FF8000", in: imageHex, window: window)
+        precondition(sourceContext.prepareImageInput())
+        precondition(sourceContext.imageDraft?.imageBackground == ImageBackgroundColor(red: 1, green: 128.0 / 255, blue: 0))
+        print("PASS: live format switches preserve colors and both editors accept HSL and hexadecimal")
 
         let finalForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         precondition(!NSApp.isActive && finalForeground != ProcessInfo.processInfo.processIdentifier)

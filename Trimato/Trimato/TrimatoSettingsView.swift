@@ -100,6 +100,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppPreferenceKey.exportCompletionSound) private var exportCompletionSound = true
     @AppStorage(AppPreferenceKey.appearance) private var appearance = AppAppearance.system
     @AppStorage(AppPreferenceKey.accentColor) private var accentColor = EditorAccent.teal
+    @AppStorage(AppPreferenceKey.colorEntryFormat) private var colorEntryFormat = ColorEntryFormat.rgb
     @AppStorage(AppPreferenceKey.importedFileHandling) private var importedFileHandling = ImportedFileHandling.keep
     @AppStorage(AppPreferenceKey.autoSaveEnabled) private var autoSaveEnabled = false
     @AppStorage(AppPreferenceKey.autoSaveMinutes)
@@ -125,6 +126,11 @@ struct GeneralSettingsView: View {
 
             Picker("Accent color", selection: $accentColor) {
                 ForEach(EditorAccent.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+
+            Picker("Color Entry", selection: $colorEntryFormat) {
+                ForEach(ColorEntryFormat.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.menu)
 

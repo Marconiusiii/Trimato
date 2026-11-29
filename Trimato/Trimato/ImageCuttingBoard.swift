@@ -9,13 +9,13 @@ struct ImageCuttingBoard: View {
     @ObservedObject private var mediaFiles: ProjectMediaFiles
     @State private var readyAsset: MediaAssetRecord?
     @State private var loadFailed = false
-    @FocusState private var previewButtonFocused: Bool
-    @AccessibilityFocusState private var previewButtonAccessibilityFocused: Bool
     @State private var preview: NSImage?
     @State private var previewRequest: ImagePreviewRequest?
     @State private var customBackgroundSelected = false
-    @State private var backgroundHexEdit: String?
-    @FocusState private var backgroundHexFocused: Bool
+    @AppStorage(AppPreferenceKey.colorEntryFormat) private var colorEntryFormat = ColorEntryFormat.rgb
+    @State private var backgroundColorInput: CustomColorInput?
+    @State private var backgroundColorPending = false
+    @FocusState private var backgroundColorFocus: ColorEntryField?
     @State private var numericEdits: [NumericField: String] = [:]
     @FocusState private var focusedField: NumericField?
     @Namespace private var numericLabels
@@ -82,15 +82,21 @@ struct ImageCuttingBoard: View {
                         ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
                     }
                     if backgroundChoice == .custom {
-                        TextField("Background Color Hexadecimal", text: Binding(
-                            get: { backgroundHexEdit ?? backgroundHex },
-                            set: {
-                                backgroundHexEdit = $0
-                                updatePendingInput()
-                            }
-                        ), prompt: Text(""))
-                        .focused($backgroundHexFocused)
-                        .onSubmit { _ = commitBackgroundColor() }
+                        ForEach(colorEntryFormat.fields, id: \.self) { field in
+                            TextField(field == .hexadecimal ? "Background Color Hexadecimal" : field.rawValue, text: Binding(
+                                get: { currentBackgroundInput.text(for: field) },
+                                set: {
+                                    var input = currentBackgroundInput
+                                    input.edits[field] = $0
+                                    customBackgroundSelected = true
+                                    backgroundColorInput = input
+                                    backgroundColorPending = true
+                                    updatePendingInput()
+                                }
+                            ), prompt: Text(""))
+                            .focused($backgroundColorFocus, equals: field)
+                            .onSubmit { _ = commitBackgroundColor() }
+                        }
                     }
                 }
                 numericField(.opacity)
@@ -101,7 +107,7 @@ struct ImageCuttingBoard: View {
             .disabled(!sourceReady)
             Button("Reset Values") {
                 guard commitNumericEdits() else { return }
-                backgroundHexEdit = nil
+                resetBackgroundInput()
                 customBackgroundSelected = false
                 context.imageDraft = ImageAppearance()
                 updatePendingInput()
@@ -115,8 +121,6 @@ struct ImageCuttingBoard: View {
             .disabled(!sourceReady)
             Button("Preview in Project", action: makePreview)
                 .disabled(!sourceReady)
-                .focused($previewButtonFocused)
-                .accessibilityFocused($previewButtonAccessibilityFocused)
             if context.isTimelineEntry {
                 Button("Update Image") { context.performUpdate() }
                     .disabled(!sourceReady || !context.canUpdate)
@@ -137,8 +141,12 @@ struct ImageCuttingBoard: View {
         .pickerStyle(.menu)
         .padding()
         .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: backgroundHexFocused) { _, focused in
-            if !focused && !context.closeConfirmationRequested { _ = commitBackgroundColor() }
+        .onChange(of: colorEntryFormat) { _, _ in resetBackgroundInput() }
+        .onChange(of: appearance.wrappedValue.imageTransparent) { _, transparent in
+            if transparent != false { resetBackgroundInput() }
+        }
+        .onChange(of: backgroundColorFocus) { previous, focused in
+            if previous != nil && focused == nil && !context.closeConfirmationRequested { _ = commitBackgroundColor() }
         }
         .onChange(of: focusedField) { previous, _ in
             if let previous, !context.closeConfirmationRequested { _ = commitNumericEdit(previous) }
@@ -203,7 +211,7 @@ struct ImageCuttingBoard: View {
                     initialTrackID: tracks.contains { $0.id == context.imageTrackID } ? context.imageTrackID : nil)
             }
         }
-        .sheet(item: $previewRequest, onDismiss: restorePreviewFocus) { request in
+        .sheet(item: $previewRequest) { request in
             ImageProjectPreview(project: request.project, urls: controller.resolvedMediaURLs(),
                                 start: request.range.start, imageName: request.imageName, imageEnd: request.range.end)
         }
@@ -218,11 +226,16 @@ struct ImageCuttingBoard: View {
         } ?? .custom
     }
 
-    private var backgroundHex: String {
-        let color = backgroundColor
-        return [color.red, color.green, color.blue].map { channel in
-            String(format: "%02X", Int((min(max(channel, 0), 1) * 255).rounded()))
-        }.joined()
+    private var currentBackgroundInput: CustomColorInput {
+        if let backgroundColorInput, backgroundColorInput.format == colorEntryFormat { return backgroundColorInput }
+        return CustomColorInput(format: colorEntryFormat, initial: SRGBColor(
+            red: backgroundColor.red, green: backgroundColor.green, blue: backgroundColor.blue))
+    }
+
+    private func resetBackgroundInput() {
+        backgroundColorInput = nil
+        backgroundColorPending = false
+        updatePendingInput()
     }
 
     private static func backgroundColor(from color: TextGeneratorColor) -> ImageBackgroundColor? {
@@ -231,8 +244,7 @@ struct ImageCuttingBoard: View {
     }
 
     private func selectBackground(_ choice: TextColorChoice) {
-        backgroundHexEdit = nil
-        updatePendingInput()
+        resetBackgroundInput()
         customBackgroundSelected = choice == .custom
         if choice != .custom, let color = Self.backgroundColor(from: TextGeneratorColor(choice: choice)) {
             appearance.wrappedValue.imageBackground = color
@@ -240,20 +252,21 @@ struct ImageCuttingBoard: View {
     }
 
     private func commitBackgroundColor() -> Bool {
-        guard appearance.wrappedValue.imageTransparent == false, let edit = backgroundHexEdit else { return true }
-        guard let color = Self.backgroundColor(from: TextGeneratorColor(choice: .custom, customHex: edit)) else {
+        guard appearance.wrappedValue.imageTransparent == false, backgroundColorPending else { return true }
+        let input = currentBackgroundInput
+        guard let color = input.color else {
             context.presentedError = ProjectPresentedError(title: "Invalid background color",
-                message: "Enter a six-digit hexadecimal color, such as FFFFFF for white.")
+                message: input.invalidField?.correction ?? "Enter a valid custom color.")
             return false
         }
-        appearance.wrappedValue.imageBackground = color
-        backgroundHexEdit = nil
+        appearance.wrappedValue.imageBackground = ImageBackgroundColor(red: color.red, green: color.green, blue: color.blue)
+        backgroundColorPending = false
         updatePendingInput()
         return true
     }
 
     private func updatePendingInput() {
-        context.hasPendingImageInput = !numericEdits.isEmpty || backgroundHexEdit != nil
+        context.hasPendingImageInput = !numericEdits.isEmpty || backgroundColorPending
     }
 
     private func commitImageEdits() -> Bool {
@@ -395,15 +408,6 @@ struct ImageCuttingBoard: View {
     private func place(_ action: PlacementAction) {
         context.place(action)
     }
-    private func restorePreviewFocus() {
-        Task { @MainActor in
-            await Task.yield()
-            guard previewRequest == nil, sourceReady else { return }
-            previewButtonFocused = true
-            previewButtonAccessibilityFocused = true
-        }
-    }
-
     private func makePreview() {
         guard sourceReady, commitImageEdits(), let asset else { return }
         do {

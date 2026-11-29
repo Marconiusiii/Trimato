@@ -9,6 +9,7 @@ nonisolated enum AppPreferenceKey {
     static let appearance = "appearance"
     static let portraitVideo = "portraitVideo"
     static let accentColor = "accentColor"
+    static let colorEntryFormat = "colorEntryFormat"
     static let interfaceTextSize = "interfaceTextSize"
     static let importedFileHandling = "importedFileHandling"
     static let autoSaveEnabled = "autoSaveEnabled"
@@ -23,6 +24,14 @@ nonisolated enum AppPreferenceKey {
     // Keep the persisted key so existing preferences survive the label change.
     static let showMilliseconds = "precisionTimecode"
     static let precisionTimecode = showMilliseconds
+}
+
+nonisolated enum ColorEntryFormat: String, CaseIterable, Identifiable, Sendable {
+    case rgb = "RGB"
+    case hsl = "HSL"
+    case hexadecimal = "Hexadecimal"
+
+    var id: Self { self }
 }
 
 /// macOS does not apply SwiftUI Dynamic Type sizes to interface text.
