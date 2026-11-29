@@ -223,7 +223,7 @@ struct SourceMetadataHost: View {
         }
         let native = nativeFields(board)
         precondition(native.count == 6)
-        let expectedLabels = ["Duration in Seconds", "Scale in Percent", "Horizontal Offset in Percent", "Vertical Offset in Percent", "Rotation in Degrees", "Opacity in Percent"]
+        let expectedLabels = ["Duration", "Scale", "Horizontal Offset", "Vertical Offset", "Rotation", "Opacity"]
         let labelValues = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXStaticText" }.compactMap { element -> String? in
             let value = read(element, "accessibilityValue")
             return (value as? NSAttributedString)?.string ?? value as? String
@@ -242,29 +242,37 @@ struct SourceMetadataHost: View {
             keyView = current.nextValidKeyView
         }
         precondition(keyboardFields == native.map(ObjectIdentifier.init), "Keyboard field order differs from visual order")
-        print("PASS: all six visible unit labels and the native keyboard field order match the linear layout")
+        print("PASS: all six visible labels and the native keyboard field order match the linear layout")
 
         let entries = ["2.75", "125.5", "-12.25", "18.75", "45.25", "63.5"]
-        for (index, entry) in entries.enumerated() {
-            let field = native[index]
-            precondition(window.makeFirstResponder(field))
-            guard let editor = field.currentEditor() as? NSTextView else { fatalError("Native field editor unavailable") }
-            editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
-            editor.insertText(entry, replacementRange: editor.selectedRange())
-            precondition(window.makeFirstResponder(nil))
-            try await Task.sleep(for: .milliseconds(20))
-            let actual: Double
-            switch index {
-            case 0: actual = sourceContext.imageSeconds
-            case 1: actual = sourceContext.imageDraft!.scale
-            case 2: actual = sourceContext.imageDraft!.horizontal
-            case 3: actual = sourceContext.imageDraft!.vertical
-            case 4: actual = sourceContext.imageDraft!.rotation!
-            default: actual = sourceContext.imageDraft!.opacity
+        let units = [" s", "%", "%", "%", "°", "%"]
+        for includesUnit in [false, true] {
+            for (index, number) in entries.enumerated() {
+                let entry = number + (includesUnit ? units[index] : "")
+                let field = native[index]
+                precondition(window.makeFirstResponder(field))
+                guard let editor = field.currentEditor() as? NSTextView else { fatalError("Native field editor unavailable") }
+                editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+                editor.insertText(entry, replacementRange: editor.selectedRange())
+                precondition(window.makeFirstResponder(nil))
+                try await Task.sleep(for: .milliseconds(20))
+                let actual: Double
+                switch index {
+                case 0: actual = sourceContext.imageSeconds
+                case 1: actual = sourceContext.imageDraft!.scale
+                case 2: actual = sourceContext.imageDraft!.horizontal
+                case 3: actual = sourceContext.imageDraft!.vertical
+                case 4: actual = sourceContext.imageDraft!.rotation!
+                default: actual = sourceContext.imageDraft!.opacity
+                }
+                precondition(abs(actual - Double(number)!) < 0.00001, "Typed value did not reach image settings: \(entry), got \(actual)")
+                let displayed = field.stringValue
+                precondition(displayed.hasSuffix(units[index]), "Field is missing its unit: \(displayed)")
+                let accessible = field.cell?.accessibilityValue() as? String
+                precondition(accessible == displayed, "Accessible field value does not include the displayed unit")
             }
-            precondition(abs(actual - Double(entry)!) < 0.00001, "Typed value did not reach image settings: \(entry), got \(actual)")
         }
-        print("PASS: six native text fields accept precise decimal values, including negative offsets")
+        print("PASS: six native fields accept numbers with or without units and expose formatted values with units")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
         print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
         precondition(!NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground)

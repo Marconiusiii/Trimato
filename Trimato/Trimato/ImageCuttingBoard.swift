@@ -36,19 +36,19 @@ struct ImageCuttingBoard: View {
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
             }
             Form {
-                numericField("Duration in Seconds", value: $context.imageSeconds, formatter: Self.durationFormatter)
+                numericField("Duration", value: $context.imageSeconds, formatter: Self.durationFormatter)
                 Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
                     ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Picker("Position", selection: appearance.position) {
                     ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numericField("Scale in Percent", value: Binding(get: { appearance.wrappedValue.scale }, set: {
+                numericField("Scale", value: Binding(get: { appearance.wrappedValue.scale }, set: {
                     appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize), still: true)
                 }), formatter: Self.scaleFormatter)
-                numericField("Horizontal Offset in Percent", value: appearance.horizontal, formatter: Self.offsetFormatter)
-                numericField("Vertical Offset in Percent", value: appearance.vertical, formatter: Self.offsetFormatter)
-                numericField("Rotation in Degrees", value: Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
+                numericField("Horizontal Offset", value: appearance.horizontal, formatter: Self.offsetFormatter)
+                numericField("Vertical Offset", value: appearance.vertical, formatter: Self.offsetFormatter)
+                numericField("Rotation", value: Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
                     appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: CGRect(origin: .zero, size: frameSize))
                 }), formatter: Self.rotationFormatter)
                 Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
@@ -63,7 +63,7 @@ struct ImageCuttingBoard: View {
                         }
                     }), supportsOpacity: false)
                 }
-                numericField("Opacity in Percent", value: appearance.opacity, formatter: Self.opacityFormatter)
+                numericField("Opacity", value: appearance.opacity, formatter: Self.opacityFormatter)
                 Picker("Blend Mode", selection: appearance.blend) {
                     ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -104,20 +104,29 @@ struct ImageCuttingBoard: View {
         }
     }
 
-    private static func formatter(_ range: ClosedRange<Double>) -> NumberFormatter {
+    private static func formatter(_ range: ClosedRange<Double>, unit: String) -> NumberFormatter {
         let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
+        if unit == "%" {
+            formatter.numberStyle = .percent
+            // Image settings store percentage points, so 100 means 100 percent.
+            formatter.multiplier = 1
+        } else {
+            formatter.numberStyle = .decimal
+            formatter.positiveSuffix = unit
+            formatter.negativeSuffix = unit
+        }
+        formatter.isLenient = true
         formatter.usesGroupingSeparator = false
         formatter.maximumFractionDigits = 6
         formatter.minimum = NSNumber(value: range.lowerBound)
         formatter.maximum = NSNumber(value: range.upperBound)
         return formatter
     }
-    private static let durationFormatter = formatter(0.01...86400)
-    private static let scaleFormatter = formatter(0...400)
-    private static let offsetFormatter = formatter(-200...200)
-    private static let rotationFormatter = formatter(-180...180)
-    private static let opacityFormatter = formatter(0...100)
+    private static let durationFormatter = formatter(0.01...86400, unit: " s")
+    private static let scaleFormatter = formatter(0...400, unit: "%")
+    private static let offsetFormatter = formatter(-200...200, unit: "%")
+    private static let rotationFormatter = formatter(-180...180, unit: "°")
+    private static let opacityFormatter = formatter(0...100, unit: "%")
 
     private func numericField(_ title: String, value: Binding<Double>, formatter: NumberFormatter) -> some View {
         TextField(title, value: value, formatter: formatter, prompt: Text(""))
