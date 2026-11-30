@@ -285,6 +285,7 @@ nonisolated struct CuttingBoardFile: Codable, Equatable, Sendable {
     var inPoint: ProjectTime?
     var outPoint: ProjectTime?
     var effects: [ClipFilter] = []
+    var audioMix: StandaloneClipMix?
 }
 
 nonisolated struct TrimatoProject: Codable, Equatable, Sendable {

@@ -89,12 +89,17 @@ nonisolated enum ClipEditorAccessibilityIdentifier {
 enum StandaloneClipProjectBuilder {
     static func build(
         asset: MediaAssetRecord,
-        timelineSegments: [SourceSegment], filters: [ClipFilter] = []
+        timelineSegments: [SourceSegment], filters: [ClipFilter] = [], mix: StandaloneClipMix? = nil
     ) throws -> TrimatoProject {
         var project = TrimatoProject(name: "\(asset.name) Project")
         project.media.append(asset)
         let id = try project.append(asset: asset, segments: timelineSegments)
         if !filters.isEmpty { try project.setClipEffects(id: id, audio: nil, filters: filters) }
+        if let mix, let index = project.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == id }) }) {
+            project.tracks[index].mix = mix.track
+            project.tracks[index].isMuted = mix.isMuted
+            project.masterVolumeDB = mix.masterVolumeDB
+        }
         return project
     }
 }
@@ -145,6 +150,10 @@ final class VideoPlayerViewModel: ObservableObject {
     }
     @Published private(set) var sourceFilename: String?
     @Published private(set) var hasMedia = false
+    @Published private(set) var standaloneMix: StandaloneClipMix?
+    private var standaloneMixProcessor: TrackMixProcessor?
+    private var stereoEditingAsset: AVAsset?
+    private var stereoEditingFile: URL?
     @Published private(set) var hasVideo = false
     @Published private(set) var waveformSamples: [Float] = []
     @Published private(set) var isPreparingWaveform = false
@@ -280,6 +289,7 @@ final class VideoPlayerViewModel: ObservableObject {
         editTask?.cancel()
         editID = nil
         removeActiveAudioPreview()
+        removeStereoEditingFile()
         ProxyMediaManager.removeProxy(at: proxyURL)
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let keyEventMonitor { NSEvent.removeMonitor(keyEventMonitor) }
@@ -334,9 +344,20 @@ final class VideoPlayerViewModel: ObservableObject {
     var showsWaveformExport: Bool { mediaSource?.hasAudio == true }
 
     var canExportWaveform: Bool {
-        guard showsWaveformExport, hasMedia, !isLoadingMedia, !isExporting,
+        guard showsWaveformExport, hasMedia, standaloneMix == nil || clipEffectsReady, !isLoadingMedia, !isExporting,
               !isPresentingExportPanel, !isApplyingEdit, let editTimeline else { return false }
         return !WaveformImageExporter.sourceRanges(in: editTimeline, inMarker: inMarker, outMarker: outMarker).isEmpty
+    }
+
+    func setStandaloneMix(_ value: StandaloneClipMix, undoManager: UndoManager?) {
+        let mix = value.normalized
+        guard let previous = standaloneMix, previous != mix else { return }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.setStandaloneMix(previous, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Adjust Clip Mix")
+        standaloneMix = mix
+        standaloneMixProcessor?.update(mix.matrix)
     }
 
     var canDeleteSelection: Bool {
@@ -360,6 +381,7 @@ final class VideoPlayerViewModel: ObservableObject {
         file.inPoint = inMarker.map(ProjectTime.init)
         file.outPoint = outMarker.map(ProjectTime.init)
         file.effects = effects
+        file.audioMix = standaloneMix == .neutral ? nil : standaloneMix
     }
 
     func standaloneSourceRecord() async throws -> MediaAssetRecord {
@@ -427,7 +449,7 @@ final class VideoPlayerViewModel: ObservableObject {
         asset.sourceFingerprint = fingerprint
         return try StandaloneClipProjectBuilder.build(
             asset: asset,
-            timelineSegments: placementSourceSegments, filters: filters
+            timelineSegments: placementSourceSegments, filters: filters, mix: standaloneMix
         )
     }
 
@@ -449,6 +471,7 @@ final class VideoPlayerViewModel: ObservableObject {
         initialOutMarker: ProjectTime? = nil,
         restoringClipFile: Bool = false,
         audioOnly: Bool = false,
+        initialStandaloneMix: StandaloneClipMix? = nil,
         loaded: (@MainActor () -> Void)? = nil
     ) {
         sourceFilename = url.lastPathComponent
@@ -470,6 +493,9 @@ final class VideoPlayerViewModel: ObservableObject {
         ProxyMediaManager.removeProxy(at: proxyURL)
         proxyURL = nil
         removeActiveAudioPreview()
+        removeStereoEditingFile()
+        standaloneMix = nil
+        standaloneMixProcessor = nil
         frameWindowIndex = nil
         basePlaybackAsset = nil
         mediaSource = nil
@@ -505,6 +531,8 @@ final class VideoPlayerViewModel: ObservableObject {
         loadID = operationID
         loadTask = Task { @MainActor in
             var preparedProxyURL: URL?
+            var pendingStereoFile: URL?
+            defer { if let pendingStereoFile { try? FileManager.default.removeItem(at: pendingStereoFile) } }
             do {
                 var source: MediaSource
                 if let preparedSource {
@@ -521,7 +549,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 self.mediaProgress = nil
                 self.mediaStatus = "Preparing playback"
                 self.hasSpatialAudio = try await SpatialAudioPlan.detect(in: source.originalAsset)
-                let editingAsset = self.hasSpatialAudio ? source.originalAsset : source.playbackAsset
+                var editingAsset = self.hasSpatialAudio ? source.originalAsset : source.playbackAsset
                 self.mediaSource = source
                 self.hasVideo = source.hasVideo
                 self.proxyURL = preparedSource == nil && source.usesProxy ? source.playbackURL : nil
@@ -532,6 +560,15 @@ final class VideoPlayerViewModel: ObservableObject {
                 }
                 let loadedDuration = try await source.playbackAsset.load(.duration)
                 try Task.checkCancellation()
+                let mix = source.hasAudio && !source.hasVideo ? initialStandaloneMix?.normalized : nil
+                if mix != nil {
+                    let stereo = try await StandaloneClipMix.stereoAsset(editingAsset) { [weak self] progress in
+                        guard self?.loadID == operationID else { return }
+                        self?.mediaProgress = progress
+                    }
+                    editingAsset = stereo.asset
+                    pendingStereoFile = stereo.file
+                }
                 let sourceFrameTimestamps = source.frameTimestamps
                 self.mediaProgress = nil
                 self.mediaStatus = "Preparing playback"
@@ -561,9 +598,14 @@ final class VideoPlayerViewModel: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard self.loadID == operationID else { throw CancellationError() }
+                let item = try self.makePlaybackItem(for: playbackAsset, mix: mix)
+                self.standaloneMix = mix
+                self.stereoEditingAsset = mix == nil ? nil : editingAsset
+                self.stereoEditingFile = pendingStereoFile
+                pendingStereoFile = nil
                 self.frameWindowIndex = source.hasVideo ? FrameWindowIndex(asset: editingAsset, duration: timeline.duration, sourceRanges: timeline.sourceRanges) : nil
                 self.basePlaybackAsset = playbackAsset
-                self.player.replaceCurrentItem(with: AVPlayerItem(asset: playbackAsset))
+                self.player.replaceCurrentItem(with: item)
                 self.mediaDuration = timeline.duration
                 self.originalMediaDuration = loadedDuration
                 self.duration = CMTimeGetSeconds(timeline.duration)
@@ -650,6 +692,9 @@ final class VideoPlayerViewModel: ObservableObject {
         mediaProgress = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        removeStereoEditingFile()
+        standaloneMix = nil
+        standaloneMixProcessor = nil
         ProxyMediaManager.removeProxy(at: proxyURL)
         proxyURL = nil
         removeActiveAudioPreview()
@@ -873,7 +918,7 @@ final class VideoPlayerViewModel: ObservableObject {
             range = marked
         } else { range = CMTimeRange(start: .zero, duration: editTimeline.duration) }
         return (mediaSource.originalURL, editTimeline, range,
-                hasSpatialAudio ? mediaSource.originalAsset : mediaSource.playbackAsset)
+                stereoEditingAsset ?? (hasSpatialAudio ? mediaSource.originalAsset : mediaSource.playbackAsset))
     }
 
     private struct ClipEditSnapshot {
@@ -927,7 +972,7 @@ final class VideoPlayerViewModel: ObservableObject {
         removeActiveAudioPreview()
         frameWindowIndex = hasVideo ? FrameWindowIndex(asset: hasSpatialAudio ? source.originalAsset : source.playbackAsset, duration: snapshot.timeline.duration, sourceRanges: snapshot.timeline.sourceRanges) : nil
         self.basePlaybackAsset = snapshot.asset
-        player.replaceCurrentItem(with: AVPlayerItem(asset: snapshot.asset))
+        installPlaybackItem(for: snapshot.asset)
         frameStepPosition = snapshot.time
         updatePlaybackBounds(respectingMarkers: false)
         player.seek(to: snapshot.time, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1046,7 +1091,7 @@ final class VideoPlayerViewModel: ObservableObject {
             if editID == operationID { isApplyingEdit = false; editID = nil }
         }
         let asset = try await EditedCompositionBuilder.playbackAsset(
-            asset: hasSpatialAudio ? source.originalAsset : source.playbackAsset,
+            asset: stereoEditingAsset ?? (hasSpatialAudio ? source.originalAsset : source.playbackAsset),
             sourceRanges: timeline.sourceRanges, includeVideo: hasVideo)
         try Task.checkCancellation()
         guard silenceEditGeneration == input.generation, editTimeline == input.timeline else {
@@ -1112,10 +1157,17 @@ final class VideoPlayerViewModel: ObservableObject {
             return
         }
 
+        let mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?
+        if let standaloneMix, let asset = player.currentItem?.asset {
+            let range = editedExportRange ?? CMTimeRange(start: .zero, duration: editTimeline.duration)
+            mixedAudio = (asset, standaloneMix, range)
+        } else {
+            mixedAudio = nil
+        }
         var formats = ExportFormat.projectFormats.filter { format in
             (format.isAudioOnly && mediaSource.hasAudio) || (!format.isAudioOnly && mediaSource.hasVideo)
         }
-        if mediaSource.mode == .nativePassthrough,
+        if (mixedAudio == nil || mixedAudio?.mix == .neutral), mediaSource.mode == .nativePassthrough,
            let sourceContentType = mediaSource.contentType,
            ClipExporter.canPassthrough(asset: mediaSource.originalAsset, sourceContentType: sourceContentType) {
             formats.insert(.original, at: 0)
@@ -1125,7 +1177,7 @@ final class VideoPlayerViewModel: ObservableObject {
             title: "Export Clip",
             baseName: baseName,
             formats: formats,
-            offersAudioChoice: hasSpatialAudio,
+            offersAudioChoice: hasSpatialAudio && mixedAudio == nil,
             originalExtension: mediaSource.originalURL.pathExtension,
             originalContentType: mediaSource.contentType
         )
@@ -1139,7 +1191,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 mediaSource: mediaSource,
                 sourceRanges: sourceRanges,
                 format: selection.format,
-                outputURL: selection.url, audioMode: selection.audioMode
+                outputURL: selection.url, audioMode: selection.audioMode, mixedAudio: mixedAudio
             )
         }
     }
@@ -1148,10 +1200,20 @@ final class VideoPlayerViewModel: ObservableObject {
         guard canExportWaveform, NSApp.modalWindow == nil,
               let window = NSApp.keyWindow, window.attachedSheet == nil,
               let mediaSource, let editTimeline else { return }
-        let ranges = WaveformImageExporter.sourceRanges(in: editTimeline, inMarker: inMarker, outMarker: outMarker)
+        let mix = standaloneMix
+        let ranges: [CMTimeRange]
+        let asset: AVAsset
+        if mix != nil {
+            guard preparePlayback?() != false, let playback = player.currentItem?.asset else { return }
+            ranges = [Self.validExportRange(inMarker: inMarker, outMarker: outMarker)
+                      ?? CMTimeRange(start: .zero, duration: editTimeline.duration)]
+            asset = playback
+        } else {
+            ranges = WaveformImageExporter.sourceRanges(in: editTimeline, inMarker: inMarker, outMarker: outMarker)
+            asset = mediaSource.usesProxy ? mediaSource.playbackAsset : mediaSource.originalAsset
+        }
         let baseName = mediaSource.originalURL.deletingPathExtension().lastPathComponent + "-waveform"
         let panel = WaveformImageSavePanel(baseName: baseName)
-        let asset = mediaSource.usesProxy ? mediaSource.playbackAsset : mediaSource.originalAsset
         isPresentingExportPanel = true
         Task { @MainActor [weak self] in
             let selection = await panel.selection(parentWindow: window)
@@ -1162,7 +1224,8 @@ final class VideoPlayerViewModel: ObservableObject {
                                progressTitle: "Exporting Waveform Image", initialProgress: 0,
                                failureTitle: "Waveform Image Could Not Be Exported") { progress in
                 try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
-                    protecting: mediaSource.originalURL, format: selection.format, to: selection.url, progress: progress)
+                    protecting: mediaSource.originalURL, format: selection.format, to: selection.url,
+                    mix: mix, progress: progress)
             }
         }
     }
@@ -1172,7 +1235,8 @@ final class VideoPlayerViewModel: ObservableObject {
         sourceRanges: [CMTimeRange],
         format: ExportFormat,
         outputURL: URL,
-        audioMode: ExportAudioMode
+        audioMode: ExportAudioMode,
+        mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?
     ) {
         let original = self.mediaSource?.originalURL
         runClipExport(outputURL: outputURL, status: "Exporting clip",
@@ -1180,6 +1244,11 @@ final class VideoPlayerViewModel: ObservableObject {
                       failureTitle: "Clip Could Not Be Exported") { progress in
             if let original {
                 try ExportFileCommit.protectSources([original], destination: outputURL)
+            }
+            if let mixedAudio, format.isAudioOnly {
+                try await mixedAudio.mix.exportAudio(asset: mixedAudio.asset, range: mixedAudio.range,
+                                                    format: format, to: outputURL, progress: progress)
+                return
             }
             switch mediaSource.mode {
             case .nativePassthrough:
@@ -1461,12 +1530,15 @@ final class VideoPlayerViewModel: ObservableObject {
 
     private func scheduleScrubAudio(returningTo target: CMTime) {
         guard frameStepPosition == target, let item = player.currentItem else { return }
-        if hasSpatialAudio { schedulePlayerScrubAudio(returningTo: target); return }
+        let standaloneMix = self.standaloneMix
+        if hasSpatialAudio && standaloneMix == nil { schedulePlayerScrubAudio(returningTo: target); return }
         isScrubbing = true
         scrubTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let samples = try await FrameAudioSamples.read(asset: item.asset, mix: item.audioMix, at: target)
+                // Each reader needs its own tap state while the player owns the live tap.
+                let scrubMix = try await standaloneMix?.audioMix(for: item.asset) ?? item.audioMix
+                let samples = try await FrameAudioSamples.read(asset: item.asset, mix: scrubMix, at: target)
                 try Task.checkCancellation()
                 guard self.frameStepPosition == target, self.player.currentItem === item else { return }
                 try self.frameAudioPreview.play(samples, volume: self.player.volume, muted: self.player.isMuted)
@@ -1559,7 +1631,7 @@ final class VideoPlayerViewModel: ObservableObject {
         let rate = player.rate
         let previousPreviewURL = activeAudioPreviewURL
         player.pause()
-        player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        guard installPlaybackItem(for: asset) else { return }
         activeAudioPreviewURL = previewURL
         player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished, rate != 0 else { return }
@@ -1575,6 +1647,34 @@ final class VideoPlayerViewModel: ObservableObject {
             try? FileManager.default.removeItem(at: activeAudioPreviewURL)
         }
         activeAudioPreviewURL = nil
+    }
+
+    private func removeStereoEditingFile() {
+        if let stereoEditingFile { try? FileManager.default.removeItem(at: stereoEditingFile) }
+        stereoEditingFile = nil
+        stereoEditingAsset = nil
+    }
+
+    private func makePlaybackItem(for asset: AVAsset, mix: StandaloneClipMix?) throws -> AVPlayerItem {
+        let item = AVPlayerItem(asset: asset)
+        guard let mix else { return item }
+        guard let track = asset.tracks(withMediaType: .audio).first else { throw AudioPreviewPlaybackError.unavailable }
+        let processor = TrackMixProcessor(trackID: UUID(), matrix: mix.matrix)
+        item.audioMix = try StandaloneClipMix.makeAudioMix(track: track, processor: processor)
+        standaloneMixProcessor = processor
+        return item
+    }
+
+    @discardableResult
+    private func installPlaybackItem(for asset: AVAsset) -> Bool {
+        do {
+            let item = try makePlaybackItem(for: asset, mix: standaloneMix)
+            player.replaceCurrentItem(with: item)
+            return true
+        } catch {
+            announce("The audio mix could not be applied. \(error.localizedDescription)")
+            return false
+        }
     }
 
     private func applyDeletion(
@@ -1600,7 +1700,7 @@ final class VideoPlayerViewModel: ObservableObject {
         editTask = Task { @MainActor in
             do {
                 let composition = try await EditedCompositionBuilder.playbackAsset(
-                    asset: self.hasSpatialAudio ? mediaSource.originalAsset : mediaSource.playbackAsset,
+                    asset: self.stereoEditingAsset ?? (self.hasSpatialAudio ? mediaSource.originalAsset : mediaSource.playbackAsset),
                     sourceRanges: updatedTimeline.sourceRanges, includeVideo: mediaSource.hasVideo
                 )
                 try Task.checkCancellation()
@@ -1623,7 +1723,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 self.removeActiveAudioPreview()
                 self.frameWindowIndex = mediaSource.hasVideo ? FrameWindowIndex(asset: self.hasSpatialAudio ? mediaSource.originalAsset : mediaSource.playbackAsset, duration: updatedTimeline.duration, sourceRanges: updatedTimeline.sourceRanges) : nil
                 self.basePlaybackAsset = composition
-                self.player.replaceCurrentItem(with: AVPlayerItem(asset: composition))
+                self.installPlaybackItem(for: composition)
                 let destination = CMTimeMinimum(targetTime, updatedTimeline.duration)
                 await self.player.seek(to: destination, toleranceBefore: .zero, toleranceAfter: .zero)
                 self.currentTime = max(CMTimeGetSeconds(destination), 0)

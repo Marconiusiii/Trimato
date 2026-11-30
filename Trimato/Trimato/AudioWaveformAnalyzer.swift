@@ -57,13 +57,20 @@ nonisolated enum AudioWaveformAnalyzer {
             progress: { _ in }, projectMix: audioMix, combinesTracks: true)
     }
 
+    static func analyzeMixedClip(asset: AVAsset, audioMix: AVAudioMix, maximumCount: Int,
+                                 progress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> AudioWaveformData {
+        try await analyzeSynchronously(asset: asset, maximumCount: maximumCount, progress: progress,
+                                       projectMix: audioMix, combinesTracks: true, normalize: false)
+    }
+
     @concurrent
     private static func analyzeSynchronously(
         asset: AVAsset,
         maximumCount: Int,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         projectMix: AVAudioMix? = nil,
-        combinesTracks: Bool = false
+        combinesTracks: Bool = false,
+        normalize: Bool = true
     ) async throws -> AudioWaveformData {
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard let track = tracks.first else {
@@ -151,7 +158,8 @@ nonisolated enum AudioWaveformAnalyzer {
             throw reader.error ?? MediaSourceError.unreadable("Waveform analysis stopped before it finished.")
         }
         let maximum = peaks.max() ?? 0
-        if maximum > 0 { peaks = peaks.map { min(max($0 / maximum, 0), 1) } }
+        if normalize, maximum > 0 { peaks = peaks.map { min(max($0 / maximum, 0), 1) } }
+        if !normalize { peaks = peaks.map { min(max($0, 0), 1) } }
         await progress(1)
         return AudioWaveformData(samples: peaks, duration: duration)
     }

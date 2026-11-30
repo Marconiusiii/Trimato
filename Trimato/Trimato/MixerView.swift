@@ -156,6 +156,46 @@ struct MixerView: View {
     }
 }
 
+struct StandaloneClipMixerControls: View {
+    let mix: StandaloneClipMix
+    let change: (StandaloneClipMix) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            slider("Volume", key: \StandaloneClipMix.track.volumeDB, range: -60...12, step: 0.5,
+                   unit: "dB", id: "volume", spoken: MixerValue.decibels)
+            Toggle("Mute", isOn: binding(\.isMuted))
+            slider("Pan", key: \StandaloneClipMix.track.pan, range: -1...1, step: 0.01,
+                   id: "pan", spoken: MixerValue.position)
+            slider("Stereo Balance", key: \StandaloneClipMix.track.balance, range: -1...1, step: 0.01,
+                   id: "balance", spoken: MixerValue.position)
+            slider("Stereo Width", key: \StandaloneClipMix.track.width, range: 0...2, step: 0.01,
+                   id: "width", spoken: MixerValue.width)
+            Picker("Channel Routing", selection: binding(\.track.routing)) {
+                ForEach(TrackChannelRouting.allCases) { Text($0.title).tag($0) }
+            }
+            slider("Master Volume", key: \.masterVolumeDB, range: -60...12, step: 0.5,
+                   unit: "dB", id: "master", spoken: MixerValue.decibels)
+            Button("Reset Mix") { change(.neutral) }
+        }
+    }
+
+    private func binding<Value>(_ key: WritableKeyPath<StandaloneClipMix, Value>) -> Binding<Value> {
+        Binding(get: { mix[keyPath: key] }, set: { value in
+            var updated = mix
+            updated[keyPath: key] = value
+            change(updated)
+        })
+    }
+
+    private func slider(_ label: String, key: WritableKeyPath<StandaloneClipMix, Double>,
+                        range: ClosedRange<Double>, step: Double, unit: String = "",
+                        id: String, spoken: @escaping (Double) -> String) -> some View {
+        AudioValueSlider(label: label, value: binding(key), range: range, step: step, unit: unit,
+                         identifier: ClipEditorAccessibilityIdentifier.audioSlider("mix-\(id)"), spokenValue: spoken)
+    }
+}
+
 // The surrounding controls observe semantic changes, never the live clock.
 @MainActor
 final class MixerPlaybackPresentation: ObservableObject {

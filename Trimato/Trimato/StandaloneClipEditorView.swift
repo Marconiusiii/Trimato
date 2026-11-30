@@ -150,13 +150,35 @@ final class StandaloneClipCommandContext: ObservableObject {
 @MainActor
 final class StandaloneClipEffects {
     let context: ClipPlacementCommandContext
-    let preview = ClipPreviewCoordinator()
+    let preview: ClipPreviewCoordinator
     private let model: VideoPlayerViewModel
     private let source: URL
 
     init(asset: MediaAssetRecord, model: VideoPlayerViewModel) {
         self.model = model
         source = URL(fileURLWithPath: asset.originalPath)
+        if model.standaloneMix != nil {
+            preview = ClipPreviewCoordinator(render: { request, progress in
+                let rendered = try await ClipFilterRenderer.render(source: request.source, filters: request.filters,
+                    audio: request.audio, duration: request.segments.reduce(0) { $0 + $1.duration.seconds },
+                    segments: request.segments, audioSettings: request.audioSettings, progress: { progress($0 * 0.8) })
+                do {
+                    let stereo = try await StandaloneClipMix.stereoAsset(AVURLAsset(url: rendered)) {
+                        progress(0.8 + $0 * 0.2)
+                    }
+                    if let file = stereo.file {
+                        try? FileManager.default.removeItem(at: rendered)
+                        return file
+                    }
+                    return rendered
+                } catch {
+                    try? FileManager.default.removeItem(at: rendered)
+                    throw error
+                }
+            })
+        } else {
+            preview = ClipPreviewCoordinator()
+        }
         var project = TrimatoProject()
         project.media = [asset]
         context = ClipPlacementCommandContext(controller: ProjectController(document: ProjectDocument(project: project)),
@@ -273,6 +295,17 @@ struct StandaloneClipEditorView: View {
                 Button("Retry Clip Effects") { Task { await prepareEffects() } }
             }
 
+            if let mix = viewModel.standaloneMix {
+                DisclosureGroup("Mixer") {
+                    StandaloneClipMixerControls(mix: mix) { value in
+                        viewModel.setStandaloneMix(value, undoManager: saves.attachedWindow?.undoManager)
+                    }
+                    .padding(.top, 8)
+                }
+                .padding(.horizontal, 20)
+                .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
+            }
+
             ClipExportControlsView(viewModel: viewModel)
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -302,6 +335,7 @@ struct StandaloneClipEditorView: View {
         .onChange(of: viewModel.audioPreviewSegments) { captureEdits() }
         .onChange(of: viewModel.inMarker) { captureEdits() }
         .onChange(of: viewModel.outMarker) { captureEdits() }
+        .onChange(of: viewModel.standaloneMix) { captureEdits() }
         .clipPreparationSheet(
             mediaPreparationOperation,
             outcome: viewModel.mediaPreparationOutcome,
@@ -380,7 +414,7 @@ struct StandaloneClipEditorView: View {
         resourceAccess = access
         needsRelink = false
         viewModel.load(url: url, sourceSegments: file.segments?.map { SourceSegment(sourceRange: $0) }, initialInMarker: file.inPoint,
-            initialOutMarker: file.outPoint, restoringClipFile: true, loaded: {
+            initialOutMarker: file.outPoint, restoringClipFile: true, initialStandaloneMix: file.audioMix ?? .neutral, loaded: {
                 if replacement != nil {
                     let request = ExternalMediaOpenRequest(url: url)
                     document.project.cuttingBoard?.source = MediaFileReference(originalPath: url.path, bookmarkData: request.bookmarkData)
