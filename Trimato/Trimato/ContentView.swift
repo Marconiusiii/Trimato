@@ -95,9 +95,6 @@ struct ContentView: View {
                 try await viewModel.applyEditPoint(input, timeline: timeline, undoManager: undoManager)
             }
         }
-        .operationProgress(viewModel.isExporting ? OperationProgress(
-            title: viewModel.exportProgressTitle, progress: viewModel.exportProgress, cancel: viewModel.cancelExport
-        ) : nil, outcome: viewModel.exportErrorMessage == nil ? .completed : .failed)
         .applicationMessage(viewModel.exportErrorMessage.map {
             ApplicationMessageDescriptor(title: viewModel.exportFailureTitle, message: $0)
         }) {

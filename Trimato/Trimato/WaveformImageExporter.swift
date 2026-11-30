@@ -68,13 +68,13 @@ private struct WaveformImageFormatPicker: View {
 nonisolated enum WaveformImageExporter {
     private static let widthInches = 11
     private static let heightInches = 8.5
-    private static let pointsPerInch: CGFloat = 72
-    private static let width = CGFloat(widthInches) * pointsPerInch
-    private static let height = heightInches * pointsPerInch
+	private static let unitsPerInch: CGFloat = 100
+	private static let width = CGFloat(widthInches) * unitsPerInch
+	private static let height = heightInches * unitsPerInch
     private static let dpi = 300
-    private static let pageMargin = 0.5 * pointsPerInch
-    private static let brailleBandHeight = 1.5 * pointsPerInch
-    private static let strokeWidth: CGFloat = 3.6
+	private static let pageMargin = 0.5 * unitsPerInch
+	private static let brailleBandHeight = 1.5 * unitsPerInch
+	private static let strokeWidth: CGFloat = 5
     private static let waveformGray: CGFloat = 128.0 / 255
     private static let brailleBandTop = height - pageMargin - brailleBandHeight
     // Keep the outer edge of each rounded stroke inside the artwork area.
@@ -152,55 +152,55 @@ nonisolated enum WaveformImageExporter {
         }
     }
 
-    private static func svg(_ peaks: [Float]) -> String {
-        let coordinateLocale = Locale(identifier: "en_US_POSIX")
-        func coordinate(_ value: CGFloat) -> String {
-            String(format: "%.3f", locale: coordinateLocale, Double(value))
-        }
-        let lines = sampleLines(peaks).map { sample in
-            let x = coordinate(sample.x)
-            return """
-                <line id="sample-\(sample.index)" x1="\(x)" y1="\(coordinate(sample.top))" x2="\(x)" y2="\(coordinate(sample.bottom))" />
-            """
-        }.joined(separator: "\n")
-        return """
-        <svg xmlns="http://www.w3.org/2000/svg" width="\(widthInches)in" height="\(heightInches)in" viewBox="0 0 \(Int(width)) \(Int(height))">
-          <title>Audio waveform</title>
-          <desc>Vertical lines show audio peaks over the selected passage, from left to right. Silent sections have only the centerline.</desc>
+	private static func svg(_ peaks: [Float]) -> String {
+		let coordinateLocale = Locale(identifier: "en_US_POSIX")
+		func coordinate(_ value: CGFloat) -> String {
+			String(format: "%.2f", locale: coordinateLocale, Double(value))
+		}
+		let lines = sampleLines(peaks).map { sample in
+			let x = coordinate(sample.x)
+			return """
+			\t<line id="sample-\(sample.index)" x1="\(x)" y1="\(coordinate(sample.top))" x2="\(x)" y2="\(coordinate(sample.bottom))" />
+			"""
+		}.joined(separator: "\n")
+		return """
+		<svg xmlns="http://www.w3.org/2000/svg" width="\(widthInches)in" height="\(heightInches)in" viewBox="0 0 \(Int(width)) \(Int(height))">
+		<title>Audio waveform</title>
+		<desc>Vertical lines show audio peaks over the selected passage, from left to right. Silent sections have only the centerline.</desc>
 
-          <style>
-            .waveform {
-              stroke: gray;
-              stroke-width: \(strokeWidth);
-              stroke-linecap: round;
-            }
+		<style>
+		\t.waveform {
+		\t\tstroke: gray;
+		\t\tstroke-width: \(Int(strokeWidth));
+		\t\tstroke-linecap: round;
+		\t}
 
-            .centerline {
-              stroke: black;
-              stroke-width: \(strokeWidth);
-              stroke-linecap: round;
-            }
-          </style>
+		\t.centerline {
+		\t\tstroke: black;
+		\t\tstroke-width: \(Int(strokeWidth));
+		\t\tstroke-linecap: round;
+		\t}
+		</style>
 
-          <!-- Solid white background -->
-          <rect id="background" x="0" y="0" width="\(Int(width))" height="\(Int(height))" fill="white" />
+		<!-- Solid white background -->
+		<rect id="background" x="0" y="0" width="\(Int(width))" height="\(Int(height))" fill="white" />
 
-          <!-- Peak samples in time order. Gaps in the numbering mark silent samples. -->
-          <g id="waveform-samples" class="waveform">
-        \(lines)
-          </g>
+		<!-- Peak samples in time order. Gaps in the numbering mark silent samples. -->
+		<g id="waveform-samples" class="waveform">
+		\(lines)
+		</g>
 
-          <!-- Draw the centerline last so it stays black where the strokes meet. -->
-          <line id="centerline" class="centerline" x1="\(coordinate(plotInset))" y1="\(Int(centerY))" x2="\(coordinate(width - plotInset))" y2="\(Int(centerY))" />
+		<!-- Draw the centerline last so it stays black where the strokes meet. -->
+		<line id="centerline" class="centerline" x1="\(coordinate(plotInset))" y1="\(Int(centerY))" x2="\(coordinate(width - plotInset))" y2="\(Int(centerY))" />
 
-          <!-- Add braille here. The blank band runs from y=\(Int(brailleBandTop)) to y=\(Int(height - pageMargin)). -->
-        </svg>
+		<!-- Add braille here. The blank band runs from y=\(Int(brailleBandTop)) to y=\(Int(height - pageMargin)). -->
+		</svg>
 
-        """
-    }
+		"""
+	}
 
     private static func writePNG(_ peaks: [Float], to url: URL) throws {
-        let scale = CGFloat(dpi) / pointsPerInch
+		let scale = CGFloat(dpi) / unitsPerInch
         guard let context = CGContext(data: nil, width: Int((width * scale).rounded()),
                                       height: Int((height * scale).rounded()), bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)

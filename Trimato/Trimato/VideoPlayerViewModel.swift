@@ -185,10 +185,8 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     @Published private(set) var isExporting = false
-    @Published private(set) var exportProgressTitle = "Exporting Clip"
     private(set) var exportFailureTitle = "Clip Could Not Be Exported"
     @Published private(set) var exportStatus: String?
-    @Published private(set) var exportProgress: Double?
     @Published private(set) var exportErrorMessage: String?
     @Published private(set) var mediaOpenErrorMessage: String?
     @Published private(set) var isPresentingExportPanel = false
@@ -257,11 +255,17 @@ final class VideoPlayerViewModel: ObservableObject {
     // JKL state: 0=paused, +N=forward at jklSpeeds[N-1], -N=backward at jklSpeeds[N-1]
     private var navigationRequest: UUID?
     private let announcementHandler: ((String) -> Void)?
+	private let exportProgressPresenter: (any ClipPreviewProgressPresenting)?
+	private let exportCompletionFeedback: ((String) -> Void)?
     private var pendingPlaybackStart: UUID?
     private var jklIndex = 0
     private let jklSpeeds: [Float] = [1, 2, 4, 8, 16]
 
-    init(waveformPreferences: UserDefaults = .standard, announcementHandler: ((String) -> Void)? = nil) {
+	init(waveformPreferences: UserDefaults = .standard, announcementHandler: ((String) -> Void)? = nil,
+		exportProgressPresenter: (any ClipPreviewProgressPresenting)? = nil,
+		exportCompletionFeedback: ((String) -> Void)? = nil) {
+		self.exportProgressPresenter = exportProgressPresenter
+		self.exportCompletionFeedback = exportCompletionFeedback
         self.announcementHandler = announcementHandler
         self.waveformPreferences = waveformPreferences
         showsAudioWaveforms = AppPreferences.showAudioWaveforms(in: waveformPreferences)
@@ -510,7 +514,6 @@ final class VideoPlayerViewModel: ObservableObject {
         outMarker = nil
         playsInOutRange = false
         exportStatus = nil
-        exportProgress = nil
         exportErrorMessage = nil
         mediaOpenErrorMessage = nil
         mediaStatus = "Inspecting media"
@@ -1191,7 +1194,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 mediaSource: mediaSource,
                 sourceRanges: sourceRanges,
                 format: selection.format,
-                outputURL: selection.url, audioMode: selection.audioMode, mixedAudio: mixedAudio
+				outputURL: selection.url, audioMode: selection.audioMode, mixedAudio: mixedAudio, returnWindow: parentWindow
             )
         }
     }
@@ -1222,7 +1225,7 @@ final class VideoPlayerViewModel: ObservableObject {
             guard let selection else { return }
             self.runClipExport(outputURL: selection.url, status: "Exporting waveform image",
                                progressTitle: "Exporting Waveform Image", initialProgress: 0,
-                               failureTitle: "Waveform Image Could Not Be Exported") { progress in
+							failureTitle: "Waveform Image Could Not Be Exported", returnWindow: window) { progress in
                 try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
                     protecting: mediaSource.originalURL, format: selection.format, to: selection.url,
                     mix: mix, progress: progress)
@@ -1236,12 +1239,13 @@ final class VideoPlayerViewModel: ObservableObject {
         format: ExportFormat,
         outputURL: URL,
         audioMode: ExportAudioMode,
-        mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?
+		mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?,
+		returnWindow: NSWindow
     ) {
         let original = self.mediaSource?.originalURL
         runClipExport(outputURL: outputURL, status: "Exporting clip",
                       progressTitle: "Exporting Clip", initialProgress: format == .original ? nil : 0,
-                      failureTitle: "Clip Could Not Be Exported") { progress in
+					failureTitle: "Clip Could Not Be Exported", returnWindow: returnWindow) { progress in
             if let original {
                 try ExportFileCommit.protectSources([original], destination: outputURL)
             }
@@ -1267,57 +1271,76 @@ final class VideoPlayerViewModel: ObservableObject {
         }
     }
 
-    private func runClipExport(outputURL: URL, status: String, progressTitle: String,
-                               initialProgress: Double?, failureTitle: String,
-                               operation: @escaping (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void) {
-        exportProgressTitle = progressTitle
-        exportFailureTitle = failureTitle
-        exportStatus = status
-        exportProgress = initialProgress
-        exportErrorMessage = nil
-        isExporting = true
-        announce("Export started")
-        exportTask = Task { @MainActor in
-            defer { outputURL.stopAccessingSecurityScopedResource() }
-            do {
-                try await operation { [weak self] progress in self?.exportProgress = progress }
-                try Task.checkCancellation()
-                self.isExporting = false
-                self.exportProgress = nil
-                self.exportTask = nil
-                self.exportStatus = "Export complete: \(outputURL.lastPathComponent)"
-                InterfaceSounds.shared.exportCompleted()
-                ExportNotificationCenter.postExportCompleted(filename: outputURL.lastPathComponent)
-                self.announce("Export complete")
-            } catch is CancellationError {
-                self.isExporting = false
-                self.exportProgress = nil
-                self.exportTask = nil
-                self.exportStatus = "Export canceled"
-                self.announce("Export canceled")
-            } catch {
-                self.isExporting = false
-                self.exportProgress = nil
-                self.exportTask = nil
-                if Task.isCancelled {
-                    self.exportStatus = "Export canceled"
-                    self.announce("Export canceled")
-                } else {
-                    let message = ProjectExporter.userFacingMessage(for: error)
-                    self.exportStatus = "Export failed"
-                    self.exportErrorMessage = message
-                    self.announce("\(failureTitle). \(message)")
-                }
-            }
-        }
-    }
+	func runClipExport(
+		outputURL: URL,
+		status: String,
+		progressTitle: String,
+		initialProgress: Double?,
+		failureTitle: String,
+		returnWindow: NSWindow?,
+		operation: @escaping (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void
+	) {
+		guard !isExporting else { return }
+		let presenter = exportProgressPresenter ?? OperationProgressWindowCoordinator.shared
+		let cancel: () -> Void = { [weak self] in self?.cancelExport() }
+		let progress = OperationProgress(title: progressTitle, progress: initialProgress, cancel: cancel,
+			announceCompletion: false)
+		exportFailureTitle = failureTitle
+		exportStatus = status
+		exportErrorMessage = nil
+		isExporting = true
+		let sessionID = presenter.present(progress, returnWindow: returnWindow)
+		exportTask = Task { @MainActor in
+			defer { outputURL.stopAccessingSecurityScopedResource() }
+			let outcome: OperationProgressOutcome
+			var failureMessage: String?
+			do {
+				try Task.checkCancellation()
+				try await operation { value in
+					var update = progress
+					update.progress = value
+					_ = presenter.update(update, id: sessionID)
+				}
+				outcome = .completed
+			} catch {
+				if Task.isCancelled || error is CancellationError {
+					outcome = .cancelled
+				} else {
+					outcome = .failed
+					failureMessage = ProjectExporter.userFacingMessage(for: error)
+				}
+			}
+			exportTask = nil
+			presenter.finish(id: sessionID, outcome: outcome) { [weak self] in
+				guard let self else { return }
+				isExporting = false
+				switch outcome {
+				case .completed:
+					let filename = outputURL.lastPathComponent
+					exportStatus = "Export complete: \(filename)"
+					if let exportCompletionFeedback {
+						exportCompletionFeedback(filename)
+					} else {
+						InterfaceSounds.shared.exportCompleted()
+						ExportNotificationCenter.postExportCompleted(filename: filename)
+					}
+					announce("Export complete")
+				case .cancelled:
+					exportStatus = "Export canceled"
+				case .failed:
+					exportStatus = "Export failed"
+					exportErrorMessage = failureMessage
+				}
+			}
+		}
+	}
 
-    func cancelExport() {
-        guard isExporting else { return }
-        exportTask?.cancel()
-        exportStatus = "Canceling export"
-        announce("Canceling export")
-    }
+	func cancelExport() {
+		guard let exportTask else { return }
+		exportTask.cancel()
+		exportStatus = "Canceling export"
+		announce("Canceling export")
+	}
 
     func dismissExportError() {
         exportErrorMessage = nil
