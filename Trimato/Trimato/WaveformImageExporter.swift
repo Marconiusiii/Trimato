@@ -17,10 +17,29 @@ nonisolated enum WaveformImageFormat: String, CaseIterable {
     var contentType: UTType { self == .svg ? .svg : .png }
 }
 
+nonisolated struct WaveformImageOptions: Equatable, Sendable {
+	enum Height: String, CaseIterable {
+		case fitToPage = "Fit to Page"
+		case audioLevels = "Use Audio Levels"
+	}
+
+	enum Detail: Int, CaseIterable {
+		case moreDetail = 60
+		case widerSpacing = 50
+
+		var title: String { "\(rawValue) sample positions" }
+		var strokeWidth: Int { self == .moreDetail ? 4 : 5 }
+	}
+
+	var height = Height.fitToPage
+	var detail = Detail.moreDetail
+}
+
 @MainActor
 final class WaveformImageSavePanel {
     private let panel = NSSavePanel()
     private var format = WaveformImageFormat.svg
+	private var options = WaveformImageOptions()
 
     init(baseName: String) {
         panel.title = "Export Waveform Image"
@@ -29,10 +48,11 @@ final class WaveformImageSavePanel {
         panel.isExtensionHidden = false
         panel.allowedContentTypes = [format.contentType]
         panel.nameFieldStringValue = "\(baseName).\(format.rawValue)"
-        let accessory = NSHostingView(rootView: WaveformImageFormatPicker { [weak self] format in
-            self?.selectFormat(format)
-        }.editorAppearance())
-        accessory.frame = NSRect(x: 0, y: 0, width: 330, height: 42)
+		let accessory = NSHostingView(rootView: WaveformImageOptionsControls(
+			formatChanged: { [weak self] in self?.selectFormat($0) },
+			optionsChanged: { [weak self] in self?.options = $0 }
+		).editorAppearance())
+		accessory.frame = NSRect(x: 0, y: 0, width: 350, height: max(104, accessory.fittingSize.height))
         panel.accessoryView = accessory
     }
 
@@ -43,26 +63,36 @@ final class WaveformImageSavePanel {
         panel.nameFieldStringValue = "\(name.deletingPathExtension).\(format.rawValue)"
     }
 
-    func selection(parentWindow: NSWindow) async -> (url: URL, format: WaveformImageFormat)? {
-        guard await panel.beginSheetModal(for: parentWindow) == .OK, let url = panel.url else { return nil }
-        return (url, format)
-    }
+	func selection(parentWindow: NSWindow) async -> (url: URL, format: WaveformImageFormat, options: WaveformImageOptions)? {
+		guard await panel.beginSheetModal(for: parentWindow) == .OK, let url = panel.url else { return nil }
+		return (url, format, options)
+	}
 }
 
-private struct WaveformImageFormatPicker: View {
-    var formatChanged: (WaveformImageFormat) -> Void
-    @State private var format = WaveformImageFormat.svg
+struct WaveformImageOptionsControls: View {
+	var formatChanged: (WaveformImageFormat) -> Void
+	var optionsChanged: (WaveformImageOptions) -> Void
+	@State private var format = WaveformImageFormat.svg
+	@State private var options = WaveformImageOptions()
 
-    var body: some View {
-        Picker("Format", selection: $format) {
-            ForEach(WaveformImageFormat.allCases, id: \.self) { option in
-                Text(option.title).tag(option)
-            }
-        }
-        .pickerStyle(.menu)
-        .padding(.horizontal)
-        .onChange(of: format) { _, format in formatChanged(format) }
-    }
+	var body: some View {
+		Form {
+			Picker("Format", selection: $format) {
+				ForEach(WaveformImageFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+			}
+			Picker("Waveform Height", selection: $options.height) {
+				ForEach(WaveformImageOptions.Height.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+			}
+			Picker("Sample Detail", selection: $options.detail) {
+				ForEach(WaveformImageOptions.Detail.allCases, id: \.self) { Text($0.title).tag($0) }
+			}
+		}
+		.formStyle(.columns)
+		.pickerStyle(.menu)
+		.padding(.horizontal)
+		.onChange(of: format) { _, format in formatChanged(format) }
+		.onChange(of: options) { _, options in optionsChanged(options) }
+	}
 }
 
 nonisolated enum WaveformImageExporter {
@@ -74,14 +104,12 @@ nonisolated enum WaveformImageExporter {
     private static let dpi = 300
 	private static let pageMargin = 0.5 * unitsPerInch
 	private static let brailleBandHeight = 1.5 * unitsPerInch
-	private static let strokeWidth: CGFloat = 5
+	private static let centerlineWidth: CGFloat = 5
     private static let waveformGray: CGFloat = 128.0 / 255
     private static let brailleBandTop = height - pageMargin - brailleBandHeight
     // Keep the outer edge of each rounded stroke inside the artwork area.
-    private static let plotInset = pageMargin + strokeWidth / 2
+	private static let plotInset = pageMargin + centerlineWidth / 2
     private static let centerY = (pageMargin + brailleBandTop) / 2
-    // Leave about 4 mm of white space between neighboring strokes at full size.
-    private static let peakCount = 50
 
     enum ExportError: LocalizedError {
         case noAudio, cannotEncode
@@ -101,13 +129,14 @@ nonisolated enum WaveformImageExporter {
         return timeline.sourceRanges(in: CMTimeRange(start: inMarker, end: outMarker))
     }
 
-    @concurrent
-    static func export(asset: AVAsset, sourceRanges: [CMTimeRange], protecting sourceURL: URL,
-                       format: WaveformImageFormat, to destination: URL,
-                       mix: StandaloneClipMix? = nil,
-                       progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
+	@concurrent
+	static func export(
+		asset: AVAsset, sourceRanges: [CMTimeRange], protecting sourceURL: URL,
+		format: WaveformImageFormat, to destination: URL, mix: StandaloneClipMix? = nil,
+		options: WaveformImageOptions = .init(), progress: @escaping @MainActor @Sendable (Double) -> Void
+	) async throws {
         try ExportFileCommit.protectSources([sourceURL], destination: destination)
-        let waveform = try await analyze(asset: asset, sourceRanges: sourceRanges, mix: mix) {
+		let waveform = try await analyze(asset: asset, sourceRanges: sourceRanges, mix: mix, options: options) {
             progress($0 * 0.95)
         }
         try Task.checkCancellation()
@@ -118,27 +147,25 @@ nonisolated enum WaveformImageExporter {
         let staged = stagingDirectory.appendingPathComponent("waveform", conformingTo: format.contentType)
         switch format {
         case .svg:
-            try svg(waveform.samples).write(to: staged, atomically: false, encoding: .utf8)
+			try svg(waveform.samples, detail: options.detail).write(to: staged, atomically: false, encoding: .utf8)
         case .png:
-            try writePNG(waveform.samples, to: staged)
+			try writePNG(waveform.samples, detail: options.detail, to: staged)
         }
         try ExportFileCommit.protectSources([sourceURL], destination: destination)
         try ExportFileCommit.commit(staged, to: destination)
     }
 
-    static func analyze(asset: AVAsset, sourceRanges: [CMTimeRange],
-                        mix: StandaloneClipMix? = nil,
-                        progress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }) async throws -> AudioWaveformData {
+	static func analyze(
+		asset: AVAsset, sourceRanges: [CMTimeRange], mix: StandaloneClipMix? = nil,
+		options: WaveformImageOptions = .init(), progress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
+	) async throws -> AudioWaveformData {
         guard !sourceRanges.isEmpty else { throw ExportError.noAudio }
         let selectedAudio = try await EditedCompositionBuilder.audioAsset(asset: asset, sourceRanges: sourceRanges)
-        let waveform: AudioWaveformData
-        if let mix {
-            let audioMix = try await mix.audioMix(for: selectedAudio)
-            waveform = try await AudioWaveformAnalyzer.analyzeMixedClip(asset: selectedAudio, audioMix: audioMix,
-                                                                       maximumCount: peakCount, progress: progress)
-        } else {
-            waveform = try await AudioWaveformAnalyzer.analyze(asset: selectedAudio, maximumCount: peakCount, progress: progress)
-        }
+		let audioMix = try await mix?.audioMix(for: selectedAudio)
+		let waveform = try await AudioWaveformAnalyzer.analyzeForExport(
+			asset: selectedAudio, audioMix: audioMix, maximumCount: options.detail.rawValue,
+			normalize: options.height == .fitToPage, progress: progress
+		)
         guard !waveform.samples.isEmpty else { throw ExportError.noAudio }
         return waveform
     }
@@ -152,7 +179,7 @@ nonisolated enum WaveformImageExporter {
         }
     }
 
-	private static func svg(_ peaks: [Float]) -> String {
+	private static func svg(_ peaks: [Float], detail: WaveformImageOptions.Detail) -> String {
 		let coordinateLocale = Locale(identifier: "en_US_POSIX")
 		func coordinate(_ value: CGFloat) -> String {
 			String(format: "%.2f", locale: coordinateLocale, Double(value))
@@ -171,13 +198,13 @@ nonisolated enum WaveformImageExporter {
 		<style>
 		\t.waveform {
 		\t\tstroke: gray;
-		\t\tstroke-width: \(Int(strokeWidth));
+		\t\tstroke-width: \(detail.strokeWidth);
 		\t\tstroke-linecap: round;
 		\t}
 
 		\t.centerline {
 		\t\tstroke: black;
-		\t\tstroke-width: \(Int(strokeWidth));
+		\t\tstroke-width: \(Int(centerlineWidth));
 		\t\tstroke-linecap: round;
 		\t}
 		</style>
@@ -199,7 +226,7 @@ nonisolated enum WaveformImageExporter {
 		"""
 	}
 
-    private static func writePNG(_ peaks: [Float], to url: URL) throws {
+	private static func writePNG(_ peaks: [Float], detail: WaveformImageOptions.Detail, to url: URL) throws {
 		let scale = CGFloat(dpi) / unitsPerInch
         guard let context = CGContext(data: nil, width: Int((width * scale).rounded()),
                                       height: Int((height * scale).rounded()), bitsPerComponent: 8, bytesPerRow: 0,
@@ -210,7 +237,7 @@ nonisolated enum WaveformImageExporter {
         context.scaleBy(x: 1, y: -1)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setLineWidth(strokeWidth)
+		context.setLineWidth(CGFloat(detail.strokeWidth))
         context.setLineCap(.round)
         context.setStrokeColor(gray: waveformGray, alpha: 1)
         for sample in sampleLines(peaks) {
@@ -218,6 +245,7 @@ nonisolated enum WaveformImageExporter {
             context.addLine(to: CGPoint(x: sample.x, y: sample.bottom))
         }
         context.strokePath()
+		context.setLineWidth(centerlineWidth)
         context.setStrokeColor(gray: 0, alpha: 1)
         context.move(to: CGPoint(x: plotInset, y: centerY))
         context.addLine(to: CGPoint(x: width - plotInset, y: centerY))

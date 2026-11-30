@@ -57,11 +57,13 @@ nonisolated enum AudioWaveformAnalyzer {
             progress: { _ in }, projectMix: audioMix, combinesTracks: true)
     }
 
-    static func analyzeMixedClip(asset: AVAsset, audioMix: AVAudioMix, maximumCount: Int,
-                                 progress: @escaping @MainActor @Sendable (Double) -> Void) async throws -> AudioWaveformData {
-        try await analyzeSynchronously(asset: asset, maximumCount: maximumCount, progress: progress,
-                                       projectMix: audioMix, combinesTracks: true, normalize: false)
-    }
+	static func analyzeForExport(
+		asset: AVAsset, audioMix: AVAudioMix?, maximumCount: Int, normalize: Bool,
+		progress: @escaping @MainActor @Sendable (Double) -> Void
+	) async throws -> AudioWaveformData {
+		try await analyzeSynchronously(asset: asset, maximumCount: maximumCount, progress: progress,
+			projectMix: audioMix, combinesTracks: audioMix != nil, normalize: normalize)
+	}
 
     @concurrent
     private static func analyzeSynchronously(

@@ -43,7 +43,8 @@ struct WaveformImageExportTests {
 		try writeFixture(to: source)
 		let progress = ClipExportProgressCheck()
 		var feedback: [String] = []
-		let model = VideoPlayerViewModel(announcementHandler: { _ in }, exportProgressPresenter: progress,
+		var announcements: [String] = []
+		let model = VideoPlayerViewModel(announcementHandler: { announcements.append($0) }, exportProgressPresenter: progress,
 			exportCompletionFeedback: { feedback.append($0) })
 		model.runClipExport(outputURL: output, status: "Exporting waveform image", progressTitle: "Exporting Waveform Image",
 			initialProgress: 0, failureTitle: "Waveform Image Could Not Be Exported", returnWindow: nil) { report in
@@ -69,11 +70,14 @@ struct WaveformImageExportTests {
 		#expect(progress.finishCount == 1 && session.isFinished && !session.canCancel)
 		#expect(session.progress == (expected == .completed ? 1 : 0.87))
 		#expect(model.isExporting && feedback.isEmpty && model.exportErrorMessage == nil)
+		#expect(!announcements.contains("Export complete"))
 		#expect(FileManager.default.fileExists(atPath: output.path) == (expected == .completed))
 		session.completeDismissal()
 		session.completeDismissal()
 		#expect(!model.isExporting)
 		#expect(feedback == (expected == .completed ? [output.lastPathComponent] : []))
+		#expect(announcements.filter { $0 == "Export complete" }.count == (expected == .completed ? 1 : 0))
+		if expected == .completed { #expect(model.exportStatus == nil) }
 		#expect((model.exportErrorMessage != nil) == (expected == .failed))
 	}
 
@@ -95,7 +99,8 @@ struct WaveformImageExportTests {
         }
     }
 
-    @Test func realAudioExportsMatchingVectorAndGrayscaleArtwork() async throws {
+	@Test(arguments: [WaveformImageOptions.Detail.moreDetail, .widerSpacing])
+	func realAudioExportsMatchingVectorAndGrayscaleArtwork(detail: WaveformImageOptions.Detail) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -104,17 +109,19 @@ struct WaveformImageExportTests {
         let original = try Data(contentsOf: source)
         let selected = [range(1.5, 3), range(4, 4.5)]
         let asset = AVURLAsset(url: source)
-        let waveform = try await WaveformImageExporter.analyze(asset: asset, sourceRanges: selected)
+		let options = WaveformImageOptions(detail: detail)
+		let waveform = try await WaveformImageExporter.analyze(asset: asset, sourceRanges: selected, options: options)
         #expect(abs(waveform.duration - 2) < 0.001)
-        try #require(waveform.samples.count == 50)
+		let count = detail.rawValue
+		try #require(waveform.samples.count == count)
         #expect((0.37...0.43).contains(waveform.samples[5]))
-        #expect(waveform.samples[25] == 0)
-        #expect(waveform.samples[46] > 0.98)
+		#expect(waveform.samples[count / 2] == 0)
+		#expect(waveform.samples[count - 4] > 0.98)
 
         let svg = directory.appendingPathComponent("Waveform.svg")
         try Data("old image".utf8).write(to: svg)
         try await WaveformImageExporter.export(asset: asset, sourceRanges: selected, protecting: source,
-                                               format: .svg, to: svg, progress: { _ in })
+			format: .svg, to: svg, options: options, progress: { _ in })
         let xml = try XMLDocument(contentsOf: svg)
         let root = try #require(xml.rootElement())
         #expect(root.name == "svg")
@@ -124,7 +131,8 @@ struct WaveformImageExportTests {
         #expect(root.elements(forName: "title").first?.stringValue == "Audio waveform")
         #expect(root.elements(forName: "desc").first?.stringValue?.isEmpty == false)
         let style = try #require(root.elements(forName: "style").first?.stringValue)
-		#expect(style.contains(".waveform {\n\t\tstroke: gray;\n\t\tstroke-width: 5;"))
+		let sampleStroke = count == 60 ? 4 : 5
+		#expect(style.contains(".waveform {\n\t\tstroke: gray;\n\t\tstroke-width: \(sampleStroke);"))
 		#expect(style.contains(".centerline {\n\t\tstroke: black;\n\t\tstroke-width: 5;"))
         let graphics = (root.children ?? []).compactMap { $0 as? XMLElement }
             .filter { ["rect", "g", "line"].contains($0.name ?? "") }
@@ -150,12 +158,12 @@ struct WaveformImageExportTests {
             let y2 = try coordinate("y2", in: line)
             #expect(line.attribute(forName: "id")?.stringValue == "sample-\(sample.offset + 1)")
             #expect(x == (try coordinate("x2", in: line)))
-			#expect(abs(x - (52.5 + 995 * Double(sample.offset) / 49)) < 0.006)
+			#expect(abs(x - (52.5 + 995 * Double(sample.offset) / Double(count - 1))) < 0.006)
 			#expect(abs((y2 - y1) / 2 - Double(sample.element) * 297.5) < 0.006)
 			#expect(abs((y1 + y2) / 2 - 350) < 0.006)
 			#expect(y1 >= 52.5 && y2 <= 647.5)
             if let previousX {
-				#expect((x - previousX - 5) / 100 * 25.4 > 3.8)
+				#expect((x - previousX - Double(sampleStroke)) / 100 * 25.4 > 3.2)
             }
             previousX = x
         }
@@ -167,7 +175,7 @@ struct WaveformImageExportTests {
 
         let png = directory.appendingPathComponent("Waveform.png")
         try await WaveformImageExporter.export(asset: asset, sourceRanges: selected, protecting: source,
-                                               format: .png, to: png, progress: { _ in })
+			format: .png, to: png, options: options, progress: { _ in })
         let imageSource = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as NSDictionary?)
@@ -182,11 +190,16 @@ struct WaveformImageExportTests {
         let pixels = try #require(CFDataGetBytePtr(bytes))
         func pixel(_ x: Int, _ y: Int) -> UInt8 { pixels[y * image.bytesPerRow + x] }
         #expect(pixel(0, 0) == 255)
-        #expect(pixel(464, 1050) == 0)
-        #expect((125...131).contains(pixel(464, 850)))
-        #expect(pixel(494, 850) == 255)
-        #expect(pixel(1688, 850) == 255)
-        #expect(pixel(1688, 1050) == 0)
+		func sampleColumn(_ position: Double) -> Int {
+			Int(((52.5 + 995 * position / Double(count - 1)) * 3).rounded())
+		}
+		let sampleX = sampleColumn(5)
+		let silentX = sampleColumn(Double(count / 2))
+		#expect(pixel(sampleX, 1050) == 0)
+		#expect((125...131).contains(pixel(sampleX, 850)))
+		#expect(pixel(sampleColumn(5.5), 850) == 255)
+		#expect(pixel(silentX, 850) == 255)
+		#expect(pixel(silentX, 1050) == 0)
         let bottomIsWhite = (1950..<image.height).allSatisfy { row in
             UnsafeBufferPointer(start: pixels.advanced(by: row * image.bytesPerRow), count: image.width)
                 .allSatisfy { $0 == 255 }
@@ -253,8 +266,12 @@ struct WaveformImageExportTests {
             let peak = UnsafeBufferPointer(start: samples[channel], count: Int(audio.frameLength)).map(abs).max() ?? 0
             #expect(abs(peak - 0.025) < 0.002)
         }
-        let waveform = try await WaveformImageExporter.analyze(asset: item.asset, sourceRanges: [marked], mix: mix)
+		let waveform = try await WaveformImageExporter.analyze(asset: item.asset, sourceRanges: [marked], mix: mix,
+			options: WaveformImageOptions(height: .audioLevels))
         #expect(abs((waveform.samples.max() ?? 0) - 0.025) < 0.002)
+		let fitted = try await WaveformImageExporter.analyze(asset: item.asset, sourceRanges: [marked], mix: mix)
+		#expect(fitted.samples.count == 60)
+		#expect(fitted.samples.max() == 1)
         var muted = mix
         muted.isMuted = true
         let silent = try await WaveformImageExporter.analyze(asset: item.asset, sourceRanges: [marked], mix: muted)

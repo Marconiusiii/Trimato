@@ -1228,7 +1228,7 @@ final class VideoPlayerViewModel: ObservableObject {
 							failureTitle: "Waveform Image Could Not Be Exported", returnWindow: window) { progress in
                 try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
                     protecting: mediaSource.originalURL, format: selection.format, to: selection.url,
-                    mix: mix, progress: progress)
+					mix: mix, options: selection.options, progress: progress)
             }
         }
     }
@@ -1313,11 +1313,11 @@ final class VideoPlayerViewModel: ObservableObject {
 			exportTask = nil
 			presenter.finish(id: sessionID, outcome: outcome) { [weak self] in
 				guard let self else { return }
+				if outcome == .completed { exportStatus = nil }
 				isExporting = false
 				switch outcome {
 				case .completed:
 					let filename = outputURL.lastPathComponent
-					exportStatus = "Export complete: \(filename)"
 					if let exportCompletionFeedback {
 						exportCompletionFeedback(filename)
 					} else {
