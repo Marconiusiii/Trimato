@@ -16,7 +16,25 @@ final class UndoAnnouncements: NSObject {
     }
 
     private let announce: (AttributedString) -> Void
-    private var pending: [ObjectIdentifier: String] = [:]
+	private struct PendingConfirmation {
+		let text: String
+		let projectBeforeEdit: TrimatoProject?
+	}
+
+	private final class ProjectFeedback {
+		let snapshot: () -> TrimatoProject?
+		let confirmAfterPlayheadUpdate: (@escaping () -> Void) -> Bool
+
+		init(snapshot: @escaping () -> TrimatoProject?,
+			 confirmAfterPlayheadUpdate: @escaping (@escaping () -> Void) -> Bool) {
+			self.snapshot = snapshot
+			self.confirmAfterPlayheadUpdate = confirmAfterPlayheadUpdate
+		}
+	}
+
+	private var pending: [ObjectIdentifier: PendingConfirmation] = [:]
+	private let projectFeedback = NSMapTable<UndoManager, ProjectFeedback>(keyOptions: [.weakMemory, .objectPointerPersonality],
+		valueOptions: .strongMemory)
 
     init(manager: UndoManager? = nil, announce: @escaping (AttributedString) -> Void) {
         self.announce = announce
@@ -32,6 +50,12 @@ final class UndoAnnouncements: NSObject {
 		guard let manager, manager.isUndoing || manager.isRedoing else { return }
         pending.removeValue(forKey: ObjectIdentifier(manager))
     }
+
+	func registerProjectFeedback(for manager: UndoManager, snapshot: @escaping () -> TrimatoProject?,
+								 confirmAfterPlayheadUpdate: @escaping (@escaping () -> Void) -> Bool) {
+		projectFeedback.setObject(ProjectFeedback(snapshot: snapshot, confirmAfterPlayheadUpdate: confirmAfterPlayheadUpdate),
+			forKey: manager)
+	}
 
     @objc private nonisolated func willUndo(_ notification: Notification) {
 		capture(notification, isRedo: false)
@@ -52,7 +76,8 @@ final class UndoAnnouncements: NSObject {
 			} else {
 				isRedo ? "Redid \(name)." : "Undid \(name)."
 			}
-			pending[ObjectIdentifier(manager)] = text
+			pending[ObjectIdentifier(manager)] = PendingConfirmation(text: text,
+				projectBeforeEdit: projectFeedback.object(forKey: manager)?.snapshot())
         }
     }
 
@@ -69,10 +94,16 @@ final class UndoAnnouncements: NSObject {
         MainActor.assumeIsolated {
 			let command = notification.name == .NSUndoManagerDidRedoChange ? "redo" : "undo"
 			ClipEntryDiagnostics.record("undo.completed command=\(command) \(ClipEntryDiagnostics.window(NSApp?.keyWindow))")
-			guard let text = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
-			var message = AttributedString(text)
+			guard let confirmation = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
+			var message = AttributedString(confirmation.text)
 			message.accessibilitySpeechAnnouncementPriority = .high
-            announce(message)
+			if let feedback = projectFeedback.object(forKey: manager),
+			   let before = confirmation.projectBeforeEdit, let after = feedback.snapshot(),
+			   ProjectPreviewInput(before) != ProjectPreviewInput(after),
+			   feedback.confirmAfterPlayheadUpdate({ [announce, message] in announce(message) }) {
+				return
+			}
+			announce(message)
         }
     }
 }

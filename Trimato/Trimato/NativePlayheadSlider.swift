@@ -12,6 +12,8 @@ struct NativePlayheadSlider: NSViewRepresentable {
     let feedback: TimecodeFeedback
     var isMoving: () -> Bool = { false }
     var announcesValueChanges: () -> Bool = { true }
+	var playheadUpdateRevision = 0
+	var onPlayheadUpdated: ((Int) -> Void)? = nil
     var clipEntry: ClipEditorEntryRequest? = nil
     var onWindowReady: ((NSSlider) -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
@@ -44,6 +46,11 @@ struct NativePlayheadSlider: NSViewRepresentable {
         if cell.accessibilityLabel() != label { cell.setAccessibilityLabel(label) }
         if cell.accessibilityIdentifier() != identifier { cell.setAccessibilityIdentifier(identifier) }
         slider.configureEntry(clipEntry)
+		if let onPlayheadUpdated, context.coordinator.reportedRevision != playheadUpdateRevision {
+			let revision = playheadUpdateRevision
+			context.coordinator.reportedRevision = revision
+			DispatchQueue.main.async { onPlayheadUpdated(revision) }
+		}
     }
 
     static func dismantleNSView(_ slider: PlayheadSlider, coordinator: Coordinator) {
@@ -53,6 +60,7 @@ struct NativePlayheadSlider: NSViewRepresentable {
 
     final class Coordinator: NSObject {
         var value: Binding<Double>
+		var reportedRevision = 0
         init(value: Binding<Double>) { self.value = value }
         @objc func changed(_ slider: NSSlider) { value.wrappedValue = slider.doubleValue }
     }

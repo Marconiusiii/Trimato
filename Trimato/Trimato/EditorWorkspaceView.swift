@@ -49,8 +49,14 @@ struct EditorWorkspaceView: View {
                         .merge(with: projectPlayer.$isInitialPreparationPending.map { _ in () },
                                     projectPlayer.$isPreparing.map { _ in () })
                         .eraseToAnyPublisher())
-                projectWindowSaveCoordinator.onUndoManagerAvailable { [weak controller] undoManager in
+                projectWindowSaveCoordinator.onUndoManagerAvailable { [weak controller, weak projectPlayer] undoManager in
                     controller?.installUndoManager(undoManager)
+					UndoAnnouncements.shared.registerProjectFeedback(for: undoManager, snapshot: { controller?.project }) { confirmation in
+						guard let controller, let projectPlayer else { return false }
+						return projectPlayer.prepareForUndoConfirmation(project: controller.project,
+							mediaURLs: controller.resolvedMediaURLs(), initialTime: controller.timelinePlayhead,
+							confirmation: confirmation)
+					}
                 }
                 ExternalMediaOpenCoordinator.shared.register(
                     controller: controller,
@@ -87,7 +93,9 @@ struct EditorWorkspaceView: View {
             .onChange(of: controller.project) { previous, project in
                 if previous.withoutMarkers != project.withoutMarkers { projectPlayer.updateMix(project: project) }
                 projectPlayer.selectEditPointTrack(controller.activeTimelineTrackID, in: project)
+				let undoAlreadyRequestedPreview = projectPlayer.consumeUndoPreviewRequest(for: project)
                 guard !controller.consumePreparedTransitionPreview(for: project),
+                      !undoAlreadyRequestedPreview,
                       ProjectPreviewInput(previous) != ProjectPreviewInput(project) else { return }
                 requestProjectPreparation()
             }
@@ -1050,7 +1058,9 @@ private struct ProjectPlayheadSlider: View {
                     ? player.spokenTimecode(at: ProjectTime(seconds: fraction * player.duration.seconds))
                     : player.playheadAccessibilityValue
             }, feedback: feedback, isMoving: { player.isPlayheadMoving },
-            announcesValueChanges: { player.announcesPlayheadValueChanges })
+            announcesValueChanges: { player.announcesPlayheadValueChanges },
+			playheadUpdateRevision: clock.preparationRevision, onPlayheadUpdated: player.finishPlayheadUpdate,
+			onWindowReady: player.connectEditorPlayhead)
             .accessibilityFocused(focusedAccessibilityTarget, equals: .playhead)
             .focused(paneCommandKeyboardTarget, equals: .playhead)
     }

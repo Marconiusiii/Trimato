@@ -9,6 +9,7 @@ import SwiftUI
     @Published var enabled = true
     @Published var moving = false
 	@Published var announcesValueChanges = true
+	@Published var usesProjectPosition = false
     @Published var keyboardRequest = false
     var writes = 0
     var timecode: String {
@@ -17,6 +18,8 @@ import SwiftUI
 }
 struct PlayheadHost: View {
     @ObservedObject var state: PlayheadState
+	@ObservedObject var clock: ProjectPlaybackClock
+	let player: ProjectPlayerViewModel
     let labeled: Bool
     @FocusState private var keyboardFocused: Bool
     @AccessibilityFocusState private var voiceOverFocused: Bool
@@ -27,12 +30,16 @@ struct PlayheadHost: View {
         }
     }
     private var slider: some View {
-        NativePlayheadSlider(value: Binding(get: { state.fraction }, set: { state.writes += 1; state.fraction = $0 }),
+        NativePlayheadSlider(value: Binding(get: {
+			state.usesProjectPosition ? player.playbackFraction(at: clock.time) : state.fraction
+		}, set: { state.writes += 1; state.fraction = $0 }),
             step: 1.0 / 3000, label: "Project playhead", identifier: "check.playhead",
             spokenValue: { fraction in
                 AppPreferences.spokenTimecode(seconds: fraction * 100, frameRate: 30, milliseconds: true, style: state.style)
             }, feedback: state.feedback, isMoving: { state.moving },
-			announcesValueChanges: { state.announcesValueChanges })
+			announcesValueChanges: { state.announcesValueChanges },
+			playheadUpdateRevision: clock.preparationRevision, onPlayheadUpdated: player.finishPlayheadUpdate,
+			onWindowReady: player.connectEditorPlayhead)
             .disabled(!state.enabled)
             .focused($keyboardFocused)
             .accessibilityFocused($voiceOverFocused)
@@ -56,7 +63,8 @@ struct PlayheadHost: View {
 		print("PASS: preview preparation and timeline insertion are silent; deliberate seek restores feedback")
         for labeled in [false, true] {
         let state = PlayheadState()
-        let host = NSHostingView(rootView: PlayheadHost(state: state, labeled: labeled).environment(\.accessibilityEnabled, true))
+		let host = NSHostingView(rootView: PlayheadHost(state: state, clock: player.playbackClock,
+			player: player, labeled: labeled).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 40), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -183,6 +191,24 @@ struct PlayheadHost: View {
         }
         precondition(window.makeFirstResponder(slider))
         precondition(window.firstResponder === slider && !window.isKeyWindow && !app.isActive)
+		state.usesProjectPosition = true
+		player.stageInsertionPlayhead(ProjectTime(seconds: 5), duration: ProjectTime(seconds: 10))
+		try await settle()
+		precondition(slider.doubleValue == 0.5)
+		var confirmations = [String]()
+		for name in ["Undo", "Redo"] {
+			precondition(player.prepareForUndoConfirmation(project: TrimatoProject(), mediaURLs: [:],
+				initialTime: .zero) {
+					precondition(slider.doubleValue == 0)
+					precondition(window.firstResponder === slider)
+					confirmations.append(name)
+				})
+			precondition(!confirmations.contains(name))
+			try await settle()
+			precondition(confirmations.last == name)
+		}
+		precondition(confirmations == ["Undo", "Redo"])
+		print("PASS: one confirmation after each native playhead update, including an unchanged fraction")
         window.makeFirstResponder(nil)
         print("PASS: endpoint bounds, disabled actions, and native keyboard responder; window remained unshown and inactive")
         window.close()

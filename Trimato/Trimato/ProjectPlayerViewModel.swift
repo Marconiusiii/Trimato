@@ -324,6 +324,9 @@ final class ProjectPlayerViewModel: ObservableObject {
     private var seekRequest: UUID?
     private let announcementHandler: ((String) -> Void)?
 	private var suppressesPlayheadValueChanges = false
+	private weak var editorPlayhead: NSSlider?
+	private var undoPreviewRequest: ProjectPreviewInput?
+	private var pendingPlayheadConfirmations: [() -> Void] = []
 	var announcesPlayheadValueChanges: Bool { navigationPoint == nil && !suppressesPlayheadValueChanges }
     private var jklIndex = 0
     private let jklSpeeds: [Float] = [1, 2, 4, 8]
@@ -375,7 +378,8 @@ final class ProjectPlayerViewModel: ObservableObject {
                 self.isPlaying = rate != 0
                 self.playbackRate = rate
                 if rate == 0, !self.isScrubbing, !self.isSteppingFrames {
-                    if self.pendingInsertionPlayhead == nil, self.hasPreparedPlayerItem {
+                    if self.pendingInsertionPlayhead == nil, self.hasPreparedPlayerItem,
+					   !self.isPreparing {
                         self.updateDisplayedTime(self.captionPlaybackSettlingTime ?? ProjectTime(self.player.currentTime()))
                     }
                     self.refreshAccessibilityValueForFocus()
@@ -529,6 +533,32 @@ final class ProjectPlayerViewModel: ObservableObject {
         }
     }
 
+	func connectEditorPlayhead(_ slider: NSSlider) {
+		editorPlayhead = slider
+	}
+
+	func prepareForUndoConfirmation(project: TrimatoProject, mediaURLs: [UUID: URL], initialTime: ProjectTime,
+									 confirmation: @escaping () -> Void) -> Bool {
+		guard editorPlayhead?.window != nil else { return false }
+		pendingPlayheadConfirmations.append(confirmation)
+		undoPreviewRequest = ProjectPreviewInput(project)
+		requestPreparation(project: project, mediaURLs: mediaURLs, initialTime: initialTime)
+		return true
+	}
+
+	func consumeUndoPreviewRequest(for project: TrimatoProject) -> Bool {
+		guard let undoPreviewRequest else { return false }
+		self.undoPreviewRequest = nil
+		return undoPreviewRequest == ProjectPreviewInput(project)
+	}
+
+	func finishPlayheadUpdate(revision: Int) {
+		guard preparationRequestTask == nil, revision == playbackClock.preparationRevision else { return }
+		let confirmations = pendingPlayheadConfirmations
+		pendingPlayheadConfirmations.removeAll()
+		for confirmation in confirmations { confirmation() }
+	}
+
     func requestPreparation(
         project: TrimatoProject,
         mediaURLs: [UUID: URL],
@@ -589,6 +619,7 @@ final class ProjectPlayerViewModel: ObservableObject {
         projectFrameRate = max(project.format.frameRate ?? 30, 1)
         let boundedInitialTime = min(max(initialTime, .zero), projectDuration)
         updateDisplayedTime(boundedInitialTime)
+		if !pendingPlayheadConfirmations.isEmpty { playbackClock.preparationRevision += 1 }
         if let inMarker, inMarker > projectDuration { self.inMarker = nil }
         if let outMarker, outMarker > projectDuration { self.outMarker = nil }
         editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
@@ -2079,6 +2110,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
 /// Clock-only changes must not invalidate the surrounding project workspace.
 @MainActor final class ProjectPlaybackClock: ObservableObject {
+	@Published var preparationRevision = 0
     @Published private(set) var isMoving = false
 
     func updateMotion(_ moving: Bool) {

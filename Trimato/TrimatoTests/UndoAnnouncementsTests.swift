@@ -101,6 +101,51 @@ struct UndoAnnouncementsTests {
 		#expect(!window.isVisible && !window.isKeyWindow)
 	}
 
+	@Test func projectFeedbackWaitsOnlyForPlaybackChanges() {
+		let manager = UndoManager()
+		manager.groupsByEvent = false
+		let target = NSObject()
+		let empty = TrimatoProject()
+		var project = empty
+		var messages: [String] = []
+		var afterPlayheadUpdate: [() -> Void] = []
+		let observer = UndoAnnouncements(manager: manager) { message in
+			#expect(message.accessibilitySpeechAnnouncementPriority == .high)
+			messages.append(String(message.characters))
+		}
+		observer.registerProjectFeedback(for: manager, snapshot: { project }) { confirmation in
+			afterPlayheadUpdate.append(confirmation)
+			return true
+		}
+		defer { withExtendedLifetime(observer) {} }
+
+		project.name = "Renamed"
+		manager.beginUndoGrouping()
+		manager.registerUndo(withTarget: target) { _ in project = empty }
+		manager.setActionName("Rename Project")
+		manager.endUndoGrouping()
+		manager.undo()
+		#expect(messages == ["Undid Rename Project."])
+		#expect(afterPlayheadUpdate.isEmpty)
+
+		project.tracks.append(TimelineTrack(name: "Video", kind: .video, clips: []))
+		let edited = project
+		manager.beginUndoGrouping()
+		manager.registerUndo(withTarget: target) { target in
+			project = empty
+			manager.registerUndo(withTarget: target) { _ in project = edited }
+			manager.setActionName("Add Track")
+		}
+		manager.setActionName("Add Track")
+		manager.endUndoGrouping()
+		manager.undo()
+		manager.redo()
+		#expect(messages == ["Undid Rename Project."])
+		#expect(afterPlayheadUpdate.count == 2)
+		for confirmation in afterPlayheadUpdate { confirmation() }
+		#expect(messages == ["Undid Rename Project.", "Undid Add Track.", "Redid Add Track."])
+	}
+
     @Test func typingUndoUsesTheTextEditorsOwnManager() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
             styleMask: [.titled], backing: .buffered, defer: false)
