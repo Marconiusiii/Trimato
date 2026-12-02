@@ -2,6 +2,43 @@ import AVFoundation
 import AppKit
 import SwiftUI
 
+struct EditorVideoPreview<FocusTarget: Hashable, Status: View>: View {
+	let player: AVPlayer
+	var captionCues: [CaptionCue] = []
+	var captionDuration = ProjectTime.zero
+	var captionRenderSize: CGSize?
+	let accessibleFrame: Bool
+	let frameDescription: String
+	var frameIdentifier = "trimato.editor.frame"
+	let focus: AccessibilityFocusState<FocusTarget?>.Binding
+	let focusTarget: FocusTarget
+	@ViewBuilder let status: () -> Status
+
+	var body: some View {
+		ZStack {
+			Color.black
+			VideoPlayerView(
+				player: player,
+				captionCues: captionCues,
+				captionDuration: captionDuration,
+				captionRenderSize: captionRenderSize,
+				accessibleFrame: accessibleFrame,
+				frameDescription: frameDescription,
+				frameIdentifier: frameIdentifier
+			)
+			.accessibilityFocused(focus, equals: focusTarget)
+			status()
+		}
+		.overlay(alignment: .bottom) {
+			Rectangle()
+				.fill(EditorTheme.separator)
+				.frame(height: 1)
+				.accessibilityHidden(true)
+		}
+		.frame(minWidth: 0, maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+	}
+}
+
 struct VideoPlayerView: NSViewRepresentable {
     let player: AVPlayer
     var captionCues: [CaptionCue] = []

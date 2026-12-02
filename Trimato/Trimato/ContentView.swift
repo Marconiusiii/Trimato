@@ -18,6 +18,8 @@ struct ContentView: View {
     @FocusState private var jumpKeyboardFocus: JumpFocus?
     @AccessibilityFocusState private var jumpAccessibilityFocus: JumpFocus?
     @State private var showingSilenceTrim = false
+	private enum VideoPreviewFocus: Hashable { case videoFrame }
+	@AccessibilityFocusState(for: .voiceOver) private var videoPreviewFocus: VideoPreviewFocus?
     @StateObject private var entryFocus = ClipEditorEntryFocus()
 
     init(
@@ -116,36 +118,49 @@ struct ContentView: View {
         viewModel.hasMedia && !viewModel.isExporting && !viewModel.isApplyingEdit
     }
 
-    private var videoArea: some View {
-        ZStack {
-            (viewModel.hasMedia && viewModel.hasVideo ? Color.black : EditorTheme.workspace)
-            if viewModel.hasMedia {
-                if viewModel.hasVideo {
-					VideoPlayerView(player: viewModel.player,
-						accessibleFrame: true,
-						frameDescription: viewModel.accessibilityTimecodeLabel,
-						frameIdentifier: "trimato.cutting-board.frame")
-                } else if viewModel.showsAudioWaveforms {
-                    AudioWaveformView(samples: viewModel.waveformSamples, isLoading: viewModel.isPreparingWaveform)
-                }
-            } else if !viewModel.isLoadingMedia {
-                VStack(spacing: 16) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 64))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                    Text(viewModel.mediaStatus ?? "Open an audio or video file to begin")
-                        .foregroundStyle(EditorTheme.secondaryText)
-                }
-            }
-        }
-        .frame(minWidth: 640, minHeight: compact ? 120 : 240, maxHeight: compact ? 240 : .infinity)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(EditorTheme.separator)
-                .frame(height: 1)
-                .accessibilityHidden(true)
-        }
-    }
+	@ViewBuilder
+	private var videoArea: some View {
+		if viewModel.hasMedia && viewModel.hasVideo {
+			EditorVideoPreview(
+				player: viewModel.player,
+				accessibleFrame: true,
+				frameDescription: viewModel.accessibilityTimecodeLabel,
+				frameIdentifier: "trimato.cutting-board.frame",
+				focus: $videoPreviewFocus,
+				focusTarget: .videoFrame
+			) {
+				EmptyView()
+			}
+		} else {
+			nonVideoArea
+		}
+	}
+
+	private var nonVideoArea: some View {
+		ZStack {
+			EditorTheme.workspace
+			if viewModel.hasMedia {
+				if viewModel.showsAudioWaveforms {
+					AudioWaveformView(samples: viewModel.waveformSamples, isLoading: viewModel.isPreparingWaveform)
+				}
+			} else if !viewModel.isLoadingMedia {
+				VStack(spacing: 16) {
+					Image(systemName: "waveform")
+						.font(.system(size: 64))
+						.foregroundStyle(EditorTheme.secondaryText)
+					Text(viewModel.mediaStatus ?? "Open an audio or video file to begin")
+						.foregroundStyle(EditorTheme.secondaryText)
+				}
+			}
+		}
+		.frame(minWidth: 640, minHeight: compact ? 120 : 240, maxHeight: compact ? 240 : .infinity)
+		.overlay(alignment: .bottom) {
+			Rectangle()
+				.fill(EditorTheme.separator)
+				.frame(height: 1)
+				.accessibilityHidden(true)
+		}
+	}
 
     // MARK: - Controls
 

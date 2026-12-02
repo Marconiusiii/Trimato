@@ -496,7 +496,6 @@ struct ProjectViewerView: View {
             } else {
                 viewerLayout {
                     videoArea
-                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
                     controlsArea
                         .frame(width: controlsBesideVideo ? PortraitEditorLayout.controlsWidth * textSize.scale : nil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -652,51 +651,44 @@ struct ProjectViewerView: View {
         }
     }
 
-    private var videoArea: some View {
-        ZStack {
-            Color.black
-            VideoPlayerView(
-                player: viewModel.player,
-                captionCues: controller.project.visibleCaptionCues,
-                captionDuration: controller.project.duration,
-                captionRenderSize: controller.project.format.width.flatMap { width in
-                    controller.project.format.height.map { height in
-                        CGSize(width: width, height: height)
-                    }
-                },
-                accessibleFrame: controller.project.hasTimelineVideo,
-                frameDescription: viewModel.accessibilityTimecodeLabel
-            )
-            .accessibilityFocused($focusedAccessibilityTarget, equals: .videoFrame)
-            if !controller.project.tracks.contains(where: { !$0.clips.isEmpty }) {
-                Text("Add a clip to the project timeline")
-                    .foregroundStyle(.primary)
-                    .padding(12)
-                    .background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
-            } else if viewModel.isPreparing {
-                EmptyView()
-            } else if viewModel.preparationWasCancelled {
-                Button("Retry Project Preview", action: prepare)
-                    .padding(12)
-                    .background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
-            } else if viewModel.errorMessage != nil {
-                VStack(spacing: 12) {
-                    Text("Project preview unavailable")
-                        .editorFont(.headline)
-                    Button("Show Preview Error") { viewModel.showPreviewFailure() }
-                }
-                .padding()
-                .frame(maxWidth: 480)
-                .background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
-            }
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(EditorTheme.separator)
-                .frame(height: 1)
-                .accessibilityHidden(true)
-        }
-    }
+	private var videoArea: some View {
+		EditorVideoPreview(
+			player: viewModel.player,
+			captionCues: controller.project.visibleCaptionCues,
+			captionDuration: controller.project.duration,
+			captionRenderSize: controller.project.format.width.flatMap { width in
+				controller.project.format.height.map { height in
+					CGSize(width: width, height: height)
+				}
+			},
+			accessibleFrame: controller.project.hasTimelineVideo,
+			frameDescription: viewModel.accessibilityTimecodeLabel,
+			focus: $focusedAccessibilityTarget,
+			focusTarget: .videoFrame
+		) {
+			if !controller.project.tracks.contains(where: { !$0.clips.isEmpty }) {
+				Text("Add a clip to the project timeline")
+					.foregroundStyle(.primary)
+					.padding(12)
+					.background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
+			} else if viewModel.isPreparing {
+				EmptyView()
+			} else if viewModel.preparationWasCancelled {
+				Button("Retry Project Preview", action: prepare)
+					.padding(12)
+					.background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
+			} else if viewModel.errorMessage != nil {
+				VStack(spacing: 12) {
+					Text("Project preview unavailable")
+						.editorFont(.headline)
+					Button("Show Preview Error") { viewModel.showPreviewFailure() }
+				}
+				.padding()
+				.frame(maxWidth: 480)
+				.background(EditorTheme.controlSurface, in: RoundedRectangle(cornerRadius: 6))
+			}
+		}
+	}
 
     private var controlsArea: some View {
         ProjectPlaybackControls(controller: controller, viewModel: viewModel,
