@@ -5,9 +5,12 @@ import AppKit
 @MainActor
 final class UndoAnnouncements: NSObject {
     static let shared = UndoAnnouncements { message in
+		let text = String(message.characters)
 		DispatchQueue.main.async {
 			guard !AudioCaptureSession.suppressesAnnouncements, let app = NSApp else { return }
-			AccessibilityNotification.Announcement(message).post()
+			NSAccessibility.post(element: (app.keyWindow as Any?) ?? app,
+				notification: .announcementRequested,
+				userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
 			ClipEntryDiagnostics.record("undo.announcementPosted \(ClipEntryDiagnostics.window(app.keyWindow))")
 		}
     }
