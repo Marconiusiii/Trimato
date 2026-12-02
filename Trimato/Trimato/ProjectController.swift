@@ -2371,6 +2371,112 @@ final class ProjectController: ObservableObject {
         }
     }
 
+	var canImportImageSequence: Bool {
+		!isImporting && !mediaFiles.isBusy && !isRelinkingMedia && !isExporting && projectFilePanel == nil
+	}
+
+	func chooseImageSequence() {
+		guard canImportImageSequence, NSApp.modalWindow == nil,
+			  let parent = projectSaveCoordinator?.attachedWindow, parent.attachedSheet == nil else { return }
+		let panel = NSOpenPanel()
+		panel.title = "Import Image Sequence"
+		panel.prompt = "Import"
+		panel.canChooseFiles = true
+		panel.canChooseDirectories = true
+		panel.allowsMultipleSelection = true
+		panel.treatsFilePackagesAsDirectories = false
+		panel.allowedContentTypes = MediaSelection.imageTypes + [.folder]
+		let projectRate = project.format.frameRate ?? 30
+		let defaultRate = (1...240).contains(projectRate) ? projectRate : 30
+		let rateFormat = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
+		let defaultTitle = defaultRate.formatted(rateFormat)
+		let presets = [6.0, 8, 12, 15] + ProjectFormat.standardFrameRates
+		let rates = (presets.filter { $0.formatted(rateFormat) != defaultTitle } + [defaultRate]).sorted()
+		let picker = NSPopUpButton()
+		picker.addItems(withTitles: rates.map { $0.formatted(rateFormat) })
+		picker.selectItem(at: rates.firstIndex(of: defaultRate) ?? 0)
+		let label = NSTextField(labelWithString: "Frames per Second")
+		label.setAccessibilityElement(false)
+		picker.setAccessibilityTitleUIElement(label)
+		let accessory = NSStackView(views: [label, picker])
+		accessory.orientation = .horizontal
+		accessory.spacing = 8
+		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 28)
+		panel.accessoryView = accessory
+		panel.isAccessoryViewDisclosed = true
+		projectFilePanel = panel
+		Self.afterCurrentViewUpdate { [weak self, weak parent] in
+			guard let self, self.projectFilePanel === panel else { return }
+			guard let parent, parent.isVisible, parent.isKeyWindow, parent.attachedSheet == nil else {
+				self.projectFilePanel = nil
+				return
+			}
+			panel.beginSheetModal(for: parent) { [weak self] response in
+				self?.projectFilePanel = nil
+				let selection = panel.urls
+				let index = picker.indexOfSelectedItem
+				panel.orderOut(nil)
+				guard response == .OK, rates.indices.contains(index), !selection.isEmpty else { return }
+				Self.afterCurrentViewUpdate { [weak self] in
+					self?.importImageSequence(selection, frameRate: rates[index])
+				}
+			}
+		}
+	}
+
+	private func importImageSequence(_ selection: [URL], frameRate: Double) {
+		guard canImportImageSequence else { return }
+		guard let projectURL = projectSaveCoordinator?.projectURL else {
+			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
+			return
+		}
+		isImporting = true
+		canCancelImport = true
+		importProgress = nil
+		importDetail = nil
+		importOutcome = .completed
+		importTask = Task { @MainActor [weak self] in
+			guard let self else { return }
+			defer {
+				self.isImporting = false
+				self.canCancelImport = false
+				self.importTask = nil
+			}
+			do {
+				let directory = try await self.projectMediaDirectory(named: "Clips")
+				let temporaryMovie = directory.appendingPathComponent(".\(UUID().uuidString).mov")
+				defer { try? FileManager.default.removeItem(at: temporaryMovie) }
+				self.importProgress = 0
+				self.importDetail = "Creating video from images"
+				var record = try await ImageSequenceImporter.render(selection: selection, frameRate: frameRate,
+					to: temporaryMovie) { [weak self] progress in self?.importProgress = progress }
+				try Task.checkCancellation()
+				guard self.projectSaveCoordinator?.projectURL == projectURL else {
+					throw MediaFileHandlingError(message: "The project location changed. Import the sequence again.")
+				}
+				record.name = GeneratorSourceNaming.nextName(base: record.name,
+					usedNames: GeneratorSourceNaming.usedNames(in: self.project))
+				var destination = directory.appendingPathComponent(record.name).appendingPathExtension("mov")
+				var suffix = 2
+				while FileManager.default.fileExists(atPath: destination.path) {
+					destination = directory.appendingPathComponent("\(record.name) \(suffix)").appendingPathExtension("mov")
+					suffix += 1
+				}
+				try FileManager.default.moveItem(at: temporaryMovie, to: destination)
+				record.originalPath = destination.path
+				record.projectRelativePath = MediaFileReference.relativePath(for: destination, in: projectURL.deletingLastPathComponent())
+				self.mutateProject(actionName: "Import Image Sequence") { $0.media.append(record) }
+				self.mediaFiles.refresh()
+				self.announce("Imported \(record.name)")
+			} catch is CancellationError {
+				self.importOutcome = .cancelled
+			} catch {
+				self.importOutcome = .failed
+				self.presentedError = .init(title: "Could Not Import Image Sequence", message: error.localizedDescription)
+			}
+		}
+	}
+
     func importFiles(into folderID: UUID? = nil) {
         guard !isImporting, !mediaFiles.isBusy, !isRelinkingMedia,
               projectFilePanel == nil,
@@ -3038,15 +3144,16 @@ final class ProjectController: ObservableObject {
 		freezeFrameRequest == nil && pendingFreezeFrame == nil && freezeFrameTask == nil && freezeFrameTarget != nil
 	}
 
-	func requestFreezeFrame() {
-		guard freezeFrameRequest == nil, pendingFreezeFrame == nil, freezeFrameTask == nil else { return }
-		freezeFrameRequest = freezeFrameTarget
+	func requestFreezeFrame() -> FreezeFrameRequest? {
+		guard freezeFrameRequest == nil, pendingFreezeFrame == nil, freezeFrameTask == nil,
+			  let request = freezeFrameTarget else { return nil }
+		freezeFrameRequest = request
+		return request
 	}
 
 	func confirmFreezeFrame(_ request: FreezeFrameRequest, duration: ProjectTime) {
-		guard freezeFrameRequest?.id == request.id else { return }
+		guard freezeFrameRequest?.id == request.id, pendingFreezeFrame == nil else { return }
 		pendingFreezeFrame = (request, duration)
-		freezeFrameRequest = nil
 	}
 
 	func cancelFreezeFrame() {
@@ -3055,7 +3162,9 @@ final class ProjectController: ObservableObject {
 		freezeFrameTask?.cancel()
 	}
 
-	func freezeFrameSheetDismissed() {
+	func freezeFrameWindowClosed(_ dismissed: FreezeFrameRequest) {
+		guard freezeFrameRequest?.id == dismissed.id else { return }
+		freezeFrameRequest = nil
 		guard let (request, duration) = pendingFreezeFrame else { return }
 		pendingFreezeFrame = nil
 		freezeFrameTask = Task { @MainActor [weak self] in

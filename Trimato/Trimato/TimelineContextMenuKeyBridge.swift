@@ -418,6 +418,7 @@ struct TimelineCollectionActions {
     let pasteClipAfter: (UUID) -> Void
     var toggleSelection: (UUID) -> Void = { _ in }
     var hasGroupSelection = false
+	var cuttingBoardTitle: ((UUID) -> String)?
     var openSelectedClips: (UUID) -> Void = { _ in }
     var deselectAll: () -> Void = {}
     var movementTitle: ((UUID) -> String)?
@@ -695,7 +696,7 @@ struct TimelineClipsCollection: NSViewRepresentable {
             let menu = NSMenu()
             switch selection {
             case .clip(let id):
-                add("Open Cutting Board", to: menu) { [weak self] in
+				add(actions?.cuttingBoardTitle?(id) ?? "Open Cutting Board", to: menu) { [weak self] in
                     guard let actions = self?.actions else { return }
                     if actions.hasGroupSelection { actions.openSelectedClips(id) }
                     else { actions.activate(selection) }

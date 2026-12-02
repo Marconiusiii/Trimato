@@ -68,7 +68,7 @@ struct ProjectBrowserView: View {
     }
 
     private var importControlsLayout: AnyLayout {
-        availableWidth >= 230 * textSize.scale ? AnyLayout(HStackLayout(spacing: 8))
+		availableWidth >= 350 * textSize.scale ? AnyLayout(HStackLayout(spacing: 8))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
     }
 
@@ -203,6 +203,8 @@ struct ProjectBrowserView: View {
     private var sourceImportControls: some View {
         Button("Import Files\u{2026}") { controller.importFiles() }
             .focused($importFilesHasKeyboardFocus)
+		Button("Import Image Sequence…") { controller.chooseImageSequence() }
+			.disabled(!controller.canImportImageSequence)
         Button("New Folder") { showingNewFolder = true }
     }
 

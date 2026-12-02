@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import Foundation
 import ImageIO
 import SwiftUI
@@ -61,30 +63,85 @@ nonisolated struct FreezeFrameRequest: Identifiable {
 	}
 }
 
-struct FreezeFrameDurationSheet: View {
-	let cancel: () -> Void
-	let confirm: (ProjectTime) -> Void
+@MainActor final class FreezeFrameWindowSession {
+	static let title = "Add Freeze Frame"
+	static let sceneID = "freeze-frame"
+	private weak var controller: ProjectController?
+	private weak var projectWindow: NSWindow?
+	private weak var window: NSWindow?
+	private var windowEvents: AnyCancellable?
+	let request: FreezeFrameRequest
+
+	init(controller: ProjectController, projectWindow: NSWindow?, request: FreezeFrameRequest) {
+		self.controller = controller
+		self.projectWindow = projectWindow
+		self.request = request
+	}
+
+	func open(using open: () -> Void, dismiss: @escaping () -> Void, closed: @escaping () -> Void) {
+		let existingWindows = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+		let center = NotificationCenter.default
+		windowEvents = center.publisher(for: NSWindow.didUpdateNotification)
+			.merge(with: center.publisher(for: NSWindow.didBecomeKeyNotification),
+				center.publisher(for: NSWindow.willCloseNotification))
+			.sink { [weak self] event in
+				guard let self, let candidate = event.object as? NSWindow else { return }
+				if event.name == NSWindow.willCloseNotification, candidate === self.projectWindow {
+					self.controller?.cancelFreezeFrame()
+					DispatchQueue.main.async { dismiss() }
+					return
+				}
+				if self.window == nil, candidate.title == Self.title,
+				   candidate !== self.projectWindow, !existingWindows.contains(ObjectIdentifier(candidate)) {
+					self.window = candidate
+					candidate.isRestorable = false
+				}
+				guard event.name == NSWindow.willCloseNotification, self.window === candidate else { return }
+				let returnsToProject = candidate.isKeyWindow
+				self.windowEvents = nil
+				DispatchQueue.main.async { [weak self] in
+					guard let self else { return }
+					if returnsToProject, NSApp.isActive, let projectWindow = self.projectWindow,
+					   projectWindow.isVisible, !projectWindow.isKeyWindow {
+						projectWindow.makeKeyAndOrderFront(nil)
+					}
+					self.controller?.freezeFrameWindowClosed(self.request)
+					closed()
+				}
+			}
+		open()
+	}
+
+	func confirm(_ duration: ProjectTime) {
+		controller?.confirmFreezeFrame(request, duration: duration)
+	}
+}
+
+struct FreezeFrameDurationWindow: View {
+	let session: FreezeFrameWindowSession
+	@Environment(\.dismissWindow) private var dismissWindow
 	@State private var duration = 1.0.formatted(.number.grouping(.never).precision(.fractionLength(1)))
 	@FocusState private var editingDuration: Bool
 
 	var body: some View {
 		let parsedDuration = FreezeFrameRequest.duration(from: duration)
 		VStack(alignment: .leading, spacing: 16) {
-			Text("Freeze Frame Duration").font(.headline)
 			TransitionDurationField(text: $duration)
 				.focused($editingDuration)
 				.defaultFocus($editingDuration, true)
 			HStack {
 				Spacer()
-				Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-				Button("OK") {
-					if let parsedDuration { confirm(parsedDuration) }
+				Button("Cancel") { dismissWindow(id: FreezeFrameWindowSession.sceneID) }.keyboardShortcut(.cancelAction)
+				Button("Add Freeze Frame") {
+					guard let parsedDuration else { return }
+					session.confirm(parsedDuration)
+					dismissWindow(id: FreezeFrameWindowSession.sceneID)
 				}
 				.keyboardShortcut(.defaultAction)
 				.disabled(parsedDuration == nil)
 			}
 		}
 		.padding(20)
-		.frame(width: 320)
+		.frame(minWidth: 320)
 	}
 }

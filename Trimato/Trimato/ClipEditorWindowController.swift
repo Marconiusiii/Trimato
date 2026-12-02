@@ -7,6 +7,27 @@ nonisolated enum ClipEditorMediaKind {
     static func name(hasVideo: Bool) -> String {
         hasVideo ? "Video Cutting Board" : "Audio Cutting Board"
     }
+
+	static func editsVideo(asset: MediaAssetRecord?, selection: EditorSelection, project: TrimatoProject) -> Bool {
+		if case .timelineClip(let id) = selection,
+		   let track = project.tracks.first(where: { $0.clips.contains { $0.id == id } }) {
+			return track.kind == .video
+		}
+		return asset?.hasVideo == true
+	}
+
+	static func name(asset: MediaAssetRecord, selection: EditorSelection, project: TrimatoProject) -> String {
+		if asset.image != nil { return "Image Cutting Board" }
+		return name(hasVideo: editsVideo(asset: asset, selection: selection, project: project))
+	}
+
+	static func openTitle(clipID: UUID, project: TrimatoProject, opensGroup: Bool) -> String {
+		if opensGroup { return "Open Clips Cutting Board" }
+		guard let clip = project.timelineClip(id: clipID), let asset = project.asset(id: clip.assetID) else {
+			return "Open Cutting Board"
+		}
+		return "Open \(name(asset: asset, selection: .timelineClip(clipID), project: project))"
+	}
 }
 
 nonisolated enum ClipEditorLayout {
@@ -130,11 +151,8 @@ final class ClipPlacementCommandContext: ObservableObject {
     let controller: ProjectController
     let editSelection: EditorSelection
     var editsVideo: Bool {
-        if case .timelineClip(let id) = editSelection,
-           let track = controller.project.tracks.first(where: { $0.clips.contains { $0.id == id } }) {
-            return track.kind == .video
-        }
-        return controller.asset(for: editSelection)?.hasVideo == true
+		ClipEditorMediaKind.editsVideo(asset: controller.asset(for: editSelection), selection: editSelection,
+			project: controller.project)
     }
 
     @Published var imageDraft: ImageAppearance?
@@ -689,7 +707,7 @@ final class ClipEditorWindowCoordinator: ObservableObject {
             initialSegments: segments,
             commandContext: commandContext
         )
-        let editorName = asset.image != nil ? "Image Cutting Board" : ClipEditorMediaKind.name(hasVideo: commandContext.editsVideo)
+		let editorName = ClipEditorMediaKind.name(asset: asset, selection: editSelection, project: controller.project)
         let windowController = ClipEditorWindowController(
             title: "\(asset.name) (\(editorName))",
             rootView: rootView,

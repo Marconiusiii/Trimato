@@ -23,7 +23,9 @@ struct TrimatoApp: App {
     @FocusedObject private var projectController: ProjectController?
     @ObservedObject private var activeProjects = ExternalMediaOpenCoordinator.shared
     @Environment(\.openWindow) private var openWindow
+	@Environment(\.dismissWindow) private var dismissWindow
     @StateObject private var supportStore = SupportStore.applicationStore()
+	@State private var freezeFrameSession: FreezeFrameWindowSession?
 
     private var projectCommandController: ProjectController? {
         guard standalone == nil else { return nil }
@@ -207,8 +209,19 @@ struct TrimatoApp: App {
                 Divider()
                 Button("Blade at Playhead") { projectCommandController?.splitClipAtPlayhead() }
                     .disabled(projectCommandController?.project.primaryTimeline.isEmpty != false)
-				Button("Add Freeze Frame…") { projectCommandController?.requestFreezeFrame() }
-					.disabled(focusedProjectPlayer == nil || mixer.activeSession != nil ||
+				Button("Add Freeze Frame…") {
+					guard freezeFrameSession == nil, let controller = projectCommandController,
+						  let request = controller.requestFreezeFrame() else { return }
+					let session = FreezeFrameWindowSession(controller: controller,
+						projectWindow: controller.projectSaveCoordinator?.attachedWindow, request: request)
+					freezeFrameSession = session
+					let id = session.request.id
+					session.open(using: { openWindow(id: FreezeFrameWindowSession.sceneID) },
+						dismiss: { dismissWindow(id: FreezeFrameWindowSession.sceneID) }) {
+						if freezeFrameSession?.request.id == id { freezeFrameSession = nil }
+					}
+				}
+					.disabled(freezeFrameSession != nil || focusedProjectPlayer == nil || mixer.activeSession != nil ||
 						trackCuttingBoards.activePlayer != nil || projectCommandController?.canAddFreezeFrame != true)
                 Button("Trim Start to Playhead") {
                     if let projectPlayer { projectPlayer.trimActiveClipStartToPlayhead() }
@@ -276,6 +289,16 @@ struct TrimatoApp: App {
                 .disabled(projectCommandController?.activeTimelineTrack?.kind != .audio)
             }
         }
+
+		Window(FreezeFrameWindowSession.title, id: FreezeFrameWindowSession.sceneID) {
+			if let session = freezeFrameSession {
+				FreezeFrameDurationWindow(session: session)
+					.id(session.request.id)
+					.editorAppearance()
+			}
+		}
+		.windowResizability(.contentSize)
+		.commandsRemoved()
 
         WindowGroup("Trim Silences", id: "trim-silences", for: UUID.self) { $id in
             if let id, let session = TrimSilencesWindows.shared.sessions[id] {
@@ -484,6 +507,8 @@ private struct ProjectFileCommands: Commands {
             Button("Import Files\u{2026}") { controller?.importFiles() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(controller == nil || controller?.isImporting == true || controller?.mediaFiles.isBusy == true || controller?.isRelinkingMedia == true)
+			Button("Import Image Sequence…") { controller?.chooseImageSequence() }
+				.disabled(controller?.canImportImageSequence != true)
         }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -204,9 +205,27 @@ struct FreezeFrameTests {
 		let sourceClipID = try project.append(asset: source, segments: [trimmed])
 		try project.renameTrackClip(id: sourceClipID, to: "Coffee Pour")
 		let track = try #require(project.tracks.first { $0.kind == .video })
-		let request = FreezeFrameRequest(trackID: track.id, clip: track.clips[0], time: time(0.75))
 		let controller = ProjectController(document: ProjectDocument(project: project))
-		try await controller.addFreezeFrame(request, duration: time(1.01))
+		let setupPlayer = ProjectPlayerViewModel()
+		controller.installProjectPlayer(setupPlayer)
+		controller.activeTimelineTrackID = track.id
+		setupPlayer.prepare(project: project, mediaURLs: [source.id: movie], initialTime: time(0.75))
+		_ = try await waitForPlayback(setupPlayer)
+		let cancelled = try #require(controller.requestFreezeFrame())
+		let cancelledSession = FreezeFrameWindowSession(controller: controller, projectWindow: nil, request: cancelled)
+		try await closeHiddenWindow(for: cancelledSession)
+		#expect(controller.project == project)
+		let request = try #require(controller.requestFreezeFrame())
+		#expect(request.time == time(0.75))
+		controller.freezeFrameWindowClosed(cancelled)
+		#expect(controller.freezeFrameRequest?.id == request.id)
+		let session = FreezeFrameWindowSession(controller: controller, projectWindow: nil, request: request)
+		session.confirm(time(1.01))
+		#expect(controller.project == project)
+		try await closeHiddenWindow(for: session)
+		controller.freezeFrameWindowClosed(request)
+		for _ in 0..<500 where controller.project == project { try await Task.sleep(for: .milliseconds(10)) }
+		#expect(controller.project.media.filter { $0.embeddedFreezeFramePNG != nil }.count == 1)
 		let hold = try #require(controller.project.media.first { $0.embeddedFreezeFramePNG != nil })
 		#expect(controller.project.recordingsFolderBookmark == nil)
 		#expect(hold.originalPath.isEmpty)
@@ -296,6 +315,19 @@ struct FreezeFrameTests {
 		try #require(player.errorMessage == nil)
 		try #require(player.canControlPlayback)
 		return try #require(player.player.currentItem)
+	}
+
+	private func closeHiddenWindow(for session: FreezeFrameWindowSession) async throws {
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+			styleMask: [.titled, .closable], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		window.title = FreezeFrameWindowSession.title
+		var didClose = false
+		session.open(using: {}, dismiss: {}) { didClose = true }
+		#expect(!window.isVisible)
+		window.close()
+		for _ in 0..<100 where !didClose { try await Task.sleep(for: .milliseconds(10)) }
+		try #require(didClose)
 	}
 
 	private func peakAudioSample(in url: URL, startingAt seconds: String) async throws -> Int {

@@ -346,6 +346,7 @@ struct ProjectTimelineView: View {
                 pasteClipAfter: controller.pasteCopiedTimelineClip,
                 toggleSelection: controller.toggleEditingClip,
                 hasGroupSelection: controller.selectedEditingClipIDs.count > 1,
+				cuttingBoardTitle: cuttingBoardTitle,
                 openSelectedClips: openClipsFromMenu,
                 deselectAll: controller.deselectAllEditingClips,
                 movementTitle: controller.movementTitle,
@@ -555,6 +556,11 @@ struct ProjectTimelineView: View {
         TrackCuttingBoardWindowRegistry.shared.open(controller: controller, track: track, selectedIDs: ids, origin: origin)
     }
 
+	private func cuttingBoardTitle(_ clipID: UUID) -> String {
+		ClipEditorMediaKind.openTitle(clipID: clipID, project: controller.project,
+			opensGroup: controller.selectedEditingClipIDs.count > 1 && controller.activeTimelineTrack != nil)
+	}
+
     private func activateTimelineElement(_ selection: TimelineElementSelection) {
         switch selection {
         case .clip(let id):
@@ -664,7 +670,7 @@ struct ProjectTimelineView: View {
 
     @ViewBuilder
     private func clipActions(_ clip: TimelineClip) -> some View {
-        Button("Open Cutting Board") { openClipsFromMenu(clip.id) }
+		Button(cuttingBoardTitle(clip.id)) { openClipsFromMenu(clip.id) }
         if controller.selectedEditingClipIDs.count > 1 {
             Button("Deselect All Clips", action: controller.deselectAllEditingClips)
         }

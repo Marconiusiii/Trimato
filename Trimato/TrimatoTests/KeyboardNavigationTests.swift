@@ -7,6 +7,27 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct KeyboardNavigationTests {
+	@Test func cuttingBoardLabelsFollowTheClipTrackAndDestination() throws {
+		let length = ProjectTime(seconds: 2)
+		let segments = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: length))]
+		let movie = MediaAssetRecord(name: "Movie", originalPath: "", duration: length, naturalWidth: 128,
+			naturalHeight: 72, frameRate: 30, hasAudio: true, sourceEdit: segments, playbackMode: .nativePassthrough)
+		var image = movie
+		image.id = UUID()
+		image.image = ImageAppearance()
+		let videoClip = TimelineClip(assetID: movie.id, name: "Picture", segments: segments)
+		let audioClip = TimelineClip(assetID: movie.id, name: "Linked sound", segments: segments)
+		let imageClip = TimelineClip(assetID: image.id, name: "Photo", segments: segments, timelineStart: length)
+		var project = TrimatoProject()
+		project.media = [movie, image]
+		project.tracks = [TimelineTrack(name: "Video", kind: .video, clips: [videoClip, imageClip]),
+			TimelineTrack(name: "Audio", kind: .audio, clips: [audioClip])]
+		#expect(ClipEditorMediaKind.openTitle(clipID: videoClip.id, project: project, opensGroup: false) == "Open Video Cutting Board")
+		#expect(ClipEditorMediaKind.openTitle(clipID: audioClip.id, project: project, opensGroup: false) == "Open Audio Cutting Board")
+		#expect(ClipEditorMediaKind.openTitle(clipID: imageClip.id, project: project, opensGroup: false) == "Open Image Cutting Board")
+		#expect(ClipEditorMediaKind.openTitle(clipID: videoClip.id, project: project, opensGroup: true) == "Open Clips Cutting Board")
+	}
+
     private func navigationFixture() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
@@ -224,7 +245,7 @@ struct KeyboardNavigationTests {
             if menu?.item(withTitle: "Deselect All Clips") != nil { groupMenu = menu }
         }
         let group = try #require(groupMenu)
-        let open = try #require(group.item(withTitle: "Open Cutting Board"))
+		let open = try #require(group.item(withTitle: "Open Clips Cutting Board"))
         window.makeKeyAndOrderFront(nil)
         #expect(NSApp.sendAction(try #require(open.action), to: open.target, from: open))
         let editor = try #require(NSApp.windows.compactMap { $0.windowController as? TrackCuttingBoardWindowController }
