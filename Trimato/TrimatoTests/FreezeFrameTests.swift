@@ -126,6 +126,13 @@ struct FreezeFrameTests {
 		let hold = still(seconds: 0.5)
 		let holdID = try project.insertFreezeFrame(hold, at: request)
 		let silenceID = try #require(project.timelineClip(id: holdID)?.linkedClipID)
+		let silenceAssetID = try #require(project.timelineClip(id: silenceID)?.assetID)
+		var generator = GeneratorDefinition()
+		generator.kind = .silence
+		var standaloneSilence = generator.assetRecord()
+		standaloneSilence.name = GeneratorSourceNaming.nextName(base: standaloneSilence.name,
+			usedNames: GeneratorSourceNaming.usedNames(in: project))
+		project.media.append(standaloneSilence)
 		let saved = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: project))
 		let controller = ProjectController(document: ProjectDocument(project: saved))
 		let undo = UndoManager()
@@ -146,6 +153,11 @@ struct FreezeFrameTests {
 		#expect((after.asset(id: hold.id) == nil) == fromProjectSource)
 		#expect(after.timelineClip(id: holdID) == nil)
 		#expect(after.timelineClip(id: silenceID) == nil)
+		#expect(after.asset(id: silenceAssetID) == nil)
+		let generators = try #require(ProjectSourceItem.hierarchy(for: after).children.first { $0.id == .generators(after.id) })
+		#expect(generators.children.map(\.id) == [.asset(standaloneSilence.id)])
+		let reopened = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: after))
+		#expect(reopened.asset(id: silenceAssetID) == nil)
 		let clips = try #require(after.track(id: video.id)).sortedClips
 		#expect(clips.map(\.timelineStart) == [.zero, time(magnetic ? 1 : 1.5)])
 		for clip in clips {
@@ -157,6 +169,26 @@ struct FreezeFrameTests {
 		undo.redo()
 		#expect(controller.project == after)
 		#expect(confirmations == ["Undo Delete Freeze Frame", "Redo Delete Freeze Frame"])
+	}
+
+	@Test func deletingFreezeFramePreservesSilenceUsedByAnotherClip() throws {
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		let video = try #require(project.tracks.first { $0.kind == .video })
+		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1))
+		let holdID = try project.insertFreezeFrame(still(seconds: 0.5), at: request)
+		let silenceID = try #require(project.timelineClip(id: holdID)?.linkedClipID)
+		let silence = try #require(project.timelineClip(id: silenceID))
+		let copy = TimelineClip(assetID: silence.assetID, name: silence.name, segments: silence.segments)
+		project.tracks.append(TimelineTrack(name: "Audio", kind: .audio, clips: [copy]))
+
+		try project.removeTrackClip(id: holdID)
+
+		#expect(project.timelineClip(id: silenceID) == nil)
+		#expect(project.timelineClip(id: copy.id) == copy)
+		#expect(project.asset(id: silence.assetID)?.generator?.kind == .silence)
 	}
 
 	@Test func openingAnOlderBrokenProjectRemovesOnlyOrphanedSilence() throws {

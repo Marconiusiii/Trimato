@@ -604,6 +604,12 @@ extension TrimatoProject {
 				$0.leadingClipID == silenceID || $0.trailingClipID == silenceID
 		}
 		try candidate.finishTrackPositionChanges(from: tracks, movingVideo: true)
+		if candidate.sourceAssetTimelineUseCount(silence.assetID) == 0 {
+			for index in candidate.folders.indices {
+				candidate.folders[index].assetIDs.removeAll { $0 == silence.assetID }
+			}
+			candidate.media.removeAll { $0.id == silence.assetID }
+		}
 		self = candidate
 		return true
 	}
