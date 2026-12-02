@@ -93,6 +93,7 @@ final class ProjectDocument: ReferenceFileDocument {
 				}
 			}
 		}
+		project.removeOrphanedFreezeFrameSilence()
 		return project
     }
 

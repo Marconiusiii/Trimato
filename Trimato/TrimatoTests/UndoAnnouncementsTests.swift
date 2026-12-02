@@ -11,7 +11,7 @@ struct UndoAnnouncementsTests {
         var edits = [1, 2, 3]
         var messages: [String] = []
         let observer = UndoAnnouncements(manager: manager) { message in
-            #expect(message.accessibilitySpeechAnnouncementPriority == .low)
+			#expect(message.accessibilitySpeechAnnouncementPriority == .default)
             messages.append(String(message.characters))
         }
         defer { withExtendedLifetime(observer) {} }
@@ -34,6 +34,32 @@ struct UndoAnnouncementsTests {
         manager.undo()
         #expect(messages == ["Undid Move Clips.", "Undone."])
     }
+
+	@Test func consecutiveUndoAndRedoReportCompletedEditsInOrder() throws {
+		let controller = ProjectController(document: ProjectDocument())
+		let manager = UndoManager()
+		manager.groupsByEvent = false
+		controller.installUndoManager(manager)
+		var messages: [String] = []
+		let observer = UndoAnnouncements(manager: manager) { messages.append(String($0.characters)) }
+		defer { withExtendedLifetime(observer) {} }
+
+		manager.beginUndoGrouping()
+		controller.createFolder(named: "One")
+		manager.endUndoGrouping()
+		let folder = try #require(controller.project.folders.first)
+		manager.beginUndoGrouping()
+		controller.renameFolder(folder.id, to: "Two")
+		manager.endUndoGrouping()
+		manager.undo()
+		manager.undo()
+		manager.redo()
+		manager.redo()
+		manager.redo()
+		#expect(messages == ["Undid Rename Project Folder.", "Undid Create Project Folder.",
+			"Redid Create Project Folder.", "Redid Rename Project Folder."])
+		#expect(controller.project.folders.map(\.name) == ["Two"])
+	}
 
     @Test func typingUndoUsesTheTextEditorsOwnManager() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),

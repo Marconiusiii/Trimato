@@ -548,6 +548,7 @@ extension TrimatoProject {
     }
 
     mutating func removeTrackClip(id: UUID) throws {
+		if try removeFreezeFrameWithSilence(id: id) { return }
         if cutaways.contains(where: { $0.id == id }) {
             var candidate = self
             let oldTracks = tracks
@@ -575,6 +576,56 @@ extension TrimatoProject {
         }
         transitions.removeAll { $0.leadingClipID == id || $0.trailingClipID == id }
     }
+
+	private mutating func removeFreezeFrameWithSilence(id: UUID) throws -> Bool {
+		guard let videoIndex = tracks.firstIndex(where: { $0.kind == .video && $0.clips.contains { $0.id == id } }),
+		      let hold = tracks[videoIndex].clips.first(where: { $0.id == id }),
+		      asset(id: hold.assetID)?.image != nil,
+		      let silenceID = hold.linkedClipID,
+		      let audioIndex = tracks.firstIndex(where: { $0.kind == .audio && $0.clips.contains { $0.id == silenceID } }),
+		      let silence = tracks[audioIndex].clips.first(where: { $0.id == silenceID }),
+		      silence.linkedClipID == id, asset(id: silence.assetID)?.generator?.kind == .silence else { return false }
+
+		var candidate = self
+		let ripple = tracks[videoIndex].isMagnetic
+		for (index, removed) in [(videoIndex, hold), (audioIndex, silence)] {
+			candidate.tracks[index].clips.removeAll { $0.id == removed.id }
+			if ripple {
+				for clipIndex in candidate.tracks[index].clips.indices
+					where candidate.tracks[index].clips[clipIndex].timelineStart >= removed.timelineEnd {
+					candidate.tracks[index].clips[clipIndex].timelineStart =
+						candidate.tracks[index].clips[clipIndex].timelineStart - removed.duration
+				}
+			}
+		}
+		candidate.cutaways.removeAll { $0.id == id }
+		candidate.transitions.removeAll {
+			$0.leadingClipID == id || $0.trailingClipID == id ||
+				$0.leadingClipID == silenceID || $0.trailingClipID == silenceID
+		}
+		try candidate.finishTrackPositionChanges(from: tracks, movingVideo: true)
+		self = candidate
+		return true
+	}
+
+	nonisolated mutating func removeOrphanedFreezeFrameSilence() {
+		let silenceAssets = Set(media.filter { $0.generator?.kind == .silence }.map(\.id))
+		guard !silenceAssets.isEmpty else { return }
+		let existingIDs = Set(tracks.flatMap(\.clips).map(\.id))
+		var removedIDs = Set<UUID>()
+		for index in tracks.indices where tracks[index].kind == .audio {
+			tracks[index].clips.removeAll { clip in
+				guard silenceAssets.contains(clip.assetID), let partner = clip.linkedClipID,
+				      !existingIDs.contains(partner) else { return false }
+				removedIDs.insert(clip.id)
+				return true
+			}
+		}
+		primaryTimeline.removeAll { removedIDs.contains($0.id) }
+		transitions.removeAll {
+			$0.leadingClipID.map(removedIDs.contains) == true || $0.trailingClipID.map(removedIDs.contains) == true
+		}
+	}
 
     mutating func moveTrackClip(id: UUID, to destination: Int) throws {
         guard let track = tracks.first(where: { $0.clips.contains { $0.id == id } }) else {

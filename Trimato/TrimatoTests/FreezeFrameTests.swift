@@ -109,6 +109,67 @@ struct FreezeFrameTests {
 		}
 	}
 
+	@Test(arguments: [true, false])
+	func deletingAnOlderFreezeFrameAlsoDeletesSilence(magnetic: Bool) throws {
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		let index = try #require(project.tracks.firstIndex { $0.kind == .video })
+		if !magnetic {
+			project.tracks[index].role = .additional
+			project.synchronizeTracksToLegacyTimeline()
+		}
+		let video = project.tracks[index]
+		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1))
+		let holdID = try project.insertFreezeFrame(still(seconds: 0.5), at: request)
+		let silenceID = try #require(project.timelineClip(id: holdID)?.linkedClipID)
+		let saved = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: project))
+		let controller = ProjectController(document: ProjectDocument(project: saved))
+		let undo = UndoManager()
+		undo.groupsByEvent = false
+		controller.installUndoManager(undo)
+
+		undo.beginUndoGrouping()
+		controller.deleteTimelineClip(id: holdID, selecting: .project)
+		undo.endUndoGrouping()
+		let after = controller.project
+		#expect(after.timelineClip(id: holdID) == nil)
+		#expect(after.timelineClip(id: silenceID) == nil)
+		let clips = try #require(after.track(id: video.id)).sortedClips
+		#expect(clips.map(\.timelineStart) == [.zero, time(magnetic ? 1 : 1.5)])
+		for clip in clips {
+			let audioID = try #require(clip.linkedClipID)
+			#expect(after.timelineClip(id: audioID)?.timelineStart == clip.timelineStart)
+		}
+		undo.undo()
+		#expect(controller.project == saved)
+		undo.redo()
+		#expect(controller.project == after)
+	}
+
+	@Test func openingAnOlderBrokenProjectRemovesOnlyOrphanedSilence() throws {
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		let video = try #require(project.tracks.first { $0.kind == .video })
+		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1))
+		let holdID = try project.insertFreezeFrame(still(seconds: 0.5), at: request)
+		let silenceID = try #require(project.timelineClip(id: holdID)?.linkedClipID)
+		var independent = try #require(project.timelineClip(id: silenceID))
+		independent.id = UUID()
+		independent.linkedClipID = nil
+		project.tracks.append(TimelineTrack(name: "Music", kind: .audio, clips: [independent]))
+		// The old primary-track delete left the linked Silence behind.
+		try project.removeClip(id: holdID)
+		try #require(project.timelineClip(id: silenceID) != nil)
+		let recovered = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: project))
+		#expect(recovered.timelineClip(id: silenceID) == nil)
+		#expect(recovered.timelineClip(id: independent.id) == independent)
+		#expect(recovered.track(id: video.id) == project.track(id: video.id))
+	}
+
 	@Test(.timeLimit(.minutes(1))) func exportsTheRequestedFreezeFrameWithSilence() async throws {
 		let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -182,6 +243,16 @@ struct FreezeFrameTests {
 		#expect(try await peakAudioSample(in: output, startingAt: "0.3") > 100)
 		#expect(try await peakAudioSample(in: output, startingAt: "1.1") <= 8)
 		#expect(try await peakAudioSample(in: output, startingAt: "1.9") > 100)
+
+		let holdID = savedHold.id
+		reopened.deleteTimelineClip(id: holdID, selecting: .project)
+		let updatedPreview = try await ProjectCompositionBuilder.build(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs())
+		defer { for url in updatedPreview.temporaryMediaURLs { ProxyMediaManager.removeProxy(at: url) } }
+		let updatedAudio = try #require(try await updatedPreview.composition.loadTracks(withMediaType: .audio).first)
+		let audibleSegments = updatedAudio.segments.filter { !$0.isEmpty }
+		#expect(!updatedAudio.segments.contains { $0.isEmpty })
+		#expect(ProjectTime(try await updatedAudio.load(.timeRange).duration) == time(2))
+		#expect(ProjectTime(audibleSegments.last?.timeMapping.target.end ?? .invalid) == time(2))
 	}
 
 	private func peakAudioSample(in url: URL, startingAt seconds: String) async throws -> Int {
