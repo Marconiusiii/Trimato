@@ -83,6 +83,9 @@ final class ProjectController: ObservableObject {
     @Published var selectedCaptionCueID: UUID?
     @Published var editingMarker: TimelineMarker?
     @Published var pictureExportRequest: PictureExportRequest?
+	@Published var freezeFrameRequest: FreezeFrameRequest?
+	private var pendingFreezeFrame: (FreezeFrameRequest, ProjectTime)?
+	private var freezeFrameTask: Task<Void, Never>?
     private var pendingPictureExport: (PictureExportRequest, Bool, String, Bool)?
     @Published var selectedMarkerID: UUID?
     @Published private(set) var isCaptionEditorOpen = false
@@ -2988,6 +2991,82 @@ final class ProjectController: ObservableObject {
             return nil
         }
     }
+
+	private var freezeFrameTarget: FreezeFrameRequest? {
+		guard let player = projectPlayer, player.canControlPlayback, !player.isPlaying, !player.isPreparing,
+		      let track = activeTimelineTrack, track.kind == .video, !track.isMuted else { return nil }
+		let time = player.precisePlayhead
+		guard let clip = track.clips.first(where: { $0.visibleTimelineStart <= time && time < $0.visibleTimelineEnd }),
+		      let source = project.asset(id: clip.assetID), source.hasVideo, source.image == nil else { return nil }
+		return FreezeFrameRequest(trackID: track.id, clip: clip, time: time)
+	}
+
+	var canAddFreezeFrame: Bool {
+		freezeFrameRequest == nil && pendingFreezeFrame == nil && freezeFrameTask == nil && freezeFrameTarget != nil
+	}
+
+	func requestFreezeFrame() {
+		guard freezeFrameRequest == nil, pendingFreezeFrame == nil, freezeFrameTask == nil else { return }
+		freezeFrameRequest = freezeFrameTarget
+	}
+
+	func confirmFreezeFrame(_ request: FreezeFrameRequest, duration: ProjectTime) {
+		guard freezeFrameRequest?.id == request.id else { return }
+		pendingFreezeFrame = (request, duration)
+		freezeFrameRequest = nil
+	}
+
+	func cancelFreezeFrame() {
+		pendingFreezeFrame = nil
+		freezeFrameRequest = nil
+		freezeFrameTask?.cancel()
+	}
+
+	func freezeFrameSheetDismissed() {
+		guard let (request, duration) = pendingFreezeFrame else { return }
+		pendingFreezeFrame = nil
+		freezeFrameTask = Task { @MainActor [weak self] in
+			guard let self else { return }
+			defer { freezeFrameTask = nil }
+			do {
+				guard let source = project.asset(id: request.clip.assetID), let url = resolveURL(for: source) else {
+					throw ProjectTimelineError.sourceAssetNotFound
+				}
+				let pictureFormat = project.format
+				let data = try await request.capture(in: project, sourceURL: url)
+				guard let projectURL = projectSaveCoordinator?.projectURL else {
+					throw AudioCaptureError.message("Save the project, then add the freeze frame again.")
+				}
+				let folder = try await projectMediaDirectory(named: "Freeze Frames")
+				let destination = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("png")
+				var inserted = false
+				defer { if !inserted { try? FileManager.default.removeItem(at: destination) } }
+				var asset = try await FreezeFrameRequest.storeImage(data, at: destination,
+					duration: duration, frameRate: pictureFormat.frameRate ?? 30)
+				try Task.checkCancellation()
+				guard project.format == pictureFormat, project.asset(id: source.id) == source,
+				      projectSaveCoordinator?.projectURL == projectURL else {
+					throw ProjectTimelineError.transitionNotAvailable("The source, project format or project location changed. Add the freeze frame again.")
+				}
+				asset.name = GeneratorSourceNaming.nextName(base: "Freeze Frame", usedNames: GeneratorSourceNaming.usedNames(in: project))
+				asset.projectRelativePath = MediaFileReference.relativePath(for: destination, in: projectURL.deletingLastPathComponent())
+				try applyFreezeFrame(asset, at: request)
+				inserted = true
+			} catch is CancellationError {
+				return
+			} catch {
+				presentedError = ProjectPresentedError(title: "Could Not Add Freeze Frame", message: error.localizedDescription)
+			}
+		}
+	}
+
+	func applyFreezeFrame(_ asset: MediaAssetRecord, at request: FreezeFrameRequest) throws {
+		try mutateProjectThrowing(actionName: "Add Freeze Frame") { project in
+			try project.insertFreezeFrame(asset, at: request)
+		}
+		timelinePlayhead = request.time
+		projectPlayer?.stageInsertionPlayhead(request.time, duration: project.duration)
+	}
 
     func splitClipAtPlayhead() {
         guard let clip = primaryTimelineClip(at: timelinePlayhead) else {

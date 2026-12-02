@@ -207,6 +207,9 @@ struct TrimatoApp: App {
                 Divider()
                 Button("Blade at Playhead") { projectCommandController?.splitClipAtPlayhead() }
                     .disabled(projectCommandController?.project.primaryTimeline.isEmpty != false)
+				Button("Add Freeze Frame…") { projectCommandController?.requestFreezeFrame() }
+					.disabled(focusedProjectPlayer == nil || mixer.activeSession != nil ||
+						trackCuttingBoards.activePlayer != nil || projectCommandController?.canAddFreezeFrame != true)
                 Button("Trim Start to Playhead") {
                     if let projectPlayer { projectPlayer.trimActiveClipStartToPlayhead() }
                     else { viewModel?.trimStartToPlayhead() }

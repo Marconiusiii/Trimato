@@ -136,6 +136,11 @@ struct EditorWorkspaceView: View {
                     controller.confirmPictureExport(request, captions: captions, language: language, chapters: chapters)
                 }
             }
+			.sheet(item: $controller.freezeFrameRequest, onDismiss: controller.freezeFrameSheetDismissed) { request in
+				FreezeFrameDurationSheet(cancel: controller.cancelFreezeFrame) { duration in
+					controller.confirmFreezeFrame(request, duration: duration)
+				}
+			}
             .sheet(item: $controller.editingMarker) { marker in
                 MarkerEditorSheet(marker: marker, save: controller.saveMarker, cancel: { controller.editingMarker = nil })
             }
@@ -159,6 +164,7 @@ struct EditorWorkspaceView: View {
                 if let report { presentCaptionFinalizationReport(report) }
             }
             .onDisappear {
+				controller.cancelFreezeFrame()
                 controller.cancelInitialWorkspaceEntry()
                 controller.closeToolPaneImmediately()
                 ExternalMediaOpenCoordinator.shared.unregister(controller: controller)

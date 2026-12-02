@@ -1208,6 +1208,109 @@ extension TrimatoProject {
         return cutaway.id
     }
 
+	@discardableResult
+	mutating func insertFreezeFrame(_ image: MediaAssetRecord, at request: FreezeFrameRequest) throws -> UUID {
+		guard let videoTrack = tracks.firstIndex(where: { $0.id == request.trackID && $0.kind == .video }),
+		      let videoIndex = tracks[videoTrack].clips.firstIndex(where: { $0 == request.clip }),
+		      request.clip.timelineStart <= request.time, request.time < request.clip.timelineEnd else {
+			throw ProjectTimelineError.clipNotFound
+		}
+		guard image.image != nil, image.duration.isPositive else { throw ProjectTimelineError.emptyIncomingClip }
+
+		var candidate = self
+		var freeze = try makeTimelineClip(asset: image, segments: nil)
+		let holdDuration = freeze.duration
+		var insertions = [videoTrack: freeze]
+		candidate.media.append(image)
+		let original = request.clip
+		if let linkedID = original.linkedClipID {
+			guard let audioTrack = tracks.firstIndex(where: { $0.kind == .audio && $0.clips.contains { $0.id == linkedID } }),
+			      let audio = tracks[audioTrack].clips.first(where: { $0.id == linkedID }),
+			      audio.timelineStart == original.timelineStart, audio.segments == original.segments else {
+				throw ProjectTimelineError.transitionNotAvailable("Align the linked audio with its video before adding a freeze frame.")
+			}
+			var generator = GeneratorDefinition()
+			generator.kind = .silence
+			generator.duration = holdDuration
+			var silence = generator.assetRecord()
+			silence.name = GeneratorSourceNaming.nextName(base: silence.name, usedNames: GeneratorSourceNaming.usedNames(in: candidate))
+			candidate.media.append(silence)
+			var clip = try makeTimelineClip(asset: silence, segments: nil)
+			clip.isIndependentAudio = tracks[audioTrack].role == .primaryAudio
+			clip.linkedClipID = freeze.id
+			freeze.linkedClipID = clip.id
+			insertions[audioTrack] = clip
+			insertions[videoTrack] = freeze
+		}
+
+		var splitIDs: [UUID: (left: UUID, right: UUID)] = [:]
+		if request.time > original.timelineStart {
+			var (left, right) = try candidate.split(original, at: request.time - original.timelineStart)
+			left.labelOrdinal = original.labelOrdinal
+			right.name = original.customName ?? original.name
+			right.customName = nil
+			let names = Set(tracks.flatMap(\.clips).map { $0.displayName.lowercased() })
+			right.labelOrdinal = nextAvailableLabelOrdinal(named: right.name, usedNames: names)
+			splitIDs[original.id] = (left.id, right.id)
+			if let oldAudio = original.linkedClipID, let leftAudio = left.linkedClipID, let rightAudio = right.linkedClipID {
+				splitIDs[oldAudio] = (leftAudio, rightAudio)
+			}
+			candidate.tracks[videoTrack].clips.replaceSubrange(videoIndex...videoIndex, with: [left, right])
+		}
+
+		var shiftedIDs = Set<UUID>()
+		for (trackIndex, var insertion) in insertions {
+			insertion.timelineStart = request.time
+			insertion.effectDefaultsTrackID = tracks[trackIndex].id
+			for index in candidate.tracks[trackIndex].clips.indices
+				where candidate.tracks[trackIndex].clips[index].timelineStart >= request.time {
+				candidate.tracks[trackIndex].clips[index].timelineStart =
+					candidate.tracks[trackIndex].clips[index].timelineStart + holdDuration
+				shiftedIDs.insert(candidate.tracks[trackIndex].clips[index].id)
+			}
+			try candidate.validateAbsolutePlacement(insertion, on: candidate.tracks[trackIndex])
+			candidate.tracks[trackIndex].clips.append(insertion)
+			candidate.tracks[trackIndex].clips = candidate.tracks[trackIndex].sortedClips
+		}
+
+		for id in shiftedIDs {
+			if let partner = candidate.timelineClip(id: id)?.linkedClipID, !shiftedIDs.contains(partner) {
+				throw ProjectTimelineError.transitionNotAvailable("This freeze frame would move a clip away from linked media on another track. Unlink those clips before trying again.")
+			}
+		}
+		let changedTracks = Set(insertions.keys.map { tracks[$0].id })
+		for index in candidate.transitions.indices where changedTracks.contains(candidate.transitions[index].trackID) {
+			var transition = candidate.transitions[index]
+			if let id = transition.leadingClipID, let halves = splitIDs[id] { transition.leadingClipID = halves.right }
+			if let id = transition.trailingClipID, let halves = splitIDs[id] { transition.trailingClipID = halves.left }
+			if let track = candidate.track(id: transition.trackID) {
+				try candidate.validateTransition(transition, on: track)
+			}
+			candidate.transitions[index] = transition
+		}
+		candidate.cutaways = cutaways.flatMap { cutaway -> [TimelineCutaway] in
+			guard let halves = splitIDs[cutaway.id] else {
+				var updated = cutaway
+				if shiftedIDs.contains(cutaway.id) { updated.start = updated.start + holdDuration }
+				return [updated]
+			}
+			return [halves.left, halves.right].compactMap { id in
+				guard let clip = candidate.timelineClip(id: id) else { return nil }
+				var updated = cutaway
+				updated.id = clip.id
+				updated.name = clip.name
+				updated.customName = clip.customName
+				updated.labelOrdinal = clip.labelOrdinal
+				updated.start = clip.timelineStart
+				updated.segments = clip.segments
+				return updated
+			}
+		}
+		candidate.synchronizeTracksToLegacyTimeline()
+		self = candidate
+		return freeze.id
+	}
+
     mutating func splitClip(id: UUID, atTimelineTime playhead: ProjectTime) throws -> UUID {
         guard let index = primaryTimeline.firstIndex(where: { $0.id == id }),
               let start = startTime(of: id) else {

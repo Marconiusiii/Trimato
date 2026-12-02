@@ -182,7 +182,7 @@ nonisolated enum ProjectCompositionBuilder {
 
     @concurrent
     static func build(
-        project: TrimatoProject,
+        project original: TrimatoProject,
         mediaURLs: [UUID: URL],
         purpose: ProjectCompositionPurpose = .preview,
         progress: (@MainActor @Sendable (Double) -> Void)? = nil,
@@ -190,6 +190,7 @@ nonisolated enum ProjectCompositionBuilder {
         audioMode: ExportAudioMode = .preserveSpatial,
         forceSpatialProcessing: Bool = false
     ) async throws -> ProjectCompositionResult {
+		let project = projectWithSilentFreezeIntervals(original)
         if project.tracks.flatMap(\.clips).contains(where: { project.asset(id: $0.assetID)?.image != nil }) {
             let (prepared, urls, images) = try await StillImageRenderer.prepare(project: project, urls: mediaURLs)
             do {
@@ -312,6 +313,30 @@ nonisolated enum ProjectCompositionBuilder {
             }
         }
     }
+
+	private static func projectWithSilentFreezeIntervals(_ project: TrimatoProject) -> TrimatoProject {
+		let images = Set(project.media.filter { $0.image != nil }.map(\.id))
+		let generators = Set(project.media.filter { $0.generator?.kind == .silence }.map(\.id))
+		guard !images.isEmpty, !generators.isEmpty else { return project }
+
+		let video = Dictionary(project.tracks.filter { $0.kind == .video }
+			.flatMap(\.clips).filter { images.contains($0.assetID) }.map { ($0.id, $0) },
+			uniquingKeysWith: { first, _ in first })
+		let transitionClips = Set(project.transitions.flatMap { [$0.leadingClipID, $0.trailingClipID].compactMap { $0 } })
+		var rendered = project
+		for index in rendered.tracks.indices where rendered.tracks[index].kind == .audio {
+			let clips = rendered.tracks[index].clips
+			guard clips.contains(where: { !generators.contains($0.assetID) && $0.visibleDuration.isPositive }) else { continue }
+			// Real media on either side retains its absolute position. AVFoundation
+			// renders the interval between those segments as silence.
+			rendered.tracks[index].clips.removeAll { clip in
+				guard generators.contains(clip.assetID), !transitionClips.contains(clip.id),
+				      let partnerID = clip.linkedClipID, let hold = video[partnerID] else { return false }
+				return hold.linkedClipID == clip.id && hold.timelineStart == clip.timelineStart && hold.duration == clip.duration
+			}
+		}
+		return rendered
+	}
 
     @concurrent
     private static func buildComposition(

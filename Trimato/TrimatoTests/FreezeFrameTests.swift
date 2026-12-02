@@ -1,0 +1,206 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+@testable import Trimato
+
+@MainActor
+struct FreezeFrameTests {
+	@Test func linkedTracksShiftTogetherAndRoundTrip() throws {
+		let source = asset(name: "Camera", seconds: 4, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		_ = try project.append(asset: source)
+		let video = try #require(project.tracks.first { $0.role == .primaryVideo })
+		let audioIndex = try #require(project.tracks.firstIndex { $0.role == .primaryAudio })
+		project.tracks[audioIndex].clips[0].audioSettings.gainDecibels = -3
+		let audio = project.tracks[audioIndex]
+		let music = TimelineClip(assetID: source.id, name: "Music", segments: source.sourceEdit, timelineStart: time(2))
+		let other = TimelineTrack(name: "Music", kind: .audio, clips: [music])
+		project.tracks.append(other)
+		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1.5))
+		let hold = still(seconds: 2.5)
+		let id = try project.insertFreezeFrame(hold, at: request)
+
+		let reloaded = try JSONDecoder().decode(TrimatoProject.self, from: JSONEncoder().encode(project))
+		let picture = try #require(reloaded.track(id: video.id)).sortedClips
+		let sound = try #require(reloaded.track(id: audio.id)).sortedClips
+		#expect(picture.map(\.timelineStart) == [0, 1.5, 4, 6.5].map(time))
+		#expect(sound.map(\.timelineStart) == picture.map(\.timelineStart))
+		#expect(picture[1].id == id)
+		#expect(picture[1].duration == time(2.5))
+		#expect(sound[1].duration == picture[1].duration)
+		#expect(reloaded.asset(id: sound[1].assetID)?.generator?.kind == .silence)
+		#expect(reloaded.asset(id: picture[1].assetID)?.projectRelativePath == hold.projectRelativePath)
+		for index in picture.indices {
+			#expect(picture[index].linkedClipID == sound[index].id)
+			#expect(sound[index].linkedClipID == picture[index].id)
+		}
+		#expect(sound[0].audioSettings.gainDecibels == -3)
+		#expect(sound[2].audioSettings.gainDecibels == -3)
+		#expect(reloaded.track(id: other.id) == other)
+	}
+
+	@Test func nonmagneticTrackPreservesGapsAndSkipsEmptySplitAtClipStart() throws {
+		let source = asset(name: "Camera", seconds: 2, video: true, audio: false)
+		let first = TimelineClip(assetID: source.id, name: source.name, segments: source.sourceEdit, timelineStart: time(1))
+		let second = TimelineClip(assetID: source.id, name: "Later", segments: source.sourceEdit, timelineStart: time(5))
+		let video = TimelineTrack(name: "Video 2", kind: .video, clips: [first, second])
+		var project = TrimatoProject()
+		project.media = [source]
+		project.tracks = [video]
+		let request = FreezeFrameRequest(trackID: video.id, clip: first, time: time(1))
+		try project.insertFreezeFrame(still(seconds: 0.75), at: request)
+		let clips = try #require(project.track(id: video.id)).sortedClips
+		#expect(clips.map(\.timelineStart) == [1, 1.75, 5.75].map(time))
+		#expect(clips[1].id == first.id)
+		#expect(project.tracks.count == 1)
+	}
+
+	@Test func staleRequestLeavesProjectIntact() throws {
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		let track = try #require(project.tracks.first { $0.kind == .video })
+		let request = FreezeFrameRequest(trackID: track.id, clip: track.clips[0], time: time(1))
+		project.tracks[0].clips[0].customName = "Changed"
+		let before = project
+		#expect(throws: ProjectTimelineError.clipNotFound) {
+			try project.insertFreezeFrame(still(seconds: 1), at: request)
+		}
+		#expect(project == before)
+	}
+
+	@Test func undoAndRedoRestoreBothTracksTogether() throws {
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.media = [source]
+		_ = try project.append(asset: source)
+		let document = ProjectDocument(project: project)
+		let controller = ProjectController(document: document)
+		let undo = UndoManager()
+		undo.groupsByEvent = false
+		controller.installUndoManager(undo)
+		let video = try #require(controller.project.tracks.first { $0.kind == .video })
+		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1))
+		let before = controller.project
+
+		undo.beginUndoGrouping()
+		try controller.applyFreezeFrame(still(seconds: 1), at: request)
+		undo.endUndoGrouping()
+		let edited = controller.project
+		#expect(undo.undoActionName == "Add Freeze Frame")
+		#expect(controller.timelinePlayhead == request.time)
+		undo.undo()
+		#expect(controller.project == before)
+		#expect(!undo.canUndo)
+		undo.redo()
+		#expect(controller.project == edited)
+	}
+
+	@Test func durationRequiresACompletePositiveNumber() {
+		let decimal = 2.5.formatted(.number.precision(.fractionLength(1)))
+		#expect(FreezeFrameRequest.duration(from: decimal) == time(2.5))
+		for invalid in ["", "0", "-2", "0.001", "infinity", "2 seconds", "86401"] {
+			#expect(FreezeFrameRequest.duration(from: invalid) == nil)
+		}
+	}
+
+	@Test(.timeLimit(.minutes(1))) func exportsTheRequestedFreezeFrameWithSilence() async throws {
+		let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: folder) }
+		let movie = folder.appendingPathComponent("source.mov")
+		let png = folder.appendingPathComponent("hold.png")
+		let output = folder.appendingPathComponent("freeze.mp4")
+		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
+			"-hide_banner", "-nostdin", "-y",
+			"-f", "lavfi", "-i", "color=red:s=160x90:r=20:d=1",
+			"-f", "lavfi", "-i", "color=lime:s=160x90:r=20:d=2",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+			"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+			"-map", "[v]", "-map", "2:a", "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le",
+			"-c:a", "aac", "-ac", "2", movie.path,
+		])
+		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var project = TrimatoProject()
+		project.format = ProjectFormat(mode: .custom, width: 160, height: 90, frameRate: 20)
+		project.media = [source]
+		let trimmed = SourceSegment(sourceRange: ProjectTimeRange(start: time(0.5), duration: time(2)))
+		_ = try project.append(asset: source, segments: [trimmed])
+		let track = try #require(project.tracks.first { $0.kind == .video })
+		let request = FreezeFrameRequest(trackID: track.id, clip: track.clips[0], time: time(0.75))
+		let frame = try await request.capture(in: project, sourceURL: movie)
+		#expect(try greenComponent(of: frame) > 180)
+		var hold = try await FreezeFrameRequest.storeImage(frame, at: png, duration: time(1.01), frameRate: 20)
+		hold.name = "Freeze Frame"
+		try project.insertFreezeFrame(hold, at: request)
+		let urls = [source.id: movie, hold.id: png]
+		let previewFrame = try await ProjectFrameExporter.png(project: project, mediaURLs: urls, at: time(1.5), captions: false)
+		#expect(try greenComponent(of: previewFrame) > 180)
+		let preview = try await ProjectCompositionBuilder.build(project: project, mediaURLs: urls)
+		defer { for url in preview.temporaryMediaURLs { ProxyMediaManager.removeProxy(at: url) } }
+		let audio = try #require(try await preview.composition.loadTracks(withMediaType: .audio).first)
+		let segments = audio.segments.filter { !$0.isEmpty }
+		try #require(segments.count == 2)
+		#expect(ProjectTime(segments[0].timeMapping.target.end) == time(0.75))
+		#expect(ProjectTime(segments[1].timeMapping.target.start) == time(1.76))
+
+		try await ProjectExporter.export(project: project, mediaURLs: urls, format: .h264MP4, to: output,
+			progress: { _ in })
+		let report = try await FFmpegMediaProbe.inspect(url: output)
+		#expect(abs(report.duration - 3.01) < 0.1)
+		let frames = AVAssetImageGenerator(asset: AVURLAsset(url: output))
+		let exportedFrame = try await frames.image(at: time(1.5).cmTime).image
+		#expect(try greenComponent(of: exportedFrame) > 180)
+		#expect(try await peakAudioSample(in: output, startingAt: "0.3") > 100)
+		#expect(try await peakAudioSample(in: output, startingAt: "1.1") <= 8)
+		#expect(try await peakAudioSample(in: output, startingAt: "1.9") > 100)
+	}
+
+	private func peakAudioSample(in url: URL, startingAt seconds: String) async throws -> Int {
+		let result = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
+			"-v", "error", "-nostdin", "-ss", seconds, "-i", url.path,
+			"-t", "0.2", "-vn", "-f", "s16le", "pipe:1",
+		])
+		let samples = result.standardOutput.withUnsafeBytes { bytes in
+			bytes.bindMemory(to: Int16.self).map { abs(Int(Int16(littleEndian: $0))) }
+		}
+		return try #require(samples.max())
+	}
+
+	private func greenComponent(of png: Data) throws -> UInt8 {
+		let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+		let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+		return try greenComponent(of: image)
+	}
+
+	private func greenComponent(of image: CGImage) throws -> UInt8 {
+		let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+			space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+		context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+		return try #require(context.data).load(fromByteOffset: 1, as: UInt8.self)
+	}
+
+	private func asset(name: String, seconds: Double, video: Bool, audio: Bool) -> MediaAssetRecord {
+		let duration = time(seconds)
+		return MediaAssetRecord(name: name, originalPath: "", duration: duration, naturalWidth: video ? 160 : nil,
+			naturalHeight: video ? 90 : nil, frameRate: video ? 20 : nil, hasAudio: audio,
+			sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))],
+			playbackMode: .nativePassthrough)
+	}
+
+	private func still(seconds: Double) -> MediaAssetRecord {
+		var hold = asset(name: "Freeze Frame", seconds: seconds, video: true, audio: false)
+		hold.image = ImageAppearance()
+		hold.projectRelativePath = "Freeze Frames/hold.png"
+		return hold
+	}
+
+	private func time(_ seconds: Double) -> ProjectTime {
+		ProjectTime(seconds: seconds)
+	}
+}
