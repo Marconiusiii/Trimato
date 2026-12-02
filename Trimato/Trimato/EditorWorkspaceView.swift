@@ -5,6 +5,7 @@ import SwiftUI
 struct EditorWorkspaceView: View {
     @AppStorage(AppPreferenceKey.preserveHDR) private var preserveHDR = true
     @Environment(\.openWindow) private var openWindow
+	@Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.controlActiveState) private var windowActivity
     @StateObject private var controller: ProjectController
     @StateObject private var projectPlayer: ProjectPlayerViewModel
@@ -166,7 +167,15 @@ struct EditorWorkspaceView: View {
             .onChange(of: controller.captionFinalizationReport) { _, report in
                 if let report { presentCaptionFinalizationReport(report) }
             }
+			.onChange(of: controller.imageSequenceImportDraft?.id) { _, id in
+				guard let id, let draft = controller.imageSequenceImportDraft else { return }
+				draft.open { openWindow(id: ImageSequenceImportDraft.sceneID, value: id) }
+			}
             .onDisappear {
+				if let id = controller.imageSequenceImportDraft?.id {
+					dismissWindow(id: ImageSequenceImportDraft.sceneID, value: id)
+				}
+				controller.cancelImageSequenceSetup()
 				controller.cancelFreezeFrame()
                 controller.cancelInitialWorkspaceEntry()
                 controller.closeToolPaneImmediately()

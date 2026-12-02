@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 @testable import Trimato
@@ -224,13 +225,30 @@ import UniformTypeIdentifiers
 			sourceDuration: saved.duration, restoresSelection: false)
 		let player = VideoPlayerViewModel(announcementHandler: { _ in })
 		defer { player.closeMedia() }
+		let host = NSHostingView(rootView: ContentView(viewModel: player, editorHeading: "Video Cutting Board", compact: true)
+			.environment(\.accessibilityEnabled, true))
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 520),
+			styleMask: [.titled], backing: .buffered, defer: true)
+		window.isReleasedWhenClosed = false
+		window.contentView = host
+		defer { window.close() }
+		func surface(in view: NSView) -> PlayerNSView? {
+			(view as? PlayerNSView) ?? view.subviews.lazy.compactMap(surface(in:)).first
+		}
 		player.load(url: source.originalURL, sourceSegments: opening.playbackSegments, preparedSource: source,
 			initialInMarker: opening.inMarker, initialOutMarker: opening.outMarker, audioOnly: false)
-		for _ in 0..<500 where player.isLoadingMedia || player.player.currentItem?.status == .unknown {
+		for _ in 0..<500 {
+			host.layoutSubtreeIfNeeded()
+			if surface(in: host)?.playerLayer.isReadyForDisplay == true { break }
 			try await Task.sleep(for: .milliseconds(10))
 		}
 		#expect(player.mediaOpenErrorMessage == nil)
 		try #require(player.hasMedia && player.hasVideo && player.player.currentItem?.status == .readyToPlay)
+		let view = try #require(surface(in: host))
+		#expect(!view.playerLayer.frame.isEmpty && view.playerLayer.isReadyForDisplay)
+		#expect(view.isAccessibilityElement() && view.accessibilityRole() == .image)
+		#expect(view.accessibilityLabel() == "Video frame" && view.accessibilityIdentifier() == "trimato.cutting-board.frame")
+		#expect(!window.isVisible && !window.isKeyWindow && player.player.rate == 0)
 		let item = try #require(player.player.currentItem)
 		let frames = AVAssetImageGenerator(asset: item.asset)
 		frames.videoComposition = item.videoComposition

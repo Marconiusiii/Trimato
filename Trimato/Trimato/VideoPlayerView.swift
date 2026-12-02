@@ -9,6 +9,7 @@ struct VideoPlayerView: NSViewRepresentable {
     var captionRenderSize: CGSize?
     var accessibleFrame = false
     var frameDescription = ""
+	var frameIdentifier = "trimato.editor.frame"
 
     func makeNSView(context: Context) -> PlayerNSView {
         let view = PlayerNSView()
@@ -33,16 +34,20 @@ struct VideoPlayerView: NSViewRepresentable {
     }
 
     private func configureAccessibility(_ view: PlayerNSView) {
-        let state = PlayerNSView.FrameAccessibility(isVisible: accessibleFrame, description: frameDescription)
+        let state = PlayerNSView.FrameAccessibility(isVisible: accessibleFrame, description: frameDescription,
+			identifier: frameIdentifier)
         guard view.frameAccessibility != state else { return }
         let visibilityChanged = view.frameAccessibility?.isVisible != accessibleFrame
+		let identifierChanged = view.frameAccessibility?.identifier != frameIdentifier
         view.frameAccessibility = state
         if visibilityChanged {
             view.setAccessibilityElement(accessibleFrame)
             view.setAccessibilityRole(accessibleFrame ? .image : .unknown)
             view.setAccessibilityLabel(accessibleFrame ? "Video frame" : nil)
-            view.setAccessibilityIdentifier(accessibleFrame ? "trimato.editor.frame" : nil)
         }
+		if visibilityChanged || identifierChanged {
+			view.setAccessibilityIdentifier(accessibleFrame ? frameIdentifier : nil)
+		}
         view.setAccessibilityValue(accessibleFrame ? frameDescription : nil)
     }
 }
@@ -51,6 +56,7 @@ final class PlayerNSView: NSView {
     struct FrameAccessibility: Equatable {
         let isVisible: Bool
         let description: String
+		let identifier: String
     }
     var frameAccessibility: FrameAccessibility?
     let playerLayer = AVPlayerLayer()

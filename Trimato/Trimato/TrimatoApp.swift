@@ -300,6 +300,19 @@ struct TrimatoApp: App {
 		.windowResizability(.contentSize)
 		.commandsRemoved()
 
+		WindowGroup(ImageSequenceImportDraft.title, id: ImageSequenceImportDraft.sceneID, for: UUID.self) { $id in
+			if let id, let draft = ImageSequenceImportDraft.windows[id] {
+				ImageSequenceImportOptionsView(draft: draft).editorAppearance()
+			} else {
+				Color.clear.frame(width: 1, height: 1).task {
+					if let id { dismissWindow(id: ImageSequenceImportDraft.sceneID, value: id) }
+					else { dismissWindow(id: ImageSequenceImportDraft.sceneID) }
+				}
+			}
+		}
+		.windowResizability(.contentSize)
+		.commandsRemoved()
+
         WindowGroup("Trim Silences", id: "trim-silences", for: UUID.self) { $id in
             if let id, let session = TrimSilencesWindows.shared.sessions[id] {
                 TrimSilencesWindowView(session: session)

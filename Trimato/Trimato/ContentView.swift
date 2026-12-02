@@ -121,8 +121,10 @@ struct ContentView: View {
             (viewModel.hasMedia && viewModel.hasVideo ? Color.black : EditorTheme.workspace)
             if viewModel.hasMedia {
                 if viewModel.hasVideo {
-                    VideoPlayerView(player: viewModel.player)
-                        .accessibilityHidden(true)
+					VideoPlayerView(player: viewModel.player,
+						accessibleFrame: true,
+						frameDescription: viewModel.accessibilityTimecodeLabel,
+						frameIdentifier: "trimato.cutting-board.frame")
                 } else if viewModel.showsAudioWaveforms {
                     AudioWaveformView(samples: viewModel.waveformSamples, isLoading: viewModel.isPreparingWaveform)
                 }

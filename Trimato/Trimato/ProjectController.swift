@@ -121,6 +121,8 @@ final class ProjectController: ObservableObject {
     private var importTask: Task<Void, Never>?
     private var projectFilePanel: NSOpenPanel?
 	private var imageSequenceSheetDismissal: AnyCancellable?
+	private var imageSequenceSelectionTask: Task<Void, Never>?
+	@Published private(set) var imageSequenceImportDraft: ImageSequenceImportDraft?
 
     func cancelImport() {
         guard canCancelImport else { return }
@@ -2374,27 +2376,28 @@ final class ProjectController: ObservableObject {
     }
 
 	var canImportImageSequence: Bool {
+		imageSequenceImportDraft == nil && imageSequenceSelectionTask == nil && canStartImageSequenceImport
+	}
+
+	private var canStartImageSequenceImport: Bool {
 		!isImporting && !mediaFiles.isBusy && !isRelinkingMedia && !isExporting && projectFilePanel == nil
 	}
 
 	func chooseImageSequence() {
 		guard canImportImageSequence, NSApp.modalWindow == nil,
 			  let parent = projectSaveCoordinator?.attachedWindow, parent.attachedSheet == nil else { return }
+		guard let projectURL = projectSaveCoordinator?.projectURL else {
+			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
+			return
+		}
 		let panel = NSOpenPanel()
-		panel.title = "Import Image Sequence"
-		panel.prompt = "Import"
+		panel.title = "Choose Image Sequence"
+		panel.prompt = "Choose"
 		panel.canChooseFiles = true
 		panel.canChooseDirectories = true
 		panel.allowsMultipleSelection = true
 		panel.treatsFilePackagesAsDirectories = false
 		panel.allowedContentTypes = MediaSelection.imageTypes + [.folder]
-		let projectRate = project.format.frameRate ?? 30
-		let defaultRate = (1...240).contains(projectRate) ? projectRate : 30
-		let options = ImageSequenceImportOptions(frameRate: defaultRate)
-		let accessory = NSHostingView(rootView: ImageSequenceImportOptionsView(options: options).editorAppearance())
-		accessory.frame = NSRect(x: 0, y: 0, width: 350, height: max(96, accessory.fittingSize.height))
-		panel.accessoryView = accessory
-		panel.isAccessoryViewDisclosed = true
 		projectFilePanel = panel
 		Self.afterCurrentViewUpdate { [weak self, weak parent] in
 			guard let self, self.projectFilePanel === panel else { return }
@@ -2412,16 +2415,10 @@ final class ProjectController: ObservableObject {
 					guard closed, let parent, parent.isVisible, self.projectSaveCoordinator?.attachedWindow === parent else { return }
 					guard !selection.isEmpty else {
 						self.presentedError = .init(title: "Could Not Import Image Sequence",
-							message: "Choose the sequence folder or one of its numbered images, then select Import.")
+							message: "Choose the sequence folder or one of its numbered images.")
 						return
 					}
-					guard let count = ImageSequenceImporter.loopCount(from: options.loopCount) else {
-						self.presentedError = .init(title: "Invalid Loop Count",
-							message: "Enter a whole number of 1 or more in Loop Count.")
-						return
-					}
-					self.importImageSequence(selection, frameRate: options.frameRate, loopCount: count,
-						preserveTransparency: options.preserveTransparency, from: parent)
+					self.prepareImageSequenceImport(selection, from: parent, projectURL: projectURL)
 				}
 			}
 		}
@@ -2465,13 +2462,60 @@ final class ProjectController: ObservableObject {
 		return selected
 	}
 
-	private func importImageSequence(_ selection: [URL], frameRate: Double, loopCount: Int,
-									 preserveTransparency: Bool, from parent: NSWindow) {
+	private func prepareImageSequenceImport(_ selection: [URL], from parent: NSWindow, projectURL: URL) {
 		guard canImportImageSequence else { return }
-		guard let projectURL = projectSaveCoordinator?.projectURL else {
-			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
+		imageSequenceSelectionTask = Task { @MainActor [weak self, weak parent] in
+			guard let self else { return }
+			defer { self.imageSequenceSelectionTask = nil }
+			guard let parent else { return }
+			do {
+				let sequence: ImageSequenceImporter.Sequence
+				do {
+					sequence = try await ImageSequenceImporter.importSelection(at: selection)
+				} catch ImageSequenceImporter.SelectionError.folderAccessRequired(let folder) {
+					let authorized = try await self.authorizeImageSequenceFolder(folder, from: parent)
+					sequence = try await ImageSequenceImporter.importSelection(at: selection, authorizedFolder: authorized)
+				}
+				try Task.checkCancellation()
+				guard parent.isVisible, self.projectSaveCoordinator?.attachedWindow === parent else { return }
+				guard self.projectSaveCoordinator?.projectURL == projectURL else {
+					throw MediaFileHandlingError(message: "The project location changed. Import the sequence again.")
+				}
+				let rate = self.project.format.frameRate ?? 30
+				let draft = ImageSequenceImportDraft(controller: self, origin: parent, projectURL: projectURL,
+					sequence: sequence, frameRate: (1...240).contains(rate) ? rate : 30)
+				ImageSequenceImportDraft.windows[draft.id] = draft
+				self.imageSequenceImportDraft = draft
+			} catch is CancellationError {
+				return
+			} catch {
+				self.presentedError = .init(title: "Could Not Import Image Sequence", message: error.localizedDescription)
+			}
+		}
+	}
+
+	func cancelImageSequenceSetup() {
+		imageSequenceSelectionTask?.cancel()
+		guard let draft = imageSequenceImportDraft else { return }
+		ImageSequenceImportDraft.windows[draft.id] = nil
+		imageSequenceImportDraft = nil
+	}
+
+	func imageSequenceOptionsWindowClosed(_ draft: ImageSequenceImportDraft) {
+		guard imageSequenceImportDraft === draft else { return }
+		cancelImageSequenceSetup()
+		guard let confirmed = draft.confirmed, let parent = draft.origin,
+			  parent.isVisible, projectSaveCoordinator?.attachedWindow === parent else { return }
+		guard canStartImageSequenceImport, projectSaveCoordinator?.projectURL == draft.projectURL else {
+			presentedError = .init(title: "Could Not Import Image Sequence",
+				message: "Finish other media work in this project, then import the sequence again.")
 			return
 		}
+		importImageSequence(draft.sequence, settings: confirmed, from: parent, projectURL: draft.projectURL)
+	}
+
+	private func importImageSequence(_ sequence: ImageSequenceImporter.Sequence, settings: ImageSequenceImportDraft.Settings,
+									 from parent: NSWindow, projectURL: URL) {
 		isImporting = true
 		canCancelImport = true
 		importProgress = nil
@@ -2485,18 +2529,11 @@ final class ProjectController: ObservableObject {
 				self.importTask = nil
 			}
 			do {
-				let sequence: ImageSequenceImporter.Sequence
-				do {
-					sequence = try await ImageSequenceImporter.importSelection(at: selection)
-				} catch ImageSequenceImporter.SelectionError.folderAccessRequired(let folder) {
-					let authorized = try await self.authorizeImageSequenceFolder(folder, from: parent)
-					sequence = try await ImageSequenceImporter.importSelection(at: selection, authorizedFolder: authorized)
-				}
 				let directory = try await self.projectMediaDirectory(named: "Clips", originatingWindow: parent)
 				self.importProgress = 0
 				self.importDetail = "Creating video from images"
-				let record = try await self.storeImageSequence(sequence, frameRate: frameRate, loopCount: loopCount,
-					preserveTransparency: preserveTransparency, in: directory, projectURL: projectURL)
+				let record = try await self.storeImageSequence(sequence, frameRate: settings.frameRate, loopCount: settings.loopCount,
+					preserveTransparency: settings.preserveTransparency, in: directory, projectURL: projectURL)
 				self.mediaFiles.refresh()
 				self.announce("Imported \(record.name)")
 			} catch is CancellationError {
@@ -3489,40 +3526,121 @@ enum PlacementAction: CaseIterable, Identifiable {
     }
 }
 
-@MainActor final class ImageSequenceImportOptions: ObservableObject {
+@MainActor final class ImageSequenceImportDraft: ObservableObject, Identifiable {
+	struct Settings {
+		let frameRate: Double
+		let loopCount: Int
+		let preserveTransparency: Bool
+	}
+
+	static let sceneID = "image-sequence-import"
+	static let title = "Import Image Sequence"
+	static var windows: [UUID: ImageSequenceImportDraft] = [:]
+	let id = UUID()
+	let sequence: ImageSequenceImporter.Sequence
+	let projectURL: URL
+	weak var origin: NSWindow?
+	private weak var controller: ProjectController?
+	private weak var optionsWindow: NSWindow?
+	private var windowEvents: AnyCancellable?
+	private(set) var confirmed: Settings?
 	let frameRates: [Double]
 	let rateFormat = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
 	@Published var frameRate: Double
 	@Published var loopCount = "1"
 	@Published var preserveTransparency = true
 
-	init(frameRate: Double) {
+	init(controller: ProjectController, origin: NSWindow, projectURL: URL,
+		 sequence: ImageSequenceImporter.Sequence, frameRate: Double) {
+		self.controller = controller
+		self.origin = origin
+		self.projectURL = projectURL
+		self.sequence = sequence
 		self.frameRate = frameRate
 		let format = rateFormat
 		let defaultTitle = frameRate.formatted(format)
 		let presets = [6.0, 8, 12, 15] + ProjectFormat.standardFrameRates
 		frameRates = (presets.filter { $0.formatted(format) != defaultTitle } + [frameRate]).sorted()
 	}
+
+	func open(using present: () -> Void) {
+		let alreadyVisible = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+		let center = NotificationCenter.default
+		windowEvents = center.publisher(for: NSWindow.didUpdateNotification)
+			.merge(with: center.publisher(for: NSWindow.didBecomeKeyNotification),
+				center.publisher(for: NSWindow.willCloseNotification))
+			.sink { [weak self] event in
+				guard let self, let window = event.object as? NSWindow else { return }
+				if self.optionsWindow == nil, window !== self.origin, window.title == Self.title,
+				   !alreadyVisible.contains(ObjectIdentifier(window)) {
+					self.optionsWindow = window
+					window.isRestorable = false
+				}
+				guard event.name == NSWindow.willCloseNotification, self.optionsWindow === window else { return }
+				let returnsToProject = window.isKeyWindow
+				self.windowEvents = nil
+				DispatchQueue.main.async { [weak self] in
+					guard let self else { return }
+					if returnsToProject, NSApp.isActive, let origin = self.origin,
+					   origin.isVisible, !origin.isKeyWindow {
+						origin.makeKeyAndOrderFront(nil)
+					}
+					self.controller?.imageSequenceOptionsWindowClosed(self)
+				}
+			}
+		present()
+	}
+
+	func confirm() -> Bool {
+		guard let count = ImageSequenceImporter.loopCount(from: loopCount) else { return false }
+		confirmed = Settings(frameRate: frameRate, loopCount: count, preserveTransparency: preserveTransparency)
+		return true
+	}
 }
 
 struct ImageSequenceImportOptionsView: View {
-	@ObservedObject var options: ImageSequenceImportOptions
+	@Environment(\.dismissWindow) private var dismissWindow
+	@ObservedObject var draft: ImageSequenceImportDraft
+	@FocusState private var frameRateFocused: Bool
 
 	var body: some View {
-		Form {
-			Picker("Frames per Second", selection: $options.frameRate) {
-				ForEach(options.frameRates, id: \.self) { rate in
-					Text(rate.formatted(options.rateFormat)).tag(rate)
+		VStack(alignment: .leading, spacing: 16) {
+			Text(draft.sequence.name)
+				.font(.headline)
+				.accessibilityAddTraits(.isHeader)
+			Text(draft.sequence.frames.count == 1 ? "1 frame" : "\(draft.sequence.frames.count) frames")
+			Form {
+				Picker("Frames per Second", selection: $draft.frameRate) {
+					ForEach(draft.frameRates, id: \.self) { rate in
+						Text(rate.formatted(draft.rateFormat)).tag(rate)
+					}
 				}
+				.pickerStyle(.menu)
+				.focused($frameRateFocused)
+				TextField("Loop Count", text: $draft.loopCount, prompt: Text(""))
+					.frame(maxWidth: 160)
+				Toggle("Preserve Transparency", isOn: $draft.preserveTransparency)
+					.toggleStyle(.checkbox)
 			}
-			.pickerStyle(.menu)
-			TextField("Loop Count", text: $options.loopCount, prompt: Text(""))
-				.frame(maxWidth: 200)
-			Toggle("Preserve Transparency", isOn: $options.preserveTransparency)
-				.toggleStyle(.checkbox)
+			.formStyle(.columns)
+			if ImageSequenceImporter.loopCount(from: draft.loopCount) == nil {
+				Text("Enter a whole number of 1 or more in Loop Count.")
+			}
+			HStack {
+				Spacer()
+				Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+				Button("Import") { if draft.confirm() { close() } }
+					.keyboardShortcut(.defaultAction)
+					.disabled(ImageSequenceImporter.loopCount(from: draft.loopCount) == nil)
+			}
 		}
-		.formStyle(.columns)
-		.padding(.horizontal)
+		.padding(20)
+		.frame(minWidth: 360)
+		.defaultFocus($frameRateFocused, true)
+	}
+
+	private func close() {
+		dismissWindow(id: ImageSequenceImportDraft.sceneID, value: draft.id)
 	}
 }
 
