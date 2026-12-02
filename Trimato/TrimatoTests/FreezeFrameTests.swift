@@ -129,6 +129,9 @@ struct FreezeFrameTests {
 		let undo = UndoManager()
 		undo.groupsByEvent = false
 		controller.installUndoManager(undo)
+		var confirmations: [String] = []
+		let observer = UndoAnnouncements(manager: undo) { confirmations.append(String($0.characters)) }
+		defer { withExtendedLifetime(observer) {} }
 
 		undo.beginUndoGrouping()
 		controller.deleteTimelineClip(id: holdID, selecting: .project)
@@ -146,6 +149,7 @@ struct FreezeFrameTests {
 		#expect(controller.project == saved)
 		undo.redo()
 		#expect(controller.project == after)
+		#expect(confirmations == ["Undo Delete Freeze Frame", "Redo Delete Freeze Frame"])
 	}
 
 	@Test func openingAnOlderBrokenProjectRemovesOnlyOrphanedSilence() throws {
@@ -245,14 +249,48 @@ struct FreezeFrameTests {
 		#expect(try await peakAudioSample(in: output, startingAt: "1.9") > 100)
 
 		let holdID = savedHold.id
+		let player = ProjectPlayerViewModel()
+		reopened.installProjectPlayer(player)
+		let undo = UndoManager()
+		undo.groupsByEvent = false
+		reopened.installUndoManager(undo)
+		player.prepare(project: reopened.project, mediaURLs: urls, initialTime: time(1.5))
+		let originalItem = try await waitForPlayback(player)
+		let videoTrack = try #require(try await originalItem.asset.loadTracks(withMediaType: .video).first as? AVCompositionTrack)
+		let stillFiles = videoTrack.segments.compactMap(\.sourceURL).filter { $0.pathComponents.contains("TrimatoRenderLeases") }
+		try #require(!stillFiles.isEmpty)
+
+		undo.beginUndoGrouping()
 		reopened.deleteTimelineClip(id: holdID, selecting: .project)
-		let updatedPreview = try await ProjectCompositionBuilder.build(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs())
-		defer { for url in updatedPreview.temporaryMediaURLs { ProxyMediaManager.removeProxy(at: url) } }
-		let updatedAudio = try #require(try await updatedPreview.composition.loadTracks(withMediaType: .audio).first)
+		undo.endUndoGrouping()
+		player.prepare(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs(), initialTime: time(1.5))
+		#expect(player.player.currentItem === originalItem)
+		#expect(stillFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+		let updatedItem = try await waitForPlayback(player)
+		#expect(updatedItem !== originalItem)
+		#expect(stillFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+		let updatedAudio = try #require(try await updatedItem.asset.loadTracks(withMediaType: .audio).first as? AVCompositionTrack)
 		let audibleSegments = updatedAudio.segments.filter { !$0.isEmpty }
 		#expect(!updatedAudio.segments.contains { $0.isEmpty })
 		#expect(ProjectTime(try await updatedAudio.load(.timeRange).duration) == time(2))
 		#expect(ProjectTime(audibleSegments.last?.timeMapping.target.end ?? .invalid) == time(2))
+
+		undo.undo()
+		player.prepare(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs(), initialTime: time(1.5))
+		_ = try await waitForPlayback(player)
+		#expect(player.duration == project.duration)
+		undo.redo()
+		player.prepare(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs(), initialTime: time(1.5))
+		_ = try await waitForPlayback(player)
+		#expect(player.duration == time(2))
+	}
+
+	private func waitForPlayback(_ player: ProjectPlayerViewModel) async throws -> AVPlayerItem {
+		for _ in 0..<1000 where player.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+		try #require(!player.isPreparing)
+		try #require(player.errorMessage == nil)
+		try #require(player.canControlPlayback)
+		return try #require(player.player.currentItem)
 	}
 
 	private func peakAudioSample(in url: URL, startingAt seconds: String) async throws -> Int {

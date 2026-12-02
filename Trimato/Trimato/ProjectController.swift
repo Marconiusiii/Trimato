@@ -1839,8 +1839,13 @@ final class ProjectController: ObservableObject {
     }
 
     func deleteTimelineClip(id: UUID, selecting selectionAfterDeletion: EditorSelection) {
+		let asset = project.timelineClip(id: id).flatMap { project.asset(id: $0.assetID) }
+		let isFreezeFrame = asset?.embeddedFreezeFramePNG != nil ||
+			(asset?.image != nil && asset?.projectRelativePath?.hasPrefix("Freeze Frames/") == true)
         do {
-            try mutateProjectThrowing(actionName: "Remove from Timeline") { try $0.removeTrackClip(id: id) }
+			try mutateProjectThrowing(actionName: isFreezeFrame ? "Delete Freeze Frame" : "Remove from Timeline") {
+				try $0.removeTrackClip(id: id)
+			}
             if selection != selectionAfterDeletion { selection = selectionAfterDeletion }
             projectInfoTarget = .selection(selectionAfterDeletion)
             announce("Timeline clip removed")
@@ -3084,11 +3089,7 @@ final class ProjectController: ObservableObject {
     func deleteSelection() {
         switch selection {
         case .timelineClip(let id):
-            do {
-                try mutateProjectThrowing(actionName: "Remove from Timeline") { try $0.removeTrackClip(id: id) }
-                selection = .project
-                announce("Timeline clip removed")
-            } catch { announce(error.localizedDescription) }
+			deleteTimelineClip(id: id, selecting: .project)
         case .cutaway(let id):
             mutateProject(actionName: "Delete Cutaway") { $0.cutaways.removeAll { $0.id == id } }
             selection = .project

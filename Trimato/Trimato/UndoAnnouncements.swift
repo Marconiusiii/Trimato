@@ -5,10 +5,13 @@ import AppKit
 @MainActor
 final class UndoAnnouncements: NSObject {
     static let shared = UndoAnnouncements { message in
-		guard !AudioCaptureSession.suppressesAnnouncements, let app = NSApp else { return }
-		NSAccessibility.post(element: (app.keyWindow as Any?) ?? app,
-			notification: .announcementRequested,
-			userInfo: [.announcement: String(message.characters), .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+		let text = String(message.characters)
+		DispatchQueue.main.async {
+			guard !AudioCaptureSession.suppressesAnnouncements, let app = NSApp else { return }
+			NSAccessibility.post(element: (app.keyWindow as Any?) ?? app,
+				notification: .announcementRequested,
+				userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+		}
     }
 
     private let announce: (AttributedString) -> Void
@@ -40,23 +43,31 @@ final class UndoAnnouncements: NSObject {
 	private nonisolated func capture(_ notification: Notification, isRedo: Bool) {
         guard Thread.isMainThread, let manager = notification.object as? UndoManager else { return }
         MainActor.assumeIsolated {
-			pending[ObjectIdentifier(manager)] = isRedo ? manager.redoActionName : manager.undoActionName
+			let name = isRedo ? manager.redoActionName : manager.undoActionName
+			let text = if name == "Delete Freeze Frame" {
+				isRedo ? manager.redoMenuItemTitle : manager.undoMenuItemTitle
+			} else if name.isEmpty {
+				isRedo ? "Redone." : "Undone."
+			} else {
+				isRedo ? "Redid \(name)." : "Undid \(name)."
+			}
+			pending[ObjectIdentifier(manager)] = text
         }
     }
 
     @objc private nonisolated func didUndo(_ notification: Notification) {
-		complete(notification, verb: "Undid", fallback: "Undone.")
+		complete(notification)
 	}
 
 	@objc private nonisolated func didRedo(_ notification: Notification) {
-		complete(notification, verb: "Redid", fallback: "Redone.")
+		complete(notification)
 	}
 
-	private nonisolated func complete(_ notification: Notification, verb: String, fallback: String) {
+	private nonisolated func complete(_ notification: Notification) {
         guard Thread.isMainThread, let manager = notification.object as? UndoManager else { return }
         MainActor.assumeIsolated {
-            guard let name = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
-			var message = AttributedString(name.isEmpty ? fallback : "\(verb) \(name).")
+			guard let text = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
+			var message = AttributedString(text)
 			message.accessibilitySpeechAnnouncementPriority = .default
             announce(message)
         }

@@ -587,9 +587,9 @@ final class ProjectPlayerViewModel: ObservableObject {
         if let inMarker, inMarker > projectDuration { self.inMarker = nil }
         if let outMarker, outMarker > projectDuration { self.outMarker = nil }
         editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
-        removeTemporaryMedia()
         guard project.tracks.contains(where: { !$0.clips.isEmpty }) else {
             player.replaceCurrentItem(with: nil)
+			removeTemporaryMedia()
             hasSpatialAudio = false
             audioNotice = nil
             spatialPlaybackProject = nil
@@ -638,7 +638,13 @@ final class ProjectPlayerViewModel: ObservableObject {
                 spatialMixBlocked = false
                 mixProcessors = result.mixProcessors
                 mixBindings = result.mixBindings
+				// Keep the previous item's files available until the replacement has
+				// been installed and AVFoundation has completed its initial seek.
+				let previousTemporaryMediaURLs = temporaryMediaURLs
                 player.replaceCurrentItem(with: item)
+				temporaryMediaURLs = pendingTemporaryMediaURLs
+				pendingTemporaryMediaURLs.removeAll()
+				defer { Self.removeTemporaryMedia(at: previousTemporaryMediaURLs) }
                 updateCuttingBoardPlaybackBounds()
                 updateMix(project: latestMixProject ?? project, refreshEnvelopes: true)
                 await player.seek(
@@ -651,8 +657,6 @@ final class ProjectPlayerViewModel: ObservableObject {
                     Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
                     return
                 }
-                temporaryMediaURLs = pendingTemporaryMediaURLs
-                pendingTemporaryMediaURLs.removeAll()
                 hasPreparedPlayerItem = true
                 pendingInsertionPlayhead = nil
                 updateDisplayedTime(boundedInitialTime)
@@ -688,6 +692,7 @@ final class ProjectPlayerViewModel: ObservableObject {
                         return
                     }
                     player.replaceCurrentItem(with: nil)
+					removeTemporaryMedia()
                     hasPreparedPlayerItem = false
                     isPreparing = false
                     isInitialPreparationPending = false
