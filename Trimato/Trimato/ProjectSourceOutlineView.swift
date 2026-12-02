@@ -238,8 +238,8 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
 
         @discardableResult
         private func focusNextPendingRequest() -> Bool {
-            if let request = pendingFocusRequest,
-               focus(request.target) {
+			if let request = pendingFocusRequest, let snapshot, let source,
+			   focus(request.destination(in: snapshot, projectID: source.controller.project.id)) {
                 handledFocusRevision = request.revision
                 pendingFocusRequest = nil
                 return true

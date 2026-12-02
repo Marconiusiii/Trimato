@@ -275,7 +275,8 @@ struct ProjectTimelineView: View {
             ConfirmationView(
                 title: ProjectSourceDeletionConfirmation.title,
                 message: ProjectSourceDeletionConfirmation.message(clipName: asset.name,
-                    timelineUseCount: controller.project.sourceAssetTimelineUseCount(asset.id)),
+					timelineUseCount: controller.project.sourceAssetTimelineUseCount(asset.id),
+					linkedFreezeFrameCount: controller.project.freezeFrameClipIDs(linkedToSilenceSource: asset.id).count),
                 confirmTitle: "Delete Media",
                 cancel: { mediaPendingDeletion = nil },
                 confirm: {

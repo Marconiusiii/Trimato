@@ -2886,6 +2886,9 @@ final class ProjectController: ObservableObject {
 		do {
 			try mutateProjectThrowing(actionName: isFreezeFrame ? "Delete Freeze Frame" : "Delete Media") { project in
 				guard isFreezeFrame else {
+					for id in project.freezeFrameClipIDs(linkedToSilenceSource: assetID) {
+						try project.removeTrackClip(id: id)
+					}
 					project.removeSourceAsset(assetID)
 					return
 				}

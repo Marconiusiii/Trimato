@@ -577,14 +577,30 @@ extension TrimatoProject {
         transitions.removeAll { $0.leadingClipID == id || $0.trailingClipID == id }
     }
 
-	private mutating func removeFreezeFrameWithSilence(id: UUID) throws -> Bool {
+	func freezeFrameClipIDs(linkedToSilenceSource assetID: UUID) -> [UUID] {
+		guard asset(id: assetID)?.generator?.kind == .silence else { return [] }
+		return tracks.filter { $0.kind == .audio }.flatMap(\.sortedClips).compactMap { silence in
+			guard silence.assetID == assetID, let holdID = silence.linkedClipID,
+			      let pair = freezeFramePair(id: holdID), pair.silence.id == silence.id else { return nil }
+			return holdID
+		}
+	}
+
+	private func freezeFramePair(id: UUID) -> (videoIndex: Int, hold: TimelineClip, audioIndex: Int, silence: TimelineClip)? {
 		guard let videoIndex = tracks.firstIndex(where: { $0.kind == .video && $0.clips.contains { $0.id == id } }),
 		      let hold = tracks[videoIndex].clips.first(where: { $0.id == id }),
 		      asset(id: hold.assetID)?.image != nil,
 		      let silenceID = hold.linkedClipID,
 		      let audioIndex = tracks.firstIndex(where: { $0.kind == .audio && $0.clips.contains { $0.id == silenceID } }),
 		      let silence = tracks[audioIndex].clips.first(where: { $0.id == silenceID }),
-		      silence.linkedClipID == id, asset(id: silence.assetID)?.generator?.kind == .silence else { return false }
+		      silence.linkedClipID == id, asset(id: silence.assetID)?.generator?.kind == .silence else { return nil }
+
+		return (videoIndex, hold, audioIndex, silence)
+	}
+
+	private mutating func removeFreezeFrameWithSilence(id: UUID) throws -> Bool {
+		guard let (videoIndex, hold, audioIndex, silence) = freezeFramePair(id: id) else { return false }
+		let silenceID = silence.id
 
 		var candidate = self
 		let ripple = tracks[videoIndex].isMagnetic

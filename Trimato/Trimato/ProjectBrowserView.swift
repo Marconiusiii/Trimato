@@ -4,7 +4,11 @@ import SwiftUI
 nonisolated enum ProjectSourceDeletionConfirmation {
     static let title = "Delete Media?"
 
-    static func message(clipName: String, timelineUseCount: Int) -> String {
+	static func message(clipName: String, timelineUseCount: Int, linkedFreezeFrameCount: Int = 0) -> String {
+		if linkedFreezeFrameCount > 0 {
+			let frames = linkedFreezeFrameCount == 1 ? "the linked Freeze Frame" : "\(linkedFreezeFrameCount) linked Freeze Frames"
+			return "Remove \(clipName) from the project? This also removes its timeline clips, \(frames), and their transitions. This can be undone."
+		}
         if timelineUseCount == 0 {
             return "Remove \(clipName) from the project? The file stays in Finder. This can be undone."
         }
@@ -31,6 +35,11 @@ nonisolated enum ProjectSourceDeletionFocus {
 nonisolated struct ProjectSourceFocusRequest: Equatable, Sendable {
     var target: ProjectSourceItemID?
     var revision = 0
+
+	func destination(in hierarchy: ProjectSourceItem, projectID: UUID) -> ProjectSourceItemID? {
+		guard let target else { return nil }
+		return hierarchy.item(withID: target) == nil ? .clips(projectID) : target
+	}
 }
 
 struct ProjectBrowserView: View {
@@ -160,7 +169,8 @@ struct ProjectBrowserView: View {
                 title: ProjectSourceDeletionConfirmation.title,
                 message: ProjectSourceDeletionConfirmation.message(
                     clipName: asset.name,
-                    timelineUseCount: controller.project.sourceAssetTimelineUseCount(asset.id)
+					timelineUseCount: controller.project.sourceAssetTimelineUseCount(asset.id),
+					linkedFreezeFrameCount: controller.project.freezeFrameClipIDs(linkedToSilenceSource: asset.id).count
                 ),
                 confirmTitle: "Delete Media",
                 cancel: cancelAssetDeletion,

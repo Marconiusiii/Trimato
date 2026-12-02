@@ -117,6 +117,32 @@ struct ProjectSourceItemTests {
         ) == "Interview is used by 2 timeline clips. Deleting it from the project will also remove those timeline clips and their transitions. The file stays in Finder. This can be undone.")
     }
 
+	@Test func sourceFocusFallsBackToClipsWhenTheLastGeneratorDisappears() {
+		var definition = GeneratorDefinition()
+		definition.kind = .silence
+		let silence = definition.assetRecord()
+		var project = TrimatoProject()
+		project.media = [makeAsset(name: "Interview"), silence]
+		let selectedSilence = ProjectSourceFocusRequest(target: .asset(silence.id), revision: 1)
+		let selectedGenerators = ProjectSourceFocusRequest(target: .generators(project.id), revision: 2)
+		let before = ProjectSourceItem.hierarchy(for: project)
+		#expect(selectedSilence.destination(in: before, projectID: project.id) == .asset(silence.id))
+		#expect(selectedGenerators.destination(in: before, projectID: project.id) == .generators(project.id))
+
+		project.media.removeAll { $0.id == silence.id }
+		let after = ProjectSourceItem.hierarchy(for: project)
+		let fallback = ProjectSourceItemID.clips(project.id)
+		#expect(selectedSilence.destination(in: after, projectID: project.id) == fallback)
+		#expect(selectedGenerators.destination(in: after, projectID: project.id) == fallback)
+		#expect(after.item(withID: fallback) != nil)
+	}
+
+	@Test func deletingLinkedSilenceExplainsTheFreezeFrameRemoval() {
+		let message = ProjectSourceDeletionConfirmation.message(
+			clipName: "Silence", timelineUseCount: 1, linkedFreezeFrameCount: 1)
+		#expect(message.contains("the linked Freeze Frame"))
+	}
+
     @Test func sourceDeletionFocusChoosesNextThenPreviousThenClips() {
         let first = makeAsset(name: "First")
         let second = makeAsset(name: "Second")
