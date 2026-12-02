@@ -22,7 +22,7 @@ import UniformTypeIdentifiers
 		let clips = projectFolder.appendingPathComponent("Clips")
 		try FileManager.default.createDirectory(at: clips, withIntermediateDirectories: true)
 		let movie = clips.appendingPathComponent("Animation.mov")
-		var record = try await ImageSequenceImporter.render(selection: [source], frameRate: 12, to: movie)
+		var record = try await ImageSequenceImporter.render(selection: [source], frameRate: 12, preserveTransparency: false, to: movie)
 		#expect(record.name == "Animation")
 		#expect(record.duration == ProjectTime(seconds: 0.25))
 		#expect(record.mediaKind == .video)
@@ -30,6 +30,7 @@ import UniformTypeIdentifiers
 		#expect(ProjectTime(try await media.load(.duration)) == record.duration)
 		#expect(try await media.loadTracks(withMediaType: .audio).isEmpty)
 		let track = try #require(try await media.loadTracks(withMediaType: .video).first)
+		#expect(try await !track.load(.mediaCharacteristics).contains(.containsAlphaChannel))
 		#expect(try await track.load(.nominalFrameRate) == 12)
 		let images = AVAssetImageGenerator(asset: media)
 		images.requestedTimeToleranceBefore = .zero
@@ -60,6 +61,57 @@ import UniformTypeIdentifiers
 		#expect(FileManager.default.fileExists(atPath: frame2.path))
 	}
 
+	@Test(arguments: [true, false])
+	func usesChosenTransparencyInPreviewAndExportAfterReopening(preserveTransparency: Bool) async throws {
+		let root = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: root) }
+		let foreground = try [1.0, 0.5, 0].enumerated().map { index, alpha in
+			try frame("red\(index).png", in: root, color: [1, 0, 0, alpha])
+		}
+		let blue = try frame("blue.png", in: root, color: [0, 0, 1, 1])
+		let clips = root.appendingPathComponent("Clips")
+		try FileManager.default.createDirectory(at: clips, withIntermediateDirectories: false)
+		let foregroundMovie = clips.appendingPathComponent("Overlay.mov")
+		let backgroundMovie = clips.appendingPathComponent("Background.mov")
+		var overlay = try await ImageSequenceImporter.render(selection: foreground, frameRate: 12,
+			preserveTransparency: preserveTransparency, to: foregroundMovie)
+		var background = try await ImageSequenceImporter.render(selection: [blue], frameRate: 4,
+			preserveTransparency: false, to: backgroundMovie)
+		#expect(overlay.mediaKind == .video && !overlay.hasAudio && overlay.duration == background.duration)
+		if preserveTransparency {
+			#expect(try await alphas(in: foregroundMovie) == [255, 128, 0])
+		}
+		overlay.projectRelativePath = "Clips/Overlay.mov"
+		background.projectRelativePath = "Clips/Background.mov"
+		var project = TrimatoProject()
+		project.format = ProjectFormat(mode: .custom, width: 64, height: 48, frameRate: 12)
+		project.media = [background, overlay]
+		project.tracks = [
+			TimelineTrack(name: "Background", kind: .video, role: .primaryVideo,
+				clips: [TimelineClip(assetID: background.id, name: background.name, segments: background.sourceEdit)]),
+			TimelineTrack(name: "Overlay", kind: .video, role: .additional,
+				clips: [TimelineClip(assetID: overlay.id, name: overlay.name, segments: overlay.sourceEdit)])
+		]
+		project.synchronizeTracksToLegacyTimeline()
+		let projectURL = root.appendingPathComponent("Composite.trimato")
+		try ProjectDocument.packageWrapper(for: project).write(to: projectURL, options: .atomic, originalContentsURL: nil)
+		let reopened = try ProjectDocument.decodeProject(from: FileWrapper(url: projectURL))
+		let urls = try Dictionary(uniqueKeysWithValues: reopened.media.map { asset in
+			(asset.id, try #require(MediaFileAccess.resolve(asset, folder: root)))
+		})
+		let preview = try await ProjectCompositionBuilder.build(project: reopened, mediaURLs: urls, preserveHDR: false)
+		defer { preview.temporaryMediaURLs.forEach { try? FileManager.default.removeItem(at: $0) } }
+		let previewFrames = AVAssetImageGenerator(asset: preview.composition)
+		previewFrames.videoComposition = preview.videoComposition
+		try await checkComposite(previewFrames, preserveTransparency: preserveTransparency)
+
+		let export = root.appendingPathComponent("Composite.mp4")
+		try await ProjectExporter.export(project: reopened, mediaURLs: urls, format: .h264MP4, to: export,
+			progress: { _ in }, preserveHDR: false)
+		try await checkComposite(AVAssetImageGenerator(asset: AVURLAsset(url: export)),
+			preserveTransparency: preserveTransparency)
+	}
+
 	@Test func mismatchedFramesAndCancellationLeaveNoMovie() async throws {
 		let root = try makeDirectory()
 		defer { try? FileManager.default.removeItem(at: root) }
@@ -67,16 +119,55 @@ import UniformTypeIdentifiers
 		let second = try frame("frame2.png", in: root, width: 80, color: [0, 1, 0, 1])
 		let output = root.appendingPathComponent("sequence.mov")
 		await #expect(throws: MediaFileHandlingError.self) {
-			try await ImageSequenceImporter.render(selection: [first, second], frameRate: 30, to: output)
+			try await ImageSequenceImporter.render(selection: [first, second], frameRate: 30, preserveTransparency: true, to: output)
 		}
 		#expect(!FileManager.default.fileExists(atPath: output.path))
 		let task = Task {
 			withUnsafeCurrentTask { $0?.cancel() }
-			return try await ImageSequenceImporter.render(selection: [first], frameRate: 30, to: output)
+			return try await ImageSequenceImporter.render(selection: [first], frameRate: 30, preserveTransparency: true, to: output)
 		}
 		await #expect(throws: CancellationError.self) { try await task.value }
 		#expect(!FileManager.default.fileExists(atPath: output.path))
 		#expect(FileManager.default.fileExists(atPath: first.path) && FileManager.default.fileExists(atPath: second.path))
+	}
+
+	private func alphas(in url: URL) async throws -> [UInt8] {
+		let asset = AVURLAsset(url: url)
+		let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+		try #require(try await track.load(.mediaCharacteristics).contains(.containsAlphaChannel))
+		let reader = try AVAssetReader(asset: asset)
+		let frames = AVAssetReaderTrackOutput(track: track,
+			outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+		try #require(reader.canAdd(frames))
+		reader.add(frames)
+		try #require(reader.startReading())
+		var result: [UInt8] = []
+		while let sample = frames.copyNextSampleBuffer() {
+			let buffer = try #require(CMSampleBufferGetImageBuffer(sample))
+			CVPixelBufferLockBaseAddress(buffer, .readOnly)
+			defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+			let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+			result.append(base.load(fromByteOffset: 3, as: UInt8.self))
+		}
+		try #require(reader.status == .completed)
+		return result
+	}
+
+	private func checkComposite(_ frames: AVAssetImageGenerator, preserveTransparency: Bool) async throws {
+		frames.requestedTimeToleranceBefore = .zero
+		frames.requestedTimeToleranceAfter = .zero
+		let opaque = try rgb(try await frames.image(at: CMTime(value: 0, timescale: 12)).image)
+		let partial = try rgb(try await frames.image(at: CMTime(value: 1, timescale: 12)).image)
+		let clear = try rgb(try await frames.image(at: CMTime(value: 2, timescale: 12)).image)
+		#expect(opaque[0] > 200 && opaque[2] < 35)
+		#expect(partial[0] > 75 && partial[1] < 35)
+		if preserveTransparency {
+			#expect(partial[2] > 75)
+			#expect(clear[0] < 35 && clear[2] > 200)
+		} else {
+			#expect(partial[2] < 35)
+			#expect(clear.allSatisfy { $0 < 25 })
+		}
 	}
 
 	private func makeDirectory() throws -> URL {

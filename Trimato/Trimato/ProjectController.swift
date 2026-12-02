@@ -2398,10 +2398,16 @@ final class ProjectController: ObservableObject {
 		let label = NSTextField(labelWithString: "Frames per Second")
 		label.setAccessibilityElement(false)
 		picker.setAccessibilityTitleUIElement(label)
-		let accessory = NSStackView(views: [label, picker])
-		accessory.orientation = .horizontal
+		let frameRateControls = NSStackView(views: [label, picker])
+		frameRateControls.orientation = .horizontal
+		frameRateControls.spacing = 8
+		let transparency = NSButton(checkboxWithTitle: "Preserve Transparency", target: nil, action: nil)
+		transparency.state = .on
+		let accessory = NSStackView(views: [frameRateControls, transparency])
+		accessory.orientation = .vertical
+		accessory.alignment = .leading
 		accessory.spacing = 8
-		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 28)
+		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
 		panel.accessoryView = accessory
 		panel.isAccessoryViewDisclosed = true
 		projectFilePanel = panel
@@ -2415,16 +2421,17 @@ final class ProjectController: ObservableObject {
 				self?.projectFilePanel = nil
 				let selection = panel.urls
 				let index = picker.indexOfSelectedItem
+				let preserveTransparency = transparency.state == .on
 				panel.orderOut(nil)
 				guard response == .OK, rates.indices.contains(index), !selection.isEmpty else { return }
 				Self.afterCurrentViewUpdate { [weak self] in
-					self?.importImageSequence(selection, frameRate: rates[index])
+					self?.importImageSequence(selection, frameRate: rates[index], preserveTransparency: preserveTransparency)
 				}
 			}
 		}
 	}
 
-	private func importImageSequence(_ selection: [URL], frameRate: Double) {
+	private func importImageSequence(_ selection: [URL], frameRate: Double, preserveTransparency: Bool) {
 		guard canImportImageSequence else { return }
 		guard let projectURL = projectSaveCoordinator?.projectURL else {
 			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
@@ -2449,7 +2456,9 @@ final class ProjectController: ObservableObject {
 				self.importProgress = 0
 				self.importDetail = "Creating video from images"
 				var record = try await ImageSequenceImporter.render(selection: selection, frameRate: frameRate,
-					to: temporaryMovie) { [weak self] progress in self?.importProgress = progress }
+					preserveTransparency: preserveTransparency, to: temporaryMovie) { [weak self] progress in
+					self?.importProgress = progress
+				}
 				try Task.checkCancellation()
 				guard self.projectSaveCoordinator?.projectURL == projectURL else {
 					throw MediaFileHandlingError(message: "The project location changed. Import the sequence again.")

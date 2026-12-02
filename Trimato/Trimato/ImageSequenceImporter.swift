@@ -38,7 +38,7 @@ nonisolated enum ImageSequenceImporter {
 		return Sequence(name: name, frames: frames)
 	}
 
-	@concurrent static func render(selection: [URL], frameRate: Double, to temporaryMovie: URL,
+	@concurrent static func render(selection: [URL], frameRate: Double, preserveTransparency: Bool, to temporaryMovie: URL,
 								   progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws -> MediaAssetRecord {
 		guard frameRate.isFinite, (1...240).contains(frameRate) else {
 			throw MediaFileHandlingError(message: "Choose a frame rate from 1 to 240 frames per second.")
@@ -60,7 +60,8 @@ nonisolated enum ImageSequenceImporter {
 		}
 		let end = time(for: sequence.frames.count)
 		let writer = try AVAssetWriter(outputURL: temporaryMovie, fileType: .mov)
-		let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width,
+		let codec: AVVideoCodecType = preserveTransparency ? .proRes4444 : .h264
+		let settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width,
 			AVVideoHeightKey: height, AVVideoColorPropertiesKey: VideoColorPolicy.sdr.properties]
 		guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw writingError(writer) }
 		let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
@@ -76,7 +77,7 @@ nonisolated enum ImageSequenceImporter {
 			guard writer.startWriting() else { throw writingError(writer) }
 			writer.startSession(atSourceTime: .zero)
 			let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-			let background = CIImage(color: .black).cropped(to: bounds)
+			let background = CIImage(color: preserveTransparency ? .clear : .black).cropped(to: bounds)
 			let context = CIContext(options: [.cacheIntermediates: false])
 			let colorSpace = CGColorSpace(name: CGColorSpace.itur_709)!
 			var lastProgress = ContinuousClock.now
@@ -101,6 +102,10 @@ nonisolated enum ImageSequenceImporter {
 					CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
 					CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
 					CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+					if preserveTransparency {
+						CVBufferSetAttachment(buffer, kCVImageBufferAlphaChannelModeKey,
+							kCVImageBufferAlphaChannelMode_PremultipliedAlpha, .shouldPropagate)
+					}
 					guard pixels.append(buffer, withPresentationTime: time(for: index)) else { throw writingError(writer) }
 				}
 				if lastProgress.duration(to: .now) >= .milliseconds(200) {
