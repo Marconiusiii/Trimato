@@ -667,7 +667,7 @@ final class ProjectController: ObservableObject {
     }
 
     func relinkSelectedAsset() {
-        guard let asset = selectedAsset, !mediaFiles.isBusy, !isImporting, !isExporting, !isRelinkingMedia,
+        guard let asset = selectedAsset, asset.usesExternalMedia, !mediaFiles.isBusy, !isImporting, !isExporting, !isRelinkingMedia,
               projectFilePanel == nil,
               NSApp.modalWindow == nil,
               let parentWindow = projectSaveCoordinator?.attachedWindow,
@@ -2243,6 +2243,9 @@ final class ProjectController: ObservableObject {
     }
 
     func resolveURL(for asset: MediaAssetRecord) -> URL? {
+		if asset.embeddedFreezeFramePNG != nil {
+			return try? FreezeFrameRequest.playbackURL(for: asset, owner: cacheOwnerID)
+		}
         if let generator = asset.generator { return try? GeneratorRenderer.cacheURL(for: generator) }
         if let bookmark = project.recordingsFolderBookmark {
             var stale = false
@@ -3029,35 +3032,28 @@ final class ProjectController: ObservableObject {
 			guard let self else { return }
 			defer { freezeFrameTask = nil }
 			do {
-				guard let source = project.asset(id: request.clip.assetID), let url = resolveURL(for: source) else {
-					throw ProjectTimelineError.sourceAssetNotFound
-				}
-				let pictureFormat = project.format
-				let data = try await request.capture(in: project, sourceURL: url)
-				guard let projectURL = projectSaveCoordinator?.projectURL else {
-					throw AudioCaptureError.message("Save the project, then add the freeze frame again.")
-				}
-				let folder = try await projectMediaDirectory(named: "Freeze Frames")
-				let destination = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("png")
-				var inserted = false
-				defer { if !inserted { try? FileManager.default.removeItem(at: destination) } }
-				var asset = try await FreezeFrameRequest.storeImage(data, at: destination,
-					duration: duration, frameRate: pictureFormat.frameRate ?? 30)
-				try Task.checkCancellation()
-				guard project.format == pictureFormat, project.asset(id: source.id) == source,
-				      projectSaveCoordinator?.projectURL == projectURL else {
-					throw ProjectTimelineError.transitionNotAvailable("The source, project format or project location changed. Add the freeze frame again.")
-				}
-				asset.name = GeneratorSourceNaming.nextName(base: "Freeze Frame", usedNames: GeneratorSourceNaming.usedNames(in: project))
-				asset.projectRelativePath = MediaFileReference.relativePath(for: destination, in: projectURL.deletingLastPathComponent())
-				try applyFreezeFrame(asset, at: request)
-				inserted = true
+				try await addFreezeFrame(request, duration: duration)
 			} catch is CancellationError {
 				return
 			} catch {
 				presentedError = ProjectPresentedError(title: "Could Not Add Freeze Frame", message: error.localizedDescription)
 			}
 		}
+	}
+
+	func addFreezeFrame(_ request: FreezeFrameRequest, duration: ProjectTime) async throws {
+		guard let source = project.asset(id: request.clip.assetID), let url = resolveURL(for: source) else {
+			throw ProjectTimelineError.sourceAssetNotFound
+		}
+		let pictureFormat = project.format
+		let data = try await request.capture(in: project, sourceURL: url)
+		var asset = try await FreezeFrameRequest.imageAsset(data, duration: duration, frameRate: pictureFormat.frameRate ?? 30)
+		try Task.checkCancellation()
+		guard project.format == pictureFormat, project.asset(id: source.id) == source else {
+			throw ProjectTimelineError.transitionNotAvailable("The source or project format changed. Add the freeze frame again.")
+		}
+		asset.name = GeneratorSourceNaming.nextName(base: "Freeze Frame", usedNames: GeneratorSourceNaming.usedNames(in: project))
+		try applyFreezeFrame(asset, at: request)
 	}
 
 	func applyFreezeFrame(_ asset: MediaAssetRecord, at request: FreezeFrameRequest) throws {

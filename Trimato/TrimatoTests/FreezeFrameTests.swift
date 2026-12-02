@@ -114,7 +114,6 @@ struct FreezeFrameTests {
 		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: folder) }
 		let movie = folder.appendingPathComponent("source.mov")
-		let png = folder.appendingPathComponent("hold.png")
 		let output = folder.appendingPathComponent("freeze.mp4")
 		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
 			"-hide_banner", "-nostdin", "-y",
@@ -125,7 +124,8 @@ struct FreezeFrameTests {
 			"-map", "[v]", "-map", "2:a", "-c:v", "prores_ks", "-pix_fmt", "yuv422p10le",
 			"-c:a", "aac", "-ac", "2", movie.path,
 		])
-		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		var source = asset(name: "Camera", seconds: 3, video: true, audio: true)
+		source.originalPath = movie.path
 		var project = TrimatoProject()
 		project.format = ProjectFormat(mode: .custom, width: 160, height: 90, frameRate: 20)
 		project.media = [source]
@@ -133,12 +133,31 @@ struct FreezeFrameTests {
 		_ = try project.append(asset: source, segments: [trimmed])
 		let track = try #require(project.tracks.first { $0.kind == .video })
 		let request = FreezeFrameRequest(trackID: track.id, clip: track.clips[0], time: time(0.75))
-		let frame = try await request.capture(in: project, sourceURL: movie)
+		let controller = ProjectController(document: ProjectDocument(project: project))
+		try await controller.addFreezeFrame(request, duration: time(1.01))
+		let hold = try #require(controller.project.media.first { $0.embeddedFreezeFramePNG != nil })
+		#expect(controller.project.recordingsFolderBookmark == nil)
+		#expect(hold.originalPath.isEmpty)
+		#expect(hold.projectRelativePath == nil)
+		#expect(!hold.usesExternalMedia)
+		let frame = try #require(hold.embeddedFreezeFramePNG)
 		#expect(try greenComponent(of: frame) > 180)
-		var hold = try await FreezeFrameRequest.storeImage(frame, at: png, duration: time(1.01), frameRate: 20)
-		hold.name = "Freeze Frame"
-		try project.insertFreezeFrame(hold, at: request)
-		let urls = [source.id: movie, hold.id: png]
+
+		let package = try ProjectDocument.packageWrapper(for: controller.project)
+		let framesFolder = try #require(package.fileWrappers?["Freeze Frames"])
+		#expect(framesFolder.fileWrappers?["\(hold.id.uuidString).png"]?.regularFileContents == frame)
+		let originalURL = folder.appendingPathComponent("Original.trimato")
+		try package.write(to: originalURL, options: .atomic, originalContentsURL: nil)
+		let movedFolder = folder.appendingPathComponent("Moved", isDirectory: true)
+		try FileManager.default.createDirectory(at: movedFolder, withIntermediateDirectories: false)
+		let movedURL = movedFolder.appendingPathComponent("Renamed.trimato")
+		try FileManager.default.moveItem(at: originalURL, to: movedURL)
+		project = try ProjectDocument.decodeProject(from: FileWrapper(url: movedURL))
+		#expect(project == controller.project)
+		let reopened = ProjectController(document: ProjectDocument(project: project))
+		let urls = reopened.resolvedMediaURLs()
+		let resolvedHold = try #require(urls[hold.id])
+		#expect(try Data(contentsOf: resolvedHold) == frame)
 		let previewFrame = try await ProjectFrameExporter.png(project: project, mediaURLs: urls, at: time(1.5), captions: false)
 		#expect(try greenComponent(of: previewFrame) > 180)
 		let preview = try await ProjectCompositionBuilder.build(project: project, mediaURLs: urls)

@@ -95,6 +95,9 @@ nonisolated struct MediaAssetRecord: Codable, Hashable, Identifiable, Sendable {
     var recordingPurpose: RecordingPurpose? = nil
     var recordingRelativePath: String? = nil
     var projectRelativePath: String? = nil
+	var embeddedFreezeFramePNG: Data? = nil
+
+	var usesExternalMedia: Bool { generator == nil && embeddedFreezeFramePNG == nil }
 
     var editedDuration: ProjectTime {
         sourceEdit.reduce(.zero) { $0 + $1.duration }

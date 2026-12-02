@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SwiftUI
 
 nonisolated struct FreezeFrameRequest: Identifiable {
@@ -22,13 +23,25 @@ nonisolated struct FreezeFrameRequest: Identifiable {
 		return max(duration, ProjectTime(seconds: min(completeFrames / rate, 86_400)))
 	}
 
-	@concurrent static func storeImage(_ png: Data, at url: URL, duration: ProjectTime, frameRate: Double) async throws -> MediaAssetRecord {
-		try Task.checkCancellation()
-		try png.write(to: url, options: .atomic)
-		var asset = try StillImageRenderer.importRecord(url)
-		asset.duration = imageSourceDuration(for: duration, frameRate: frameRate)
-		asset.sourceEdit = [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))]
-		return asset
+	@concurrent static func imageAsset(_ png: Data, duration: ProjectTime, frameRate: Double) async throws -> MediaAssetRecord {
+		guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+		      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+		      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+		      let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+			throw MediaSourceError.unreadable("Trimato could not read the captured frame. Try adding the freeze frame again.")
+		}
+		return MediaAssetRecord(name: "Freeze Frame", originalPath: "", duration: imageSourceDuration(for: duration, frameRate: frameRate),
+			naturalWidth: width, naturalHeight: height, frameRate: frameRate, hasAudio: false,
+			sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))],
+			playbackMode: .nativePassthrough, image: ImageAppearance(), embeddedFreezeFramePNG: png)
+	}
+
+	static func playbackURL(for asset: MediaAssetRecord, owner: UUID) throws -> URL {
+		guard let png = asset.embeddedFreezeFramePNG else { throw ProjectTimelineError.sourceAssetNotFound }
+		let directory = try TemporaryMediaSession.directory(named: "FreezeFrames")
+		let url = directory.appendingPathComponent("\(owner.uuidString)-\(asset.id.uuidString).png")
+		if !FileManager.default.isReadableFile(atPath: url.path) { try png.write(to: url, options: .atomic) }
+		return url
 	}
 
 	func capture(in project: TrimatoProject, sourceURL: URL) async throws -> Data {

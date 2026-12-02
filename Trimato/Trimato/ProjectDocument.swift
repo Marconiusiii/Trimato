@@ -83,7 +83,17 @@ final class ProjectDocument: ReferenceFileDocument {
            version > TrimatoProject.currentSchemaVersion {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return try JSONDecoder().decode(TrimatoProject.self, from: data)
+		var project = try JSONDecoder().decode(TrimatoProject.self, from: data)
+		if wrapper.isDirectory, let directory = wrapper.fileWrappers?["Freeze Frames"], directory.isDirectory,
+		   let frames = directory.fileWrappers {
+			for index in project.media.indices where project.media[index].image != nil {
+				let name = "\(project.media[index].id.uuidString).png"
+				if let frame = frames[name], frame.isRegularFile {
+					project.media[index].embeddedFreezeFramePNG = frame.regularFileContents
+				}
+			}
+		}
+		return project
     }
 
     func snapshot(contentType: UTType) throws -> TrimatoProject {
@@ -95,10 +105,19 @@ final class ProjectDocument: ReferenceFileDocument {
     }
 
     static func packageWrapper(for project: TrimatoProject) throws -> FileWrapper {
-        let data = try Self.manifestData(for: project)
-        return FileWrapper(directoryWithFileWrappers: [
-            "project.json": FileWrapper(regularFileWithContents: data)
-        ])
+		var manifest = project
+		var frames: [String: FileWrapper] = [:]
+		for index in manifest.media.indices {
+			guard let png = manifest.media[index].embeddedFreezeFramePNG else { continue }
+			frames["\(manifest.media[index].id.uuidString).png"] = FileWrapper(regularFileWithContents: png)
+			manifest.media[index].embeddedFreezeFramePNG = nil
+		}
+		let data = try Self.manifestData(for: manifest)
+		var files = ["project.json": FileWrapper(regularFileWithContents: data)]
+		if !frames.isEmpty {
+			files["Freeze Frames"] = FileWrapper(directoryWithFileWrappers: frames)
+		}
+		return FileWrapper(directoryWithFileWrappers: files)
     }
 
     static func writeNewProject(

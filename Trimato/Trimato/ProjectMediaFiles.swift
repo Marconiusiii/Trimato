@@ -64,7 +64,7 @@ final class ProjectMediaFiles: ObservableObject {
         let folderBookmark = controller.project.recordingsFolderBookmark
         scan = Task { [weak self] in
             let missing = await Task.detached(priority: .utility) {
-                Set(media.filter { $0.generator == nil && MediaFileAccess.resolve($0, folder: folder, folderBookmark: folderBookmark) == nil }.map(\.id))
+				Set(media.filter { $0.usesExternalMedia && MediaFileAccess.resolve($0, folder: folder, folderBookmark: folderBookmark) == nil }.map(\.id))
             }.value
             guard let self else { return }
             scan = nil
@@ -100,7 +100,7 @@ final class ProjectMediaFiles: ObservableObject {
     }
 
     var missingAssets: [MediaAssetRecord] {
-        controller?.project.media.filter { missingIDs.contains($0.id) && $0.generator == nil } ?? []
+		controller?.project.media.filter { missingIDs.contains($0.id) && $0.usesExternalMedia } ?? []
     }
 
     func requestRelink(_ id: UUID) {
@@ -132,7 +132,7 @@ final class ProjectMediaFiles: ObservableObject {
         progress = nil
         operation = Task { [weak self] in
             guard let self else { return }
-            let media = controller.project.media.filter { $0.generator == nil }
+			let media = controller.project.media.filter(\.usesExternalMedia)
             let folder = controller.projectSaveCoordinator?.projectURL?.deletingLastPathComponent()
             let folderBookmark = controller.project.recordingsFolderBookmark
             let unavailable = await Task.detached(priority: .utility) {
@@ -152,7 +152,7 @@ final class ProjectMediaFiles: ObservableObject {
             guard let self, let controller else { return }
             defer { operation = nil }
             do {
-                try await transfer(ids: Set(controller.project.media.filter { $0.generator == nil }.map(\.id)), move: move)
+				try await transfer(ids: Set(controller.project.media.filter(\.usesExternalMedia).map(\.id)), move: move)
                 resultMessage = .init(title: "Consolidation Complete",
                     message: move ? "The project now uses media in its Clips folder. The transferred originals have been removed."
                                   : "The project now uses media in its Clips folder. The originals have been kept.")
@@ -174,6 +174,8 @@ final class ProjectMediaFiles: ObservableObject {
 
     func transfer(ids: Set<UUID>, move: Bool) async throws {
         guard !isBusy, let controller else { throw CancellationError() }
+		let media = controller.project.media.filter { ids.contains($0.id) && $0.usesExternalMedia }
+		guard !media.isEmpty else { return }
         committedTransfer = false
         detail = nil
         operationTitle = "Organizing Media"
@@ -184,7 +186,6 @@ final class ProjectMediaFiles: ObservableObject {
             throw QuitDraftError(message: "Save the project before moving or consolidating its media.")
         }
         let folder = try await controller.projectMediaDirectory(named: "Clips")
-        let media = controller.project.media.filter { ids.contains($0.id) && $0.generator == nil }
         let root = folder.deletingLastPathComponent()
         let sources = await Task.detached(priority: .utility) {
             Dictionary(uniqueKeysWithValues: media.compactMap { asset in

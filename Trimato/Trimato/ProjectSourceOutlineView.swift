@@ -485,10 +485,12 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
                     let folderItem = NSMenuItem(title: "Move Clip", action: nil, keyEquivalent: "")
                     folderItem.submenu = folderMenu
                     menu.addItem(folderItem)
-                    add("Relink Media…", to: menu) {
-                        source.controller.selection = .asset(assetID)
-                        source.controller.relinkSelectedAsset()
-                    }
+					if asset.usesExternalMedia {
+						add("Relink Media…", to: menu) {
+							source.controller.selection = .asset(assetID)
+							source.controller.relinkSelectedAsset()
+						}
+					}
                 }
                 menu.addItem(.separator())
                 add("Delete Media", to: menu) { source.requestDeleteAsset(assetID) }
