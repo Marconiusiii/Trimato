@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import Foundation
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum EditorSelection: Hashable, Sendable {
@@ -119,6 +120,7 @@ final class ProjectController: ObservableObject {
     private var sourceImportFocus: (existingIDs: Set<UUID>, fallback: ProjectSourceItemID)?
     private var importTask: Task<Void, Never>?
     private var projectFilePanel: NSOpenPanel?
+	private var imageSequenceSheetDismissal: AnyCancellable?
 
     func cancelImport() {
         guard canCancelImport else { return }
@@ -305,7 +307,7 @@ final class ProjectController: ObservableObject {
 
     private var choosingMediaFolder = false
 
-    func projectMediaDirectory(named name: String) async throws -> URL {
+    func projectMediaDirectory(named name: String, originatingWindow: NSWindow? = nil) async throws -> URL {
         guard let projectURL = projectSaveCoordinator?.projectURL else {
             throw AudioCaptureError.message("Save the project before adding project media.")
         }
@@ -316,7 +318,7 @@ final class ProjectController: ObservableObject {
         defer { choosingMediaFolder = false }
         let parent = projectURL.deletingLastPathComponent()
         // Capture the initiating window before any suspension or panel presentation.
-        let origin = NSApp.keyWindow ?? projectSaveCoordinator?.attachedWindow
+		let origin = originatingWindow ?? NSApp.keyWindow ?? projectSaveCoordinator?.attachedWindow
         var grantedFolder: URL?
         if let bookmark = project.recordingsFolderBookmark {
             var stale = false
@@ -2388,41 +2390,9 @@ final class ProjectController: ObservableObject {
 		panel.allowedContentTypes = MediaSelection.imageTypes + [.folder]
 		let projectRate = project.format.frameRate ?? 30
 		let defaultRate = (1...240).contains(projectRate) ? projectRate : 30
-		let rateFormat = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
-		let defaultTitle = defaultRate.formatted(rateFormat)
-		let presets = [6.0, 8, 12, 15] + ProjectFormat.standardFrameRates
-		let rates = (presets.filter { $0.formatted(rateFormat) != defaultTitle } + [defaultRate]).sorted()
-		let picker = NSPopUpButton()
-		picker.addItems(withTitles: rates.map { $0.formatted(rateFormat) })
-		picker.selectItem(at: rates.firstIndex(of: defaultRate) ?? 0)
-		let label = NSTextField(labelWithString: "Frames per Second")
-		label.setAccessibilityElement(false)
-		picker.setAccessibilityTitleUIElement(label)
-		let frameRateControls = NSStackView(views: [label, picker])
-		frameRateControls.orientation = .horizontal
-		frameRateControls.spacing = 8
-		let loopCount = NSTextField(string: "1")
-		let integerFormatter = NumberFormatter()
-		integerFormatter.numberStyle = .decimal
-		integerFormatter.allowsFloats = false
-		integerFormatter.usesGroupingSeparator = false
-		integerFormatter.minimum = 1
-		loopCount.formatter = integerFormatter
-		loopCount.objectValue = NSNumber(value: 1)
-		let loopLabel = NSTextField(labelWithString: "Loop Count")
-		loopLabel.setAccessibilityElement(false)
-		loopCount.setAccessibilityTitleUIElement(loopLabel)
-		loopCount.widthAnchor.constraint(equalToConstant: 72).isActive = true
-		let loopControls = NSStackView(views: [loopLabel, loopCount])
-		loopControls.orientation = .horizontal
-		loopControls.spacing = 8
-		let transparency = NSButton(checkboxWithTitle: "Preserve Transparency", target: nil, action: nil)
-		transparency.state = .on
-		let accessory = NSStackView(views: [frameRateControls, loopControls, transparency])
-		accessory.orientation = .vertical
-		accessory.alignment = .leading
-		accessory.spacing = 8
-		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 84)
+		let options = ImageSequenceImportOptions(frameRate: defaultRate)
+		let accessory = NSHostingView(rootView: ImageSequenceImportOptionsView(options: options).editorAppearance())
+		accessory.frame = NSRect(x: 0, y: 0, width: 350, height: max(96, accessory.fittingSize.height))
 		panel.accessoryView = accessory
 		panel.isAccessoryViewDisclosed = true
 		projectFilePanel = panel
@@ -2432,29 +2402,71 @@ final class ProjectController: ObservableObject {
 				self.projectFilePanel = nil
 				return
 			}
-			panel.beginSheetModal(for: parent) { [weak self] response in
-				self?.projectFilePanel = nil
-				let selection = panel.urls
-				let index = picker.indexOfSelectedItem
-				let count = ImageSequenceImporter.loopCount(from: loopCount.currentEditor()?.string ?? loopCount.stringValue)
-				let preserveTransparency = transparency.state == .on
-				panel.orderOut(nil)
-				guard response == .OK, rates.indices.contains(index), !selection.isEmpty else { return }
-				Self.afterCurrentViewUpdate { [weak self] in
+			panel.beginSheetModal(for: parent) { [weak self, weak parent] response in
+				guard let self else { return }
+				guard response == .OK, let parent else { self.projectFilePanel = nil; return }
+				let selection = panel.urls.isEmpty ? panel.url.map { [$0] } ?? [] : panel.urls
+				self.afterImageSequenceSheet(in: parent) { [weak self, weak parent] closed in
 					guard let self else { return }
-					guard let count else {
+					self.projectFilePanel = nil
+					guard closed, let parent, parent.isVisible, self.projectSaveCoordinator?.attachedWindow === parent else { return }
+					guard !selection.isEmpty else {
+						self.presentedError = .init(title: "Could Not Import Image Sequence",
+							message: "Choose the sequence folder or one of its numbered images, then select Import.")
+						return
+					}
+					guard let count = ImageSequenceImporter.loopCount(from: options.loopCount) else {
 						self.presentedError = .init(title: "Invalid Loop Count",
 							message: "Enter a whole number of 1 or more in Loop Count.")
 						return
 					}
-					self.importImageSequence(selection, frameRate: rates[index], loopCount: count,
-						preserveTransparency: preserveTransparency)
+					self.importImageSequence(selection, frameRate: options.frameRate, loopCount: count,
+						preserveTransparency: options.preserveTransparency, from: parent)
 				}
 			}
 		}
 	}
 
-	private func importImageSequence(_ selection: [URL], frameRate: Double, loopCount: Int, preserveTransparency: Bool) {
+	private func afterImageSequenceSheet(in window: NSWindow, completion: @escaping (Bool) -> Void) {
+		guard window.attachedSheet != nil else { Self.afterCurrentViewUpdate { completion(true) }; return }
+		let center = NotificationCenter.default
+		imageSequenceSheetDismissal = center.publisher(for: NSWindow.didEndSheetNotification, object: window)
+			.merge(with: center.publisher(for: NSWindow.willCloseNotification, object: window))
+			.first()
+			.sink { [weak self] event in
+				self?.imageSequenceSheetDismissal = nil
+				Self.afterCurrentViewUpdate { completion(event.name == NSWindow.didEndSheetNotification) }
+			}
+	}
+
+	private func authorizeImageSequenceFolder(_ folder: URL, from parent: NSWindow) async throws -> URL {
+		try Task.checkCancellation()
+		guard parent.isVisible, parent.attachedSheet == nil else { throw CancellationError() }
+		let panel = NSOpenPanel()
+		panel.title = "Choose Image Sequence Folder"
+		panel.message = "Choose \(folder.lastPathComponent) to give Trimato access to the other frames."
+		panel.prompt = "Choose Folder"
+		panel.directoryURL = folder.deletingLastPathComponent()
+		panel.canChooseFiles = false
+		panel.canChooseDirectories = true
+		panel.allowsMultipleSelection = false
+		let selected: URL? = await withTaskCancellationHandler {
+			await withCheckedContinuation { continuation in
+				panel.beginSheetModal(for: parent) { response in
+					let url = response == .OK ? panel.url : nil
+					self.afterImageSequenceSheet(in: parent) { closed in continuation.resume(returning: closed ? url : nil) }
+				}
+			}
+		} onCancel: {
+			Task { @MainActor in panel.cancel(nil) }
+		}
+		try Task.checkCancellation()
+		guard let selected else { throw CancellationError() }
+		return selected
+	}
+
+	private func importImageSequence(_ selection: [URL], frameRate: Double, loopCount: Int,
+									 preserveTransparency: Bool, from parent: NSWindow) {
 		guard canImportImageSequence else { return }
 		guard let projectURL = projectSaveCoordinator?.projectURL else {
 			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
@@ -2473,31 +2485,18 @@ final class ProjectController: ObservableObject {
 				self.importTask = nil
 			}
 			do {
-				let directory = try await self.projectMediaDirectory(named: "Clips")
-				let temporaryMovie = directory.appendingPathComponent(".\(UUID().uuidString).mov")
-				defer { try? FileManager.default.removeItem(at: temporaryMovie) }
+				let sequence: ImageSequenceImporter.Sequence
+				do {
+					sequence = try await ImageSequenceImporter.importSelection(at: selection)
+				} catch ImageSequenceImporter.SelectionError.folderAccessRequired(let folder) {
+					let authorized = try await self.authorizeImageSequenceFolder(folder, from: parent)
+					sequence = try await ImageSequenceImporter.importSelection(at: selection, authorizedFolder: authorized)
+				}
+				let directory = try await self.projectMediaDirectory(named: "Clips", originatingWindow: parent)
 				self.importProgress = 0
 				self.importDetail = "Creating video from images"
-				var record = try await ImageSequenceImporter.render(selection: selection, frameRate: frameRate,
-					loopCount: loopCount, preserveTransparency: preserveTransparency, to: temporaryMovie) { [weak self] progress in
-					self?.importProgress = progress
-				}
-				try Task.checkCancellation()
-				guard self.projectSaveCoordinator?.projectURL == projectURL else {
-					throw MediaFileHandlingError(message: "The project location changed. Import the sequence again.")
-				}
-				record.name = GeneratorSourceNaming.nextName(base: record.name,
-					usedNames: GeneratorSourceNaming.usedNames(in: self.project))
-				var destination = directory.appendingPathComponent(record.name).appendingPathExtension("mov")
-				var suffix = 2
-				while FileManager.default.fileExists(atPath: destination.path) {
-					destination = directory.appendingPathComponent("\(record.name) \(suffix)").appendingPathExtension("mov")
-					suffix += 1
-				}
-				try FileManager.default.moveItem(at: temporaryMovie, to: destination)
-				record.originalPath = destination.path
-				record.projectRelativePath = MediaFileReference.relativePath(for: destination, in: projectURL.deletingLastPathComponent())
-				self.mutateProject(actionName: "Import Image Sequence") { $0.media.append(record) }
+				let record = try await self.storeImageSequence(sequence, frameRate: frameRate, loopCount: loopCount,
+					preserveTransparency: preserveTransparency, in: directory, projectURL: projectURL)
 				self.mediaFiles.refresh()
 				self.announce("Imported \(record.name)")
 			} catch is CancellationError {
@@ -2507,6 +2506,35 @@ final class ProjectController: ObservableObject {
 				self.presentedError = .init(title: "Could Not Import Image Sequence", message: error.localizedDescription)
 			}
 		}
+	}
+
+	func storeImageSequence(_ sequence: ImageSequenceImporter.Sequence, frameRate: Double, loopCount: Int,
+							preserveTransparency: Bool, in directory: URL, projectURL: URL) async throws -> MediaAssetRecord {
+		let temporaryMovie = directory.appendingPathComponent(".\(UUID().uuidString).mov")
+		defer { try? FileManager.default.removeItem(at: temporaryMovie) }
+		var record = try await ImageSequenceImporter.render(sequence, frameRate: frameRate,
+			loopCount: loopCount, preserveTransparency: preserveTransparency, to: temporaryMovie) { [weak self] progress in
+			self?.importProgress = progress
+		}
+		try Task.checkCancellation()
+		guard projectSaveCoordinator?.projectURL == projectURL else {
+			throw MediaFileHandlingError(message: "The project location changed. Import the sequence again.")
+		}
+		record.name = GeneratorSourceNaming.nextName(base: record.name,
+			usedNames: GeneratorSourceNaming.usedNames(in: project))
+		var destination = directory.appendingPathComponent(record.name).appendingPathExtension("mov")
+		var suffix = 2
+		while FileManager.default.fileExists(atPath: destination.path) {
+			destination = directory.appendingPathComponent("\(record.name) \(suffix)").appendingPathExtension("mov")
+			suffix += 1
+		}
+		try FileManager.default.moveItem(at: temporaryMovie, to: destination)
+		record.originalPath = destination.path
+		record.projectRelativePath = MediaFileReference.relativePath(for: destination, in: projectURL.deletingLastPathComponent())
+		record.bookmarkData = try? destination.bookmarkData(options: .withSecurityScope,
+			includingResourceValuesForKeys: [.fileResourceIdentifierKey], relativeTo: nil)
+		mutateProject(actionName: "Import Image Sequence") { $0.media.append(record) }
+		return record
 	}
 
     func importFiles(into folderID: UUID? = nil) {
@@ -3459,6 +3487,43 @@ enum PlacementAction: CaseIterable, Identifiable {
         case .cutawayPrimaryAudio: "Clip inserted on top over primary audio"
         }
     }
+}
+
+@MainActor final class ImageSequenceImportOptions: ObservableObject {
+	let frameRates: [Double]
+	let rateFormat = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
+	@Published var frameRate: Double
+	@Published var loopCount = "1"
+	@Published var preserveTransparency = true
+
+	init(frameRate: Double) {
+		self.frameRate = frameRate
+		let format = rateFormat
+		let defaultTitle = frameRate.formatted(format)
+		let presets = [6.0, 8, 12, 15] + ProjectFormat.standardFrameRates
+		frameRates = (presets.filter { $0.formatted(format) != defaultTitle } + [frameRate]).sorted()
+	}
+}
+
+struct ImageSequenceImportOptionsView: View {
+	@ObservedObject var options: ImageSequenceImportOptions
+
+	var body: some View {
+		Form {
+			Picker("Frames per Second", selection: $options.frameRate) {
+				ForEach(options.frameRates, id: \.self) { rate in
+					Text(rate.formatted(options.rateFormat)).tag(rate)
+				}
+			}
+			.pickerStyle(.menu)
+			TextField("Loop Count", text: $options.loopCount, prompt: Text(""))
+				.frame(maxWidth: 200)
+			Toggle("Preserve Transparency", isOn: $options.preserveTransparency)
+				.toggleStyle(.checkbox)
+		}
+		.formStyle(.columns)
+		.padding(.horizontal)
+	}
 }
 
 extension ProjectController {

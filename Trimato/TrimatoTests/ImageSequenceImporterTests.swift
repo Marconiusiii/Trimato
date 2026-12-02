@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -23,7 +24,7 @@ import UniformTypeIdentifiers
 		let second = try frame("frame10.png", in: root, color: [0, 1, 0, 0.5])
 		let third = try frame("frame11.png", in: root, color: [0, 0, 1, 0])
 		let movie = root.appendingPathComponent("Repeated.mov")
-		let imported = try await ImageSequenceImporter.render(selection: [third, second, first], frameRate: 12,
+		let imported = try await ImageSequenceImporter.render(ImageSequenceImporter.sequence(at: [third, second, first]), frameRate: 12,
 			loopCount: 3, preserveTransparency: true, to: movie)
 		#expect(imported.duration == ProjectTime(seconds: 0.75))
 		let asset = AVURLAsset(url: movie)
@@ -47,8 +48,32 @@ import UniformTypeIdentifiers
 		let projectFolder = root.appendingPathComponent("Project")
 		let clips = projectFolder.appendingPathComponent("Clips")
 		try FileManager.default.createDirectory(at: clips, withIntermediateDirectories: true)
-		let movie = clips.appendingPathComponent("Animation.mov")
-		var record = try await ImageSequenceImporter.render(selection: [source], frameRate: 12, preserveTransparency: false, to: movie)
+		let projectURL = projectFolder.appendingPathComponent("Animation.trimato")
+		let document = ProjectDocument()
+		let controller = ProjectController(document: document)
+		let coordinator = ProjectWindowSaveCoordinator(projectDocument: document)
+		coordinator.autoSaveAllowed = { false }
+		let nativeDocument = NSDocument()
+		nativeDocument.fileURL = projectURL
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+			styleMask: [.titled], backing: .buffered, defer: true)
+		window.isReleasedWhenClosed = false
+		let windowController = NSWindowController(window: window)
+		nativeDocument.addWindowController(windowController)
+		NSDocumentController.shared.addDocument(nativeDocument)
+		defer {
+			nativeDocument.removeWindowController(windowController)
+			NSDocumentController.shared.removeDocument(nativeDocument)
+			window.close()
+		}
+		coordinator.attach(to: window)
+		controller.installSaveCoordinator(coordinator)
+		try #require(coordinator.projectURL == projectURL)
+		let selected = try await ImageSequenceImporter.importSelection(at: [source])
+		let record = try await controller.storeImageSequence(selected, frameRate: 12, loopCount: 1,
+			preserveTransparency: false, in: clips, projectURL: projectURL)
+		#expect(!window.isVisible && !window.isKeyWindow)
+		let movie = URL(fileURLWithPath: record.originalPath)
 		#expect(record.name == "Animation")
 		#expect(record.duration == ProjectTime(seconds: 0.25))
 		#expect(record.mediaKind == .video)
@@ -69,13 +94,11 @@ import UniformTypeIdentifiers
 		#expect(secondRGB[1] > 200 && secondRGB[0] < 25)
 		#expect(thirdRGB.allSatisfy { $0 < 25 })
 
-		record.projectRelativePath = MediaFileReference.relativePath(for: movie, in: projectFolder)
 		#expect(record.projectRelativePath == "Clips/Animation.mov")
-		var project = TrimatoProject()
-		project.media = [record]
+		var project = controller.project
+		#expect(project.media.map(\.id) == [record.id])
 		let id = try project.append(asset: record)
 		let package = try ProjectDocument.packageWrapper(for: project)
-		let projectURL = projectFolder.appendingPathComponent("Animation.trimato")
 		try package.write(to: projectURL, options: .atomic, originalContentsURL: nil)
 		let relocated = root.appendingPathComponent("Relocated")
 		try FileManager.default.moveItem(at: projectFolder, to: relocated)
@@ -85,6 +108,37 @@ import UniformTypeIdentifiers
 		#expect(resolved.lastPathComponent == "Animation.mov")
 		#expect(reopened.timelineClip(id: id)?.duration == record.duration)
 		#expect(FileManager.default.fileExists(atPath: frame2.path))
+	}
+
+	@Test func oneNumberedFrameFindsOnlyItsMatchingSequence() async throws {
+		let root = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: root) }
+		let last = try frame("shot4-010-final.png", in: root, color: [1, 0, 0, 1])
+		let first = try frame("shot4-002-final.png", in: root, color: [0, 1, 0, 1])
+		_ = try frame("shot4-003-draft.png", in: root, color: [0, 0, 1, 1])
+		_ = try frame("shot5-003-final.png", in: root, color: [0, 0, 1, 1])
+		let selection = try await ImageSequenceImporter.importSelection(at: [last])
+		#expect(selection.frames.map(\.lastPathComponent) == [first, last].map(\.lastPathComponent))
+		let authorized = try await ImageSequenceImporter.importSelection(at: [last], authorizedFolder: root)
+		#expect(authorized.frames.map(\.lastPathComponent) == selection.frames.map(\.lastPathComponent))
+		#expect(authorized.accessURLs.contains(root))
+		let wrongFolder = root.appendingPathComponent("Other", isDirectory: true)
+		try FileManager.default.createDirectory(at: wrongFolder, withIntermediateDirectories: false)
+		await #expect(throws: MediaFileHandlingError.self) {
+			try await ImageSequenceImporter.importSelection(at: [last], authorizedFolder: wrongFolder)
+		}
+		try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: first.path)
+		do {
+			_ = try await ImageSequenceImporter.importSelection(at: [last])
+			Issue.record("Unavailable sibling was silently accepted or skipped")
+		} catch ImageSequenceImporter.SelectionError.folderAccessRequired(let folder) {
+			#expect(folder.resolvingSymlinksInPath().path == root.resolvingSymlinksInPath().path)
+		}
+		try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: first.path)
+		let movie = root.appendingPathComponent("Selected.mov")
+		let imported = try await ImageSequenceImporter.render(selection, frameRate: 12, loopCount: 2,
+			preserveTransparency: false, to: movie)
+		#expect(imported.duration == ProjectTime(CMTime(value: 4, timescale: 12)))
 	}
 
 	@Test(arguments: [true, false])
@@ -99,9 +153,9 @@ import UniformTypeIdentifiers
 		try FileManager.default.createDirectory(at: clips, withIntermediateDirectories: false)
 		let foregroundMovie = clips.appendingPathComponent("Overlay.mov")
 		let backgroundMovie = clips.appendingPathComponent("Background.mov")
-		var overlay = try await ImageSequenceImporter.render(selection: foreground, frameRate: 12,
+		var overlay = try await ImageSequenceImporter.render(ImageSequenceImporter.sequence(at: foreground), frameRate: 12,
 			preserveTransparency: preserveTransparency, to: foregroundMovie)
-		var background = try await ImageSequenceImporter.render(selection: [blue], frameRate: 4,
+		var background = try await ImageSequenceImporter.render(ImageSequenceImporter.sequence(at: [blue]), frameRate: 4,
 			preserveTransparency: false, to: backgroundMovie)
 		#expect(overlay.mediaKind == .video && !overlay.hasAudio && overlay.duration == background.duration)
 		if preserveTransparency {
@@ -122,6 +176,7 @@ import UniformTypeIdentifiers
 		let projectURL = root.appendingPathComponent("Composite.trimato")
 		try ProjectDocument.packageWrapper(for: project).write(to: projectURL, options: .atomic, originalContentsURL: nil)
 		let reopened = try ProjectDocument.decodeProject(from: FileWrapper(url: projectURL))
+		try await checkCuttingBoardPreview(of: overlay, in: reopened)
 		let urls = try Dictionary(uniqueKeysWithValues: reopened.media.map { asset in
 			(asset.id, try #require(MediaFileAccess.resolve(asset, folder: root)))
 		})
@@ -145,16 +200,43 @@ import UniformTypeIdentifiers
 		let second = try frame("frame2.png", in: root, width: 80, color: [0, 1, 0, 1])
 		let output = root.appendingPathComponent("sequence.mov")
 		await #expect(throws: MediaFileHandlingError.self) {
-			try await ImageSequenceImporter.render(selection: [first, second], frameRate: 30, preserveTransparency: true, to: output)
+			try await ImageSequenceImporter.render(ImageSequenceImporter.sequence(at: [first, second]), frameRate: 30,
+				preserveTransparency: true, to: output)
 		}
 		#expect(!FileManager.default.fileExists(atPath: output.path))
 		let task = Task {
 			withUnsafeCurrentTask { $0?.cancel() }
-			return try await ImageSequenceImporter.render(selection: [first], frameRate: 30, preserveTransparency: true, to: output)
+			return try await ImageSequenceImporter.render(ImageSequenceImporter.sequence(at: [first]), frameRate: 30,
+				preserveTransparency: true, to: output)
 		}
 		await #expect(throws: CancellationError.self) { try await task.value }
 		#expect(!FileManager.default.fileExists(atPath: output.path))
 		#expect(FileManager.default.fileExists(atPath: first.path) && FileManager.default.fileExists(atPath: second.path))
+	}
+
+	private func checkCuttingBoardPreview(of record: MediaAssetRecord, in project: TrimatoProject) async throws {
+		let controller = ProjectController(document: ProjectDocument(project: project))
+		let selection = EditorSelection.asset(record.id)
+		let saved = try #require(controller.asset(for: selection))
+		let segments = try #require(controller.segments(for: selection))
+		let source = try #require(try await controller.preparedMediaSource(for: saved))
+		let opening = try ClipEditorOpeningConfiguration.make(segments: segments,
+			sourceDuration: saved.duration, restoresSelection: false)
+		let player = VideoPlayerViewModel(announcementHandler: { _ in })
+		defer { player.closeMedia() }
+		player.load(url: source.originalURL, sourceSegments: opening.playbackSegments, preparedSource: source,
+			initialInMarker: opening.inMarker, initialOutMarker: opening.outMarker, audioOnly: false)
+		for _ in 0..<500 where player.isLoadingMedia || player.player.currentItem?.status == .unknown {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(player.mediaOpenErrorMessage == nil)
+		try #require(player.hasMedia && player.hasVideo && player.player.currentItem?.status == .readyToPlay)
+		let item = try #require(player.player.currentItem)
+		let frames = AVAssetImageGenerator(asset: item.asset)
+		frames.videoComposition = item.videoComposition
+		let first = try await frames.image(at: .zero).image
+		let color = try rgb(first)
+		#expect(color[0] > 200 && color[1] < 35 && color[2] < 35)
 	}
 
 	private func alphas(in url: URL) async throws -> [UInt8] {

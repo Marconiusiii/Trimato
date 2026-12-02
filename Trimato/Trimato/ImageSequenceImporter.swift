@@ -3,9 +3,28 @@ import CoreImage
 import Foundation
 
 nonisolated enum ImageSequenceImporter {
-	struct Sequence {
+	struct Sequence: Sendable {
 		let name: String
 		let frames: [URL]
+		let accessURLs: [URL]
+	}
+
+	enum SelectionError: Error {
+		case folderAccessRequired(URL)
+	}
+
+	private struct FramePattern: Equatable {
+		let prefix: String
+		let suffix: String
+		let fileExtension: String
+
+		init?(_ url: URL) {
+			let stem = url.deletingPathExtension().lastPathComponent
+			guard let number = stem.range(of: #"[0-9]+(?=[^0-9]*$)"#, options: .regularExpression) else { return nil }
+			prefix = String(stem[..<number.lowerBound])
+			suffix = String(stem[number.upperBound...])
+			fileExtension = url.pathExtension.lowercased()
+		}
 	}
 
 	static func loopCount(from text: String) -> Int? {
@@ -16,6 +35,8 @@ nonisolated enum ImageSequenceImporter {
 	}
 
 	static func sequence(at urls: [URL]) throws -> Sequence {
+		let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+		defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
 		let directories = try urls.filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
 		let folder = directories.first
 		guard directories.isEmpty || urls.count == 1 else {
@@ -36,24 +57,72 @@ nonisolated enum ImageSequenceImporter {
 		guard !images.isEmpty, folder != nil || images.count == candidates.count else {
 			throw MediaFileHandlingError(message: "Choose JPEG, PNG, or HEIF images for the sequence.")
 		}
-		let frames = images.sorted { first, second in
+		let frames = ordered(images)
+		let name = folder?.lastPathComponent ?? frames[0].deletingPathExtension().lastPathComponent
+		return Sequence(name: name, frames: frames, accessURLs: urls)
+	}
+
+	@concurrent static func importSelection(at urls: [URL], authorizedFolder: URL? = nil) async throws -> Sequence {
+		guard urls.count == 1, let selected = urls.first, MediaSelection.isImage(selected),
+			  let pattern = FramePattern(selected) else { return try sequence(at: urls) }
+		let selectedScope = selected.startAccessingSecurityScopedResource()
+		defer { if selectedScope { selected.stopAccessingSecurityScopedResource() } }
+		guard try selected.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+			return try sequence(at: urls)
+		}
+		let parent = selected.deletingLastPathComponent()
+		let folder = authorizedFolder ?? parent
+		guard folder.resolvingSymlinksInPath().standardizedFileURL.path == parent.resolvingSymlinksInPath().standardizedFileURL.path else {
+			throw MediaFileHandlingError(message: "Choose the folder containing \(selected.lastPathComponent).")
+		}
+		let folderScope = folder.startAccessingSecurityScopedResource()
+		defer { if folderScope { folder.stopAccessingSecurityScopedResource() } }
+		do {
+			let contents = try FileManager.default.contentsOfDirectory(at: folder,
+				includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
+			let frames = try contents.filter { url in
+				try Task.checkCancellation()
+				guard FramePattern(url) == pattern,
+					  try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return false }
+				// Directory listings can be readable even when the sandbox denies the individual files.
+				try FileHandle(forReadingFrom: url).close()
+				return true
+			}
+			guard !frames.isEmpty else {
+				throw MediaFileHandlingError(message: "No matching frames were found. Choose the image sequence folder or select its frames.")
+			}
+			let name = (pattern.prefix + pattern.suffix).trimmingCharacters(in: CharacterSet(charactersIn: " -_."))
+			let accessURLs = authorizedFolder.map { [selected, $0] } ?? [selected]
+			return Sequence(name: name.isEmpty ? folder.lastPathComponent : name, frames: ordered(frames), accessURLs: accessURLs)
+		} catch {
+			if authorizedFolder == nil, permissionDenied(error) { throw SelectionError.folderAccessRequired(parent) }
+			throw error
+		}
+	}
+
+	private static func permissionDenied(_ error: Error) -> Bool {
+		let error = error as NSError
+		if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError { return true }
+		if error.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(error.code) { return true }
+		return (error.userInfo[NSUnderlyingErrorKey] as? Error).map(permissionDenied) ?? false
+	}
+
+	private static func ordered(_ images: [URL]) -> [URL] {
+		images.sorted { first, second in
 			let order = first.lastPathComponent.compare(second.lastPathComponent, options: [.numeric, .caseInsensitive],
 				locale: Locale(identifier: "en_US_POSIX"))
 			return order == .orderedSame ? first.path < second.path : order == .orderedAscending
 		}
-		let name = folder?.lastPathComponent ?? frames[0].deletingPathExtension().lastPathComponent
-		return Sequence(name: name, frames: frames)
 	}
 
-	@concurrent static func render(selection: [URL], frameRate: Double, loopCount: Int = 1, preserveTransparency: Bool, to temporaryMovie: URL,
+	@concurrent static func render(_ sequence: Sequence, frameRate: Double, loopCount: Int = 1, preserveTransparency: Bool, to temporaryMovie: URL,
 								   progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws -> MediaAssetRecord {
 		guard frameRate.isFinite, (1...240).contains(frameRate) else {
 			throw MediaFileHandlingError(message: "Choose a frame rate from 1 to 240 frames per second.")
 		}
 		try Task.checkCancellation()
-		let scoped = selection.filter { $0.startAccessingSecurityScopedResource() }
+		let scoped = sequence.accessURLs.filter { $0.startAccessingSecurityScopedResource() }
 		defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-		let sequence = try sequence(at: selection)
 		let (frameCount, overflow) = sequence.frames.count.multipliedReportingOverflow(by: loopCount)
 		let interval = CMTime(seconds: 1 / frameRate, preferredTimescale: 600_000)
 		guard loopCount > 0, !overflow, Int64(frameCount) <= Int64.max / interval.value else {
@@ -137,12 +206,20 @@ nonisolated enum ImageSequenceImporter {
 			await writer.finishWriting()
 			try Task.checkCancellation()
 			guard writer.status == .completed else { throw writingError(writer) }
-			await progress(1)
+			let movie = AVURLAsset(url: temporaryMovie)
+			guard try await movie.load(.isPlayable),
+				  let picture = try await movie.loadTracks(withMediaType: .video).first,
+				  try await picture.load(.timeRange).duration > .zero else {
+				throw MediaFileHandlingError(message: "The imported movie has no playable video. Try another image sequence.")
+			}
 			let duration = ProjectTime(end)
-			return MediaAssetRecord(name: sequence.name, originalPath: temporaryMovie.path, duration: duration,
+			var record = MediaAssetRecord(name: sequence.name, originalPath: temporaryMovie.path, duration: duration,
 				naturalWidth: width, naturalHeight: height, frameRate: 1 / interval.seconds, hasAudio: false,
 				sourceEdit: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))],
 				playbackMode: .nativePassthrough)
+			record.sourceFingerprint = try MediaCacheManager.sourceFingerprint(for: temporaryMovie)
+			await progress(1)
+			return record
 		} catch {
 			if writer.status == .writing { writer.cancelWriting() }
 			try? FileManager.default.removeItem(at: temporaryMovie)
