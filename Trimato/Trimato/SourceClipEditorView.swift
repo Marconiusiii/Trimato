@@ -46,6 +46,92 @@ struct SourceClipEditorView: View {
         }
     }
 
+	private var clipControls: some View {
+		let layout = commandContext.editsVideo
+			? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+			: AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+		return layout {
+			clipTabs
+				.frame(maxWidth: .infinity)
+			clipActions
+				.frame(maxWidth: .infinity, alignment: .topLeading)
+		}
+		.fixedSize(horizontal: false, vertical: true)
+		.layoutPriority(1)
+	}
+
+	private var clipTabs: some View {
+		TabView(selection: $selectedTab) {
+			ClipMarkerControlsView(viewModel: viewModel)
+				.padding(8).tabItem { Text("Markers") }.tag("Markers")
+			if commandContext.audioSettings != nil {
+				AudioClipControlsView(commandContext: commandContext)
+					.padding(8).tabItem { Text("Audio") }.tag("Audio")
+			}
+			if commandContext.narrationTrack != nil {
+				VStack(alignment: .leading, spacing: 8) {
+					VoiceAdjustmentControls(settings: voiceBinding, controller: controller, work: voiceWork,
+						track: commandContext.narrationTrack, validateTake: commandContext.validateVoice,
+						applyTrack: commandContext.applyVoiceToTrack,
+						beforePlayback: { viewModel.player.pause() })
+					Button(voiceWork.playing ? "Stop playback" : "Play with Primary Audio") {
+						if voiceWork.playing { voiceWork.cancel(); return }
+						viewModel.player.pause()
+						voiceWork.run {
+							let url = try await commandContext.voiceMixedPreview()
+							do { try voiceWork.play(url) }
+							catch { try? FileManager.default.removeItem(at: url); throw error }
+						}
+					}.disabled(voiceWork.busy)
+				}
+				.padding(8).tabItem { Text("Voice") }.tag("Voice")
+			}
+		}
+		.frame(height: selectedTab == "Voice" ? 335 : 170)
+		.padding(.horizontal, 20)
+		.disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
+	}
+
+	private var clipActions: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			VStack(alignment: .leading, spacing: 8) {
+				ClipFiltersView(context: commandContext, beforePlayback: { viewModel.player.pause(); voiceWork.cancel() },
+						focusChanged: { viewModel.effectControlFocused = $0 })
+				if commandContext.isTimelineEntry && currentAsset.generator != nil {
+					Button("Edit Generator…") {
+						viewModel.player.pause()
+						voiceWork.cancel()
+						controller.requestGenerator(editing: editSelection)
+					}.disabled(commandContext.hasUncommittedChanges)
+				}
+			}.padding(.horizontal, 20)
+			if !preparingSource, loadedAssetID == nil {
+				if let sourcePreparationError {
+					Text(sourcePreparationError).padding(.horizontal, 20)
+				}
+				Button("Retry Clip Preparation") { loadIfNeeded() }.padding(.horizontal, 20)
+			}
+			if voiceWork.busy {
+				VStack(alignment: .leading, spacing: 8) {
+					Text("Preparing voice adjustments…")
+					Button("Cancel preparation") { voiceWork.cancel() }
+				}.padding(.horizontal, 20)
+			}
+			previewStatus.padding(.horizontal, 20)
+
+			Text("Export").font(.headline).accessibilityAddTraits(.isHeader)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.padding(.horizontal, 20)
+			ClipExportControlsView(viewModel: viewModel)
+				.padding(.horizontal, 20)
+
+			placementControls
+				.disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
+				.padding(.horizontal, 20)
+				.padding(.bottom, 12)
+		}
+	}
+
     private var editorContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             if controller.mediaFiles.missingIDs.contains(currentAsset.id) {
@@ -61,72 +147,7 @@ struct SourceClipEditorView: View {
                     entryCompleted: finishClipEntry
                 )
 
-                TabView(selection: $selectedTab) {
-                    ClipMarkerControlsView(viewModel: viewModel)
-                        .padding(8).tabItem { Text("Markers") }.tag("Markers")
-                    if commandContext.audioSettings != nil {
-                        AudioClipControlsView(commandContext: commandContext)
-                            .padding(8).tabItem { Text("Audio") }.tag("Audio")
-                    }
-                    if commandContext.narrationTrack != nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            VoiceAdjustmentControls(settings: voiceBinding, controller: controller, work: voiceWork,
-                                track: commandContext.narrationTrack, validateTake: commandContext.validateVoice,
-                                applyTrack: commandContext.applyVoiceToTrack,
-                                beforePlayback: { viewModel.player.pause() })
-                            Button(voiceWork.playing ? "Stop playback" : "Play with Primary Audio") {
-                                if voiceWork.playing { voiceWork.cancel(); return }
-                                viewModel.player.pause()
-                                voiceWork.run {
-                                    let url = try await commandContext.voiceMixedPreview()
-                                    do { try voiceWork.play(url) }
-                                    catch { try? FileManager.default.removeItem(at: url); throw error }
-                                }
-                            }.disabled(voiceWork.busy)
-                        }
-                        .padding(8).tabItem { Text("Voice") }.tag("Voice")
-                    }
-
-                }
-                .frame(height: selectedTab == "Voice" ? 335 : 170)
-                .padding(.horizontal, 20)
-                .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    ClipFiltersView(context: commandContext, beforePlayback: { viewModel.player.pause(); voiceWork.cancel() },
-                            focusChanged: { viewModel.effectControlFocused = $0 })
-                    if commandContext.isTimelineEntry && currentAsset.generator != nil {
-                        Button("Edit Generator…") {
-                            viewModel.player.pause()
-                            voiceWork.cancel()
-                            controller.requestGenerator(editing: editSelection)
-                        }.disabled(commandContext.hasUncommittedChanges)
-                    }
-                }.padding(.horizontal, 20)
-                if !preparingSource, loadedAssetID == nil {
-                    if let sourcePreparationError {
-                        Text(sourcePreparationError).padding(.horizontal, 20)
-                    }
-                    Button("Retry Clip Preparation") { loadIfNeeded() }.padding(.horizontal, 20)
-                }
-                if voiceWork.busy {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Preparing voice adjustments…")
-                        Button("Cancel preparation") { voiceWork.cancel() }
-                    }.padding(.horizontal, 20)
-                }
-                previewStatus.padding(.horizontal, 20)
-
-                Text("Export").font(.headline).accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                ClipExportControlsView(viewModel: viewModel)
-                    .padding(.horizontal, 20)
-
-                placementControls
-                    .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+				clipControls
             }
         }
         .blocksEditingDuringQuit()

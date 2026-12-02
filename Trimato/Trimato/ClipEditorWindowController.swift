@@ -31,6 +31,11 @@ nonisolated enum ClipEditorMediaKind {
 }
 
 nonisolated enum ClipEditorLayout {
+	static func minimumVideoContentHeight(textSize: InterfaceTextSize, hasAudio: Bool) -> CGFloat {
+		let waveformExportHeight: CGFloat = hasAudio ? 32 : 0
+		return 660 + (textSize.scale - 1) * 120 + waveformExportHeight
+	}
+
     static func fitting(_ frame: CGRect, in visibleFrame: CGRect) -> CGRect {
         let width = min(frame.width, visibleFrame.width)
         let height = min(frame.height, visibleFrame.height)
@@ -784,8 +789,13 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
         self.commandContext = commandContext
         commandContext.beginOpening()
         let hostingController = NSHostingController(rootView: rootView.editorAppearance())
+		let videoBoard = commandContext.editsVideo && commandContext.controller.asset(for: commandContext.editSelection)?.image == nil
+		let openingSize = NSSize(width: 900, height: 760)
+		if videoBoard {
+			hostingController.sizingOptions = .minSize
+		}
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
+			contentRect: NSRect(origin: .zero, size: openingSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -796,7 +806,13 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
         window.collectionBehavior.insert(.fullScreenAuxiliary)
         window.isExcludedFromWindowsMenu = false
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 760, height: 620)
+		if videoBoard {
+			let minimum = window.contentMinSize
+			window.setContentSize(NSSize(width: max(openingSize.width, minimum.width),
+				height: max(openingSize.height, minimum.height)))
+		} else {
+			window.minSize = NSSize(width: 760, height: 620)
+		}
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -924,6 +940,7 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private struct ClipEditorWindowView: View {
+	@AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @ObservedObject var controller: ProjectController
     let asset: MediaAssetRecord
     let editSelection: EditorSelection
@@ -959,7 +976,8 @@ private struct ClipEditorWindowView: View {
         ) {
             commandContext.presentedError = nil
         }
-        .frame(minWidth: 740, minHeight: 580)
+		.frame(minWidth: 740, minHeight: asset.image == nil && commandContext.editsVideo
+			? ClipEditorLayout.minimumVideoContentHeight(textSize: textSize, hasAudio: asset.hasAudio) : 580)
     }
 }
 

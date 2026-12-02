@@ -126,6 +126,7 @@ struct ContentView: View {
 				accessibleFrame: true,
 				frameDescription: viewModel.accessibilityTimecodeLabel,
 				frameIdentifier: "trimato.cutting-board.frame",
+				minimumHeight: compact ? 96 : 160,
 				focus: $videoPreviewFocus,
 				focusTarget: .videoFrame
 			) {

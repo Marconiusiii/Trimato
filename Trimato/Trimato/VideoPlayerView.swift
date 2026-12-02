@@ -10,6 +10,7 @@ struct EditorVideoPreview<FocusTarget: Hashable, Status: View>: View {
 	let accessibleFrame: Bool
 	let frameDescription: String
 	var frameIdentifier = "trimato.editor.frame"
+	var minimumHeight: CGFloat = 160
 	let focus: AccessibilityFocusState<FocusTarget?>.Binding
 	let focusTarget: FocusTarget
 	@ViewBuilder let status: () -> Status
@@ -35,7 +36,7 @@ struct EditorVideoPreview<FocusTarget: Hashable, Status: View>: View {
 				.frame(height: 1)
 				.accessibilityHidden(true)
 		}
-		.frame(minWidth: 0, maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+		.frame(minWidth: 0, maxWidth: .infinity, minHeight: minimumHeight, maxHeight: .infinity)
 	}
 }
 
