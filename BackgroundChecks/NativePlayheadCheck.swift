@@ -8,6 +8,7 @@ import SwiftUI
     @Published var style = TimecodeStyle.numeric
     @Published var enabled = true
     @Published var moving = false
+	@Published var announcesValueChanges = true
     @Published var keyboardRequest = false
     var writes = 0
     var timecode: String {
@@ -30,7 +31,8 @@ struct PlayheadHost: View {
             step: 1.0 / 3000, label: "Project playhead", identifier: "check.playhead",
             spokenValue: { fraction in
                 AppPreferences.spokenTimecode(seconds: fraction * 100, frameRate: 30, milliseconds: true, style: state.style)
-            }, feedback: state.feedback, isMoving: { state.moving })
+            }, feedback: state.feedback, isMoving: { state.moving },
+			announcesValueChanges: { state.announcesValueChanges })
             .disabled(!state.enabled)
             .focused($keyboardFocused)
             .accessibilityFocused($voiceOverFocused)
@@ -44,6 +46,14 @@ struct PlayheadHost: View {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         app.finishLaunching()
+		let player = ProjectPlayerViewModel()
+		player.prepare(project: TrimatoProject(), mediaURLs: [:])
+		precondition(!player.announcesPlayheadValueChanges, "Preview preparation enabled timecode announcements")
+		player.stageInsertionPlayhead(.zero, duration: ProjectTime(seconds: 10))
+		precondition(!player.announcesPlayheadValueChanges, "Timeline insertion enabled timecode announcements")
+		player.seek(to: ProjectTime(seconds: 2))
+		precondition(player.announcesPlayheadValueChanges, "Deliberate seek did not restore timecode feedback")
+		print("PASS: preview preparation and timeline insertion are silent; deliberate seek restores feedback")
         for labeled in [false, true] {
         let state = PlayheadState()
         let host = NSHostingView(rootView: PlayheadHost(state: state, labeled: labeled).environment(\.accessibilityEnabled, true))
@@ -123,25 +133,36 @@ struct PlayheadHost: View {
         }
         state.moving = false
         try await settle()
-        precondition(cell.accessibilityValue() == nil, "Stop spoke before settling")
-        try await Task.sleep(for: .milliseconds(300))
         precondition(cell.accessibilityValue() as? String == state.timecode)
         for position in [0.3, 0.4, 0.5] {
             state.fraction = position
             try await settle()
-            precondition(cell.accessibilityValue() == nil, "Jog burst exposed an intermediate value")
+			precondition(cell.accessibilityValue() as? String == state.timecode,
+				"An unfocused playhead did not refresh after a jog")
         }
-        try await Task.sleep(for: .milliseconds(300))
-        precondition(cell.accessibilityValue() as? String == state.timecode, "Final jog position was not exposed")
+		state.announcesValueChanges = false
+		for feedback in [TimecodeFeedback.whenStopped, .onDemand] {
+			state.feedback = feedback
+			for position in [0.1, 0.7] {
+				state.fraction = position
+				try await settle()
+				let expected = feedback == .whenStopped ? state.timecode : nil
+				precondition(cell.accessibilityValue() as? String == expected)
+				precondition(cell.accessibilityValueDescription() == expected)
+				precondition(slider.doubleValue == position && elements().map(ObjectIdentifier.init) == [identity])
+			}
+		}
+		state.announcesValueChanges = true
+		state.feedback = .whenStopped
         state.fraction = 0.6; try await settle()
         state.moving = true; try await settle()
         try await Task.sleep(for: .milliseconds(300))
-        precondition(cell.accessibilityValue() == nil, "Playback did not cancel pending feedback")
+        precondition(cell.accessibilityValue() == nil, "Playback did not clear the stopped value")
         state.moving = false; try await settle()
         state.feedback = .onDemand; try await settle()
         try await Task.sleep(for: .milliseconds(300))
-        precondition(cell.accessibilityValue() == nil, "On Demand did not cancel pending feedback")
-        print("PASS: playback exposes no timecode; stopped and jog bursts settle to one final value; playback and preference changes cancel pending values")
+        precondition(cell.accessibilityValue() == nil, "On Demand did not clear the stopped value")
+		print("PASS: playback exposes no timecode; an unfocused slider refreshes in When Stopped; silent refreshes respect both feedback modes")
         cell.setAccessibilityValue(NSNumber(value: 0.25))
         precondition(state.fraction == 0.25, "Native accessibility setter did not seek")
         try await settle()

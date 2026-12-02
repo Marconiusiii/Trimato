@@ -190,27 +190,31 @@ struct NativePlayheadSlider: NSViewRepresentable {
             let moving = isMoving()
             let fraction = doubleValue
             let formatted = moving ? nil : format(fraction)
+			let shouldAnnounce = announcesValueChanges()
             let changed = lastFraction != fraction || lastFormattedValue != formatted
                 || wasMoving != moving || preferenceChanged
             lastFraction = fraction
             lastFormattedValue = formatted
             wasMoving = moving
-            guard changed else { return }
+			guard changed || (!shouldAnnounce && pendingValue != nil) else { return }
             if !moving {
                 ClipEntryDiagnostics.record("playhead.valueChanged focused=\(isAccessibilityFocused()) \(ClipEntryDiagnostics.window(controlView?.window))")
             }
             cancelPendingValue()
-            settledValue = nil
-            guard feedback == .whenStopped, !moving else { return }
+			guard feedback == .whenStopped, !moving else {
+				settledValue = nil
+				return
+			}
             // A completed seek behind a sheet must expose its value before focus
             // returns. Only defer feedback for an actively focused playhead.
             let focusedForUpdate = isAccessibilityFocused()
                 && controlView?.window?.isKeyWindow == true
                 && controlView?.window?.attachedSheet == nil
-            if initial || preferenceChanged || !focusedForUpdate {
+			if initial || preferenceChanged || !focusedForUpdate || !shouldAnnounce {
                 settledValue = formatted.flatMap { $0.isEmpty ? nil : $0 }
                 return
             }
+			settledValue = nil
             // Delay only the accessible value, never the native slider or seek action.
             pendingValue = Task { @MainActor [weak self] in
                 do {

@@ -323,7 +323,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     private var navigationPoint: (time: ProjectTime, title: String)?
     private var seekRequest: UUID?
     private let announcementHandler: ((String) -> Void)?
-    var announcesPlayheadValueChanges: Bool { navigationPoint == nil }
+	private var suppressesPlayheadValueChanges = false
+	var announcesPlayheadValueChanges: Bool { navigationPoint == nil && !suppressesPlayheadValueChanges }
     private var jklIndex = 0
     private let jklSpeeds: [Float] = [1, 2, 4, 8]
     private var arrowHolding = false
@@ -369,6 +370,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] rate in
                 guard let self else { return }
+				if rate != 0, self.player.rate != 0 { self.suppressesPlayheadValueChanges = false }
                 self.playbackClock.updateMotion(self.isPlayheadMoving)
                 self.isPlaying = rate != 0
                 self.playbackRate = rate
@@ -564,6 +566,9 @@ final class ProjectPlayerViewModel: ObservableObject {
         mediaURLs: [UUID: URL],
         initialTime: ProjectTime
     ) {
+		// Preview rebuilds, including Undo and Redo, may change both the
+		// playhead range and its position. Keep their timecode refresh silent.
+		suppressesPlayheadValueChanges = true
         setMixerLoopEnabled(false)
         navigationPoint = nil
         let presentsFailure = presentsNextPreparationFailure
@@ -1176,6 +1181,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func stageInsertionPlayhead(_ time: ProjectTime, duration: ProjectTime) {
+		suppressesPlayheadValueChanges = true
         pendingInsertionPlayhead = time
         player.pause()
         cancelFrameStepping()
@@ -1370,6 +1376,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     private func stepFrame(forward: Bool, frames: Int = 1) {
         guard canControlPlayback, !arrowHolding else { return }
+		suppressesPlayheadValueChanges = false
         seekRequest = nil
         navigationPoint = nil
         cancelScrub(preservingFrameStepPosition: true)
@@ -1391,6 +1398,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     private func seekPrecisely(to time: ProjectTime, navigationValue: String? = nil, announcement: String? = nil, completion: ((Bool) -> Void)? = nil) {
+		suppressesPlayheadValueChanges = false
         cancelMixerRestart()
         let bounded = min(max(time, playbackStart), playbackEnd)
         let request = UUID()
