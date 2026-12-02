@@ -5,12 +5,10 @@ import AppKit
 @MainActor
 final class UndoAnnouncements: NSObject {
     static let shared = UndoAnnouncements { message in
-		let text = String(message.characters)
 		DispatchQueue.main.async {
 			guard !AudioCaptureSession.suppressesAnnouncements, let app = NSApp else { return }
-			NSAccessibility.post(element: (app.keyWindow as Any?) ?? app,
-				notification: .announcementRequested,
-				userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+			AccessibilityNotification.Announcement(message).post()
+			ClipEntryDiagnostics.record("undo.announcementPosted \(ClipEntryDiagnostics.window(app.keyWindow))")
 		}
     }
 
@@ -66,6 +64,8 @@ final class UndoAnnouncements: NSObject {
 	private nonisolated func complete(_ notification: Notification) {
         guard Thread.isMainThread, let manager = notification.object as? UndoManager else { return }
         MainActor.assumeIsolated {
+			let command = notification.name == .NSUndoManagerDidRedoChange ? "redo" : "undo"
+			ClipEntryDiagnostics.record("undo.completed command=\(command) \(ClipEntryDiagnostics.window(NSApp?.keyWindow))")
 			guard let text = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
 			var message = AttributedString(text)
 			message.accessibilitySpeechAnnouncementPriority = .high
