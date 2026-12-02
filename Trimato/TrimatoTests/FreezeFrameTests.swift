@@ -109,8 +109,8 @@ struct FreezeFrameTests {
 		}
 	}
 
-	@Test(arguments: [true, false])
-	func deletingAnOlderFreezeFrameAlsoDeletesSilence(magnetic: Bool) throws {
+	@Test(arguments: [true, false], [true, false])
+	func deletingAnOlderFreezeFrameAlsoDeletesSilence(magnetic: Bool, fromProjectSource: Bool) throws {
 		let source = asset(name: "Camera", seconds: 3, video: true, audio: true)
 		var project = TrimatoProject()
 		project.media = [source]
@@ -122,7 +122,8 @@ struct FreezeFrameTests {
 		}
 		let video = project.tracks[index]
 		let request = FreezeFrameRequest(trackID: video.id, clip: video.clips[0], time: time(1))
-		let holdID = try project.insertFreezeFrame(still(seconds: 0.5), at: request)
+		let hold = still(seconds: 0.5)
+		let holdID = try project.insertFreezeFrame(hold, at: request)
 		let silenceID = try #require(project.timelineClip(id: holdID)?.linkedClipID)
 		let saved = try ProjectDocument.decodeProject(from: ProjectDocument.packageWrapper(for: project))
 		let controller = ProjectController(document: ProjectDocument(project: saved))
@@ -134,9 +135,14 @@ struct FreezeFrameTests {
 		defer { withExtendedLifetime(observer) {} }
 
 		undo.beginUndoGrouping()
-		controller.deleteTimelineClip(id: holdID, selecting: .project)
+		if fromProjectSource {
+			controller.deleteSourceAsset(hold.id)
+		} else {
+			controller.deleteTimelineClip(id: holdID, selecting: .project)
+		}
 		undo.endUndoGrouping()
 		let after = controller.project
+		#expect((after.asset(id: hold.id) == nil) == fromProjectSource)
 		#expect(after.timelineClip(id: holdID) == nil)
 		#expect(after.timelineClip(id: silenceID) == nil)
 		let clips = try #require(after.track(id: video.id)).sortedClips
@@ -248,7 +254,6 @@ struct FreezeFrameTests {
 		#expect(try await peakAudioSample(in: output, startingAt: "1.1") <= 8)
 		#expect(try await peakAudioSample(in: output, startingAt: "1.9") > 100)
 
-		let holdID = savedHold.id
 		let player = ProjectPlayerViewModel()
 		reopened.installProjectPlayer(player)
 		let undo = UndoManager()
@@ -261,7 +266,7 @@ struct FreezeFrameTests {
 		try #require(!stillFiles.isEmpty)
 
 		undo.beginUndoGrouping()
-		reopened.deleteTimelineClip(id: holdID, selecting: .project)
+		reopened.deleteSourceAsset(hold.id)
 		undo.endUndoGrouping()
 		player.prepare(project: reopened.project, mediaURLs: reopened.resolvedMediaURLs(), initialTime: time(1.5))
 		#expect(player.player.currentItem === originalItem)

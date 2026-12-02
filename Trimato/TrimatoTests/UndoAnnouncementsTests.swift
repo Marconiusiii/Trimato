@@ -11,7 +11,7 @@ struct UndoAnnouncementsTests {
         var edits = [1, 2, 3]
         var messages: [String] = []
         let observer = UndoAnnouncements(manager: manager) { message in
-			#expect(message.accessibilitySpeechAnnouncementPriority == .default)
+			#expect(message.accessibilitySpeechAnnouncementPriority == .high)
             messages.append(String(message.characters))
         }
         defer { withExtendedLifetime(observer) {} }
@@ -41,7 +41,10 @@ struct UndoAnnouncementsTests {
 		manager.groupsByEvent = false
 		controller.installUndoManager(manager)
 		var messages: [String] = []
-		let observer = UndoAnnouncements(manager: manager) { messages.append(String($0.characters)) }
+		let observer = UndoAnnouncements(manager: manager) { message in
+			#expect(message.accessibilitySpeechAnnouncementPriority == .high)
+			messages.append(String(message.characters))
+		}
 		defer { withExtendedLifetime(observer) {} }
 
 		manager.beginUndoGrouping()

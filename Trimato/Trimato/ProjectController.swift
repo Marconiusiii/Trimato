@@ -1840,8 +1840,7 @@ final class ProjectController: ObservableObject {
 
     func deleteTimelineClip(id: UUID, selecting selectionAfterDeletion: EditorSelection) {
 		let asset = project.timelineClip(id: id).flatMap { project.asset(id: $0.assetID) }
-		let isFreezeFrame = asset?.embeddedFreezeFramePNG != nil ||
-			(asset?.image != nil && asset?.projectRelativePath?.hasPrefix("Freeze Frames/") == true)
+		let isFreezeFrame = asset.map(isFreezeFrameSource) ?? false
         do {
 			try mutateProjectThrowing(actionName: isFreezeFrame ? "Delete Freeze Frame" : "Remove from Timeline") {
 				try $0.removeTrackClip(id: id)
@@ -2680,9 +2679,30 @@ final class ProjectController: ObservableObject {
 
     func deleteSourceAsset(_ assetID: UUID) {
         guard let asset = project.asset(id: assetID) else { return }
-        mutateProject(actionName: "Delete Media") { project in
-            project.removeSourceAsset(assetID)
-        }
+		let isFreezeFrame = isFreezeFrameSource(asset)
+		do {
+			try mutateProjectThrowing(actionName: isFreezeFrame ? "Delete Freeze Frame" : "Delete Media") { project in
+				guard isFreezeFrame else {
+					project.removeSourceAsset(assetID)
+					return
+				}
+
+				// Use the same paired video and Silence removal as Timeline Clips.
+				// Rebuilding the legacy timeline here would reflow the remaining clips again.
+				let placements = project.tracks.flatMap(\.sortedClips)
+					.filter { $0.assetID == assetID }.map(\.id)
+				for id in placements {
+					try project.removeTrackClip(id: id)
+				}
+				for index in project.folders.indices {
+					project.folders[index].assetIDs.removeAll { $0 == assetID }
+				}
+				project.media.removeAll { $0.id == assetID }
+			}
+		} catch {
+			announce(error.localizedDescription)
+			return
+		}
         switch selection {
         case .asset(let id) where id == assetID: selection = .project
         case .timelineClip(let id) where project.timelineClip(id: id) == nil: selection = .project
@@ -2696,6 +2716,11 @@ final class ProjectController: ObservableObject {
         }
         announce("\(asset.name) deleted from the project")
     }
+
+	private func isFreezeFrameSource(_ asset: MediaAssetRecord) -> Bool {
+		asset.embeddedFreezeFramePNG != nil ||
+			(asset.image != nil && asset.projectRelativePath?.hasPrefix("Freeze Frames/") == true)
+	}
 
     func updateProjectSettings(name: String, format: ProjectFormat, targetDuration: ProjectTime?) {
         mutateProject(actionName: "Change Project Settings") { project in

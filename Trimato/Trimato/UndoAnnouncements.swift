@@ -10,7 +10,7 @@ final class UndoAnnouncements: NSObject {
 			guard !AudioCaptureSession.suppressesAnnouncements, let app = NSApp else { return }
 			NSAccessibility.post(element: (app.keyWindow as Any?) ?? app,
 				notification: .announcementRequested,
-				userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+				userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
 		}
     }
 
@@ -68,7 +68,7 @@ final class UndoAnnouncements: NSObject {
         MainActor.assumeIsolated {
 			guard let text = pending.removeValue(forKey: ObjectIdentifier(manager)) else { return }
 			var message = AttributedString(text)
-			message.accessibilitySpeechAnnouncementPriority = .default
+			message.accessibilitySpeechAnnouncementPriority = .high
             announce(message)
         }
     }
