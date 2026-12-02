@@ -8,6 +8,13 @@ nonisolated enum ImageSequenceImporter {
 		let frames: [URL]
 	}
 
+	static func loopCount(from text: String) -> Int? {
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, trimmed.unicodeScalars.allSatisfy({ $0.properties.numericType == .decimal }),
+			  let count = Int(trimmed.compactMap(\.wholeNumberValue).map(String.init).joined()), count > 0 else { return nil }
+		return count
+	}
+
 	static func sequence(at urls: [URL]) throws -> Sequence {
 		let directories = try urls.filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
 		let folder = directories.first
@@ -38,7 +45,7 @@ nonisolated enum ImageSequenceImporter {
 		return Sequence(name: name, frames: frames)
 	}
 
-	@concurrent static func render(selection: [URL], frameRate: Double, preserveTransparency: Bool, to temporaryMovie: URL,
+	@concurrent static func render(selection: [URL], frameRate: Double, loopCount: Int = 1, preserveTransparency: Bool, to temporaryMovie: URL,
 								   progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws -> MediaAssetRecord {
 		guard frameRate.isFinite, (1...240).contains(frameRate) else {
 			throw MediaFileHandlingError(message: "Choose a frame rate from 1 to 240 frames per second.")
@@ -47,6 +54,11 @@ nonisolated enum ImageSequenceImporter {
 		let scoped = selection.filter { $0.startAccessingSecurityScopedResource() }
 		defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
 		let sequence = try sequence(at: selection)
+		let (frameCount, overflow) = sequence.frames.count.multipliedReportingOverflow(by: loopCount)
+		let interval = CMTime(seconds: 1 / frameRate, preferredTimescale: 600_000)
+		guard loopCount > 0, !overflow, Int64(frameCount) <= Int64.max / interval.value else {
+			throw MediaFileHandlingError(message: "Choose a whole-number loop count of 1 or more that fits the sequence.")
+		}
 		let first = try decode(sequence.frames[0])
 		let size = first.extent.size
 		guard (2...8192).contains(size.width), (2...8192).contains(size.height) else {
@@ -54,11 +66,15 @@ nonisolated enum ImageSequenceImporter {
 		}
 		let width = Int(size.width) + Int(size.width) % 2
 		let height = Int(size.height) + Int(size.height) % 2
-		let interval = CMTime(seconds: 1 / frameRate, preferredTimescale: 600_000)
 		func time(for index: Int) -> CMTime {
 			CMTime(value: Int64(index) * interval.value, timescale: interval.timescale)
 		}
-		let end = time(for: sequence.frames.count)
+		let end = time(for: frameCount)
+		if loopCount > 1 {
+			try ProjectRenderMediaManager.requireAvailableSpace(in: temporaryMovie.deletingLastPathComponent(),
+				duration: end.seconds, width: width, height: height, hasVideo: true, frameRate: frameRate,
+				hasAlpha: preserveTransparency)
+		}
 		let writer = try AVAssetWriter(outputURL: temporaryMovie, fileType: .mov)
 		let codec: AVVideoCodecType = preserveTransparency ? .proRes4444 : .h264
 		let settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width,
@@ -81,7 +97,9 @@ nonisolated enum ImageSequenceImporter {
 			let context = CIContext(options: [.cacheIntermediates: false])
 			let colorSpace = CGColorSpace(name: CGColorSpace.itur_709)!
 			var lastProgress = ContinuousClock.now
-			for (index, url) in sequence.frames.enumerated() {
+			for index in 0..<frameCount {
+				let frameIndex = index % sequence.frames.count
+				let url = sequence.frames[frameIndex]
 				let deadline = ContinuousClock.now + .seconds(30)
 				while !input.isReadyForMoreMediaData {
 					guard writer.status == .writing, ContinuousClock.now < deadline else { throw writingError(writer) }
@@ -89,7 +107,7 @@ nonisolated enum ImageSequenceImporter {
 				}
 				try Task.checkCancellation()
 				try autoreleasepool {
-					let image = index == 0 ? first : try decode(url)
+					let image = frameIndex == 0 ? first : try decode(url)
 					guard image.extent.size == size else {
 						throw MediaFileHandlingError(message: "\(url.lastPathComponent) has different dimensions. Choose frames that are all the same size.")
 					}
@@ -110,7 +128,7 @@ nonisolated enum ImageSequenceImporter {
 				}
 				if lastProgress.duration(to: .now) >= .milliseconds(200) {
 					lastProgress = .now
-					await progress(0.95 * Double(index + 1) / Double(sequence.frames.count))
+					await progress(0.95 * Double(index + 1) / Double(frameCount))
 				}
 			}
 			try Task.checkCancellation()

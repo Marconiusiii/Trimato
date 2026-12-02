@@ -7,6 +7,32 @@ import UniformTypeIdentifiers
 @testable import Trimato
 
 @MainActor struct ImageSequenceImporterTests {
+	@Test func loopCountAcceptsPositiveWholeNumbers() {
+		#expect(ImageSequenceImporter.loopCount(from: "1") == 1)
+		#expect(ImageSequenceImporter.loopCount(from: " 12 ") == 12)
+		#expect(ImageSequenceImporter.loopCount(from: "٣") == 3)
+		for invalid in ["", "0", "-2", "1.5", "2x", "999999999999999999999"] {
+			#expect(ImageSequenceImporter.loopCount(from: invalid) == nil)
+		}
+	}
+
+	@Test func repeatsFramesAndAlphaAtTheRequestedRate() async throws {
+		let root = try makeDirectory()
+		defer { try? FileManager.default.removeItem(at: root) }
+		let first = try frame("frame2.png", in: root, color: [1, 0, 0, 1])
+		let second = try frame("frame10.png", in: root, color: [0, 1, 0, 0.5])
+		let third = try frame("frame11.png", in: root, color: [0, 0, 1, 0])
+		let movie = root.appendingPathComponent("Repeated.mov")
+		let imported = try await ImageSequenceImporter.render(selection: [third, second, first], frameRate: 12,
+			loopCount: 3, preserveTransparency: true, to: movie)
+		#expect(imported.duration == ProjectTime(seconds: 0.75))
+		let asset = AVURLAsset(url: movie)
+		#expect(ProjectTime(try await asset.load(.duration)) == imported.duration)
+		let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+		#expect(try await track.load(.nominalFrameRate) == 12)
+		#expect(try await alphas(in: movie) == [255, 128, 0, 255, 128, 0, 255, 128, 0])
+	}
+
 	@Test func importsNumericFramesAsOneSilentVideoAndReopens() async throws {
 		let root = try makeDirectory()
 		defer { try? FileManager.default.removeItem(at: root) }

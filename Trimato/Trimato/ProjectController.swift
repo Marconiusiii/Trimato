@@ -2401,13 +2401,28 @@ final class ProjectController: ObservableObject {
 		let frameRateControls = NSStackView(views: [label, picker])
 		frameRateControls.orientation = .horizontal
 		frameRateControls.spacing = 8
+		let loopCount = NSTextField(string: "1")
+		let integerFormatter = NumberFormatter()
+		integerFormatter.numberStyle = .decimal
+		integerFormatter.allowsFloats = false
+		integerFormatter.usesGroupingSeparator = false
+		integerFormatter.minimum = 1
+		loopCount.formatter = integerFormatter
+		loopCount.objectValue = NSNumber(value: 1)
+		let loopLabel = NSTextField(labelWithString: "Loop Count")
+		loopLabel.setAccessibilityElement(false)
+		loopCount.setAccessibilityTitleUIElement(loopLabel)
+		loopCount.widthAnchor.constraint(equalToConstant: 72).isActive = true
+		let loopControls = NSStackView(views: [loopLabel, loopCount])
+		loopControls.orientation = .horizontal
+		loopControls.spacing = 8
 		let transparency = NSButton(checkboxWithTitle: "Preserve Transparency", target: nil, action: nil)
 		transparency.state = .on
-		let accessory = NSStackView(views: [frameRateControls, transparency])
+		let accessory = NSStackView(views: [frameRateControls, loopControls, transparency])
 		accessory.orientation = .vertical
 		accessory.alignment = .leading
 		accessory.spacing = 8
-		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
+		accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 84)
 		panel.accessoryView = accessory
 		panel.isAccessoryViewDisclosed = true
 		projectFilePanel = panel
@@ -2421,17 +2436,25 @@ final class ProjectController: ObservableObject {
 				self?.projectFilePanel = nil
 				let selection = panel.urls
 				let index = picker.indexOfSelectedItem
+				let count = ImageSequenceImporter.loopCount(from: loopCount.currentEditor()?.string ?? loopCount.stringValue)
 				let preserveTransparency = transparency.state == .on
 				panel.orderOut(nil)
 				guard response == .OK, rates.indices.contains(index), !selection.isEmpty else { return }
 				Self.afterCurrentViewUpdate { [weak self] in
-					self?.importImageSequence(selection, frameRate: rates[index], preserveTransparency: preserveTransparency)
+					guard let self else { return }
+					guard let count else {
+						self.presentedError = .init(title: "Invalid Loop Count",
+							message: "Enter a whole number of 1 or more in Loop Count.")
+						return
+					}
+					self.importImageSequence(selection, frameRate: rates[index], loopCount: count,
+						preserveTransparency: preserveTransparency)
 				}
 			}
 		}
 	}
 
-	private func importImageSequence(_ selection: [URL], frameRate: Double, preserveTransparency: Bool) {
+	private func importImageSequence(_ selection: [URL], frameRate: Double, loopCount: Int, preserveTransparency: Bool) {
 		guard canImportImageSequence else { return }
 		guard let projectURL = projectSaveCoordinator?.projectURL else {
 			presentedError = .init(title: "Save Project First", message: "Save the project before importing an image sequence.")
@@ -2456,7 +2479,7 @@ final class ProjectController: ObservableObject {
 				self.importProgress = 0
 				self.importDetail = "Creating video from images"
 				var record = try await ImageSequenceImporter.render(selection: selection, frameRate: frameRate,
-					preserveTransparency: preserveTransparency, to: temporaryMovie) { [weak self] progress in
+					loopCount: loopCount, preserveTransparency: preserveTransparency, to: temporaryMovie) { [weak self] progress in
 					self?.importProgress = progress
 				}
 				try Task.checkCancellation()
