@@ -3052,7 +3052,8 @@ final class ProjectController: ObservableObject {
 		guard project.format == pictureFormat, project.asset(id: source.id) == source else {
 			throw ProjectTimelineError.transitionNotAvailable("The source or project format changed. Add the freeze frame again.")
 		}
-		asset.name = GeneratorSourceNaming.nextName(base: "Freeze Frame", usedNames: GeneratorSourceNaming.usedNames(in: project))
+		let name = "\(request.clip.displayName) (Freeze Frame)"
+		asset.name = GeneratorSourceNaming.nextName(base: name, usedNames: GeneratorSourceNaming.usedNames(in: project))
 		try applyFreezeFrame(asset, at: request)
 	}
 
