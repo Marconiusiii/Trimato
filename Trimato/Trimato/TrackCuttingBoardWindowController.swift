@@ -28,13 +28,10 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
     func open(controller: ProjectController, track: TimelineTrack, selectedIDs: Set<UUID>? = nil, origin: UUID? = nil) -> TrackCuttingBoardWindowController {
         let key = Key(controller: ObjectIdentifier(controller), track: track.id, clips: selectedIDs)
         if let editor = editors[key], editor.session.controller === controller {
-            if let origin { editor.returnClip = origin; editor.returnWindow = controller.projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow }
-            editor.showAndFocus()
+            editor.showAndFocus(origin: origin)
             return editor
         }
         let editor = TrackCuttingBoardWindowController(session: TrackEffectsSession(controller: controller, track: track, selectedIDs: selectedIDs))
-        editor.returnClip = origin
-        editor.returnWindow = controller.projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow
         editors[key] = editor
         editor.onKeyChange = { [weak self, weak editor] active in
             guard let self, let editor else { return }
@@ -46,13 +43,13 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
             if activeEditor === editor { activeEditor = nil }
             if editors[key] === editor { editors[key] = nil }
         }
-        editor.showAndFocus()
+        editor.showAndFocus(origin: origin)
         return editor
     }
 
     func close(for controller: ProjectController) {
         for editor in Array(editors.values) where editor.session.controller === controller {
-            editor.returnClip = nil
+            editor.returnsToProject = false
             editor.window?.close()
         }
     }
@@ -63,8 +60,8 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
 final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDelegate {
     let session: TrackEffectsSession
     let player = ProjectPlayerViewModel()
-    var returnClip: UUID?
-    weak var returnWindow: NSWindow?
+    var returnsToProject = true
+    private(set) var timelineReturn: ToolWindowReturn?
     var onKeyChange: ((Bool) -> Void)?
     var onClose: (() -> Void)?
     private var projectChanges: AnyCancellable?
@@ -117,7 +114,13 @@ final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDeleg
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func showAndFocus() {
+    func showAndFocus(origin: UUID? = nil) {
+        let controller = session.controller
+        if let origin {
+            timelineReturn = ToolWindowReturn(controller: controller, target: .clip(origin), trackID: session.track.id)
+        } else if let projectWindow = controller.projectSaveCoordinator?.attachedWindow, projectWindow.isKeyWindow {
+            timelineReturn = ToolWindowReturn.capture(in: projectWindow, controller: controller)
+        }
         if let window, let screen = window.screen ?? NSScreen.main {
             window.setFrame(ClipEditorLayout.fitting(window.frame, in: screen.visibleFrame), display: false)
         }
@@ -136,21 +139,15 @@ final class TrackCuttingBoardWindowController: NSWindowController, NSWindowDeleg
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { session.controller.mixerUndoManager }
 
     func windowWillClose(_ notification: Notification) {
+        if returnsToProject {
+            ToolWindowReturn.restoreAfterClosing(window, controller: session.controller, origin: timelineReturn)
+        }
         player.scopeKeyboardCommands(to: { false })
         player.stopMixerPlayback()
         player.cancelPreparation()
         projectChanges = nil
         onKeyChange?(false)
         onClose?()
-        if let returnClip, let returnWindow {
-            let controller = session.controller
-            DispatchQueue.main.async { [weak returnWindow] in
-                guard let returnWindow, returnWindow.isVisible else { return }
-                returnWindow.makeKeyAndOrderFront(nil)
-                if controller.project.timelineClip(id: returnClip) != nil { controller.restoreTimelineClipAfterEditing(id: returnClip) }
-                else { controller.requestTimelineListFocusRestore() }
-            }
-        }
         onClose = nil
         onKeyChange = nil
     }

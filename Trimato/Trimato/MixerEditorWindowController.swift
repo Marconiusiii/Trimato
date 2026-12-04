@@ -50,7 +50,7 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
     private var keyboardMonitor: Any?
     private var didArrange = false
     var returnsToProject = true
-    private var timelineReturn: MixerTimelineReturn?
+    private var timelineReturn: ToolWindowReturn?
 
     init(session: MixerSession) {
         self.session = session
@@ -92,8 +92,7 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
 
     func showAndFocus() {
         if let projectWindow = session.controller.projectSaveCoordinator?.attachedWindow, projectWindow.isKeyWindow {
-            timelineReturn = MixerTimelineReturn.capture(controller: session.controller,
-                target: TimelineKeyboardFocus.selection(in: projectWindow, voiceOver: NSWorkspace.shared.isVoiceOverEnabled))
+            timelineReturn = ToolWindowReturn.capture(in: projectWindow, controller: session.controller)
         }
         if let window, let screen = window.screen ?? NSScreen.main {
             window.setFrame(ClipEditorLayout.fitting(window.frame, in: screen.visibleFrame), display: false)
@@ -114,30 +113,18 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
         onKeyChange?(false)
     }
     func windowWillClose(_ notification: Notification) {
+        if returnsToProject {
+            ToolWindowReturn.restoreAfterClosing(window, controller: session.controller, origin: timelineReturn)
+        }
         AuthoringWindowArrangement.shared.release(window)
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
         keyboardMonitor = nil
         onKeyChange?(false)
         onKeyChange = nil
-        let shouldReturn = returnsToProject && window?.isKeyWindow == true && NSApp.isActive
-        let projectWindow = session.controller.projectSaveCoordinator?.attachedWindow
         session.player.endMixerPlayback()
         let completion = onClose
         onClose = nil
         completion?()
-        let timelineReturn = timelineReturn
-        // AppKit removes the closing window before its document becomes key again.
-        Task { @MainActor [weak projectWindow, weak controller = session.controller] in
-            await Task.yield()
-            guard shouldReturn, let projectWindow, let controller,
-                  projectWindow.isVisible, NSApp.isActive,
-                  controller.projectSaveCoordinator?.isResolvingClose != true,
-                  controller.projectSaveCoordinator?.isApplicationTerminating != true,
-                  projectWindow.attachedSheet == nil,
-                  NSApp.keyWindow == nil || NSApp.keyWindow === projectWindow else { return }
-            projectWindow.makeKeyAndOrderFront(nil)
-            timelineReturn?.restore(in: controller)
-        }
     }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -189,34 +176,5 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
         default: return false
         }
         return true
-    }
-}
-
-/// A captured item is independent of the playhead and keyboard responder.
-/// Later workspace navigation supersedes this return destination.
-struct MixerTimelineReturn {
-    let target: TimelineElementSelection
-    let trackID: UUID
-    let navigation: WorkspaceFocusRequest
-
-    @MainActor static func capture(controller: ProjectController, target: TimelineElementSelection?) -> Self? {
-        guard let target, let trackID = controller.activeTimelineTrack?.id else { return nil }
-        return Self(target: target, trackID: trackID, navigation: controller.workspaceNavigation)
-    }
-
-    @MainActor func restore(in controller: ProjectController) {
-        guard controller.workspaceNavigation == navigation,
-              let track = controller.project.track(id: trackID) else { return }
-        let exists: Bool
-        switch target {
-        case .clip(let id): exists = track.clips.contains { $0.id == id }
-        case .caption(let id): exists = track.captionCues.contains { $0.id == id }
-        case .marker(let id): exists = track.markers.contains { $0.id == id }
-        case .transition(let id): exists = controller.project.transitions.contains { $0.id == id }
-        }
-        guard exists else { return }
-        controller.activeTimelineTrackID = trackID
-        controller.focusTimelineElement(target)
-        controller.requestTimelineFocusRestore(to: target)
     }
 }

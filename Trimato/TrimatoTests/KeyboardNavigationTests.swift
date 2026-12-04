@@ -252,10 +252,11 @@ struct KeyboardNavigationTests {
             .first { $0.session.controller === controller })
         defer { editor.close() }
         #expect(editor.window?.title == "Clips Cutting Board")
-        #expect(editor.returnClip == ids[1])
+        #expect(editor.timelineReturn?.target == .clip(ids[1]))
         let preview = try editor.session.previewProject()
         #expect(preview.track(id: track.id)?.sortedClips.map(\.id) == [ids[0], ids[2]])
         #expect(opened.isEmpty)
+        try #require(editor.window?.isKeyWindow == true && NSApp.isActive)
         editor.close()
         for _ in 0..<100 where controller.timelineFocusRestoreTarget != .clip(ids[1]) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(controller.timelineFocusRestoreTarget == .clip(ids[1]))

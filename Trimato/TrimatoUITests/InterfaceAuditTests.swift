@@ -13,6 +13,61 @@ final class InterfaceAuditTests: XCTestCase {
         try await audit(textSize: 200, appearance: "dark", portrait: true)
     }
 
+    func testSettingsBeforeAndAfterClosingProjectTools() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TrimatoWindows-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projectURL = try await InterfaceAuditFixture.make(in: root, portrait: false)
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-autoSaveEnabled", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        try require(app.windows["Trimato"])
+        try await openProject(projectURL)
+        let project = app.windows.matching(NSPredicate(format: "title CONTAINS %@", "Layout Audit")).firstMatch
+        try require(project)
+
+        func openSettings() throws -> XCUIElement {
+            app.typeKey(",", modifierFlags: .command)
+            let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+            try require(settings)
+            return settings
+        }
+
+        func closeKeySettings(_ settings: XCUIElement, after action: String) {
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(settings.waitForNonExistence(timeout: 3), "Settings did not receive Command-W after \(action)")
+            XCTAssertTrue(project.exists, "The project closed after \(action)")
+        }
+
+        closeKeySettings(try openSettings(), after: "opening Settings from the Editor")
+        for tool in ["Mixer", "Track Cutting Board"] {
+            func openTool() throws -> XCUIElement {
+                if tool == "Mixer" {
+                    XCTAssertTrue(choose("Playback", item: "Mixer…", in: app))
+                } else {
+                    XCTAssertTrue(press("Track Actions", in: project))
+                    XCTAssertTrue(press("Open Track in Cutting Board…", in: app))
+                }
+                let window = app.windows.matching(NSPredicate(format: "title CONTAINS %@", tool)).firstMatch
+                try require(window)
+                return window
+            }
+
+            let active = try openTool()
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(active.waitForNonExistence(timeout: 3), "\(tool) did not close as the key window")
+            closeKeySettings(try openSettings(), after: "closing the active \(tool)")
+
+            let background = try openTool()
+            let settings = try openSettings()
+            let closeButton = background.buttons["_XCUI:CloseWindow"]
+            try require(closeButton)
+            closeButton.click()
+            XCTAssertTrue(background.waitForNonExistence(timeout: 3), "The background \(tool) did not close")
+            closeKeySettings(settings, after: "closing the background \(tool)")
+        }
+    }
+
     func testSettingsAtLargestText() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-interfaceTextSize", "200", "-appearance", "dark"]
