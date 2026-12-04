@@ -90,7 +90,10 @@ struct MixerView: View {
         VStack(spacing: 0) {
             controls.fixedSize(horizontal: false, vertical: true)
             Divider()
-            actions.padding(EditorTheme.dialogPadding)
+            actions
+                .padding(.horizontal, EditorTheme.dialogPadding)
+                .padding(.vertical, EditorTheme.sectionSpacing)
+                .background(EditorTheme.raisedSurface)
         }
         .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
         .background(EditorTheme.controlSurface)
@@ -109,11 +112,11 @@ struct MixerView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Mixer").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: EditorTheme.sectionSpacing) {
+            Text("Mixer").editorFont(.title2, weight: .semibold).accessibilityAddTraits(.isHeader)
             MixerPlaybackControls(player: player, play: session.togglePlayback)
             Divider()
-            Text("Track controls").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Track controls").editorFont(.headline).accessibilityAddTraits(.isHeader)
             Picker("Audio track", selection: $session.selectedID) {
                 ForEach(session.tracks) { Text($0.name).tag(Optional($0.id)) }
             }
@@ -328,11 +331,11 @@ private struct MixerPlaybackControls: View {
                 Button { player.toggleTimecodeDisplay() } label: {
                     VStack(spacing: 2) {
                         ProjectLiveTimecode(clock: player.playbackClock, showingFrames: presentation.state.showingFrames)
-                            .font(.system(.title, design: .monospaced).weight(.semibold))
+                            .editorFont(.title3, design: .monospaced, weight: .semibold)
                             .monospacedDigit()
                             .foregroundStyle(EditorTheme.accent(for: accentChoice))
                         Text(presentation.state.showingFrames ? "Frames" : "Timecode")
-                            .font(.system(.caption, design: .monospaced))
+                            .editorFont(.caption1, design: .monospaced)
                             .foregroundStyle(EditorTheme.secondaryText)
                     }
                     .frame(maxWidth: .infinity)

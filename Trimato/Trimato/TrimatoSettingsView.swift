@@ -268,7 +268,8 @@ struct SettingsHelpPage<Content: View>: View {
                 Spacer()
                 ContextualHelpButton(topic: topic)
             }
-            .padding(20)
+            .padding(.horizontal, EditorTheme.dialogPadding)
+            .padding(.vertical, EditorTheme.sectionSpacing)
         }
     }
 }

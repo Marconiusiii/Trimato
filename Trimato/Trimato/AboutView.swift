@@ -16,7 +16,7 @@ struct AboutView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: EditorTheme.sectionSpacing) {
             Image("TrimatoBrand")
                 .resizable()
                 .scaledToFit()
@@ -24,7 +24,7 @@ struct AboutView: View {
                 .accessibilityHidden(true)
 
             Text("Trimato")
-                .font(.largeTitle.weight(.semibold))
+                .editorFont(.largeTitle, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
 
             Text(AboutInformation.versionText())
@@ -46,8 +46,8 @@ struct AboutView: View {
                 openWindow(id: "ffmpeg-license")
             }
         }
-        .frame(width: 420)
-        .padding(28)
+        .frame(minWidth: 420, idealWidth: 460)
+        .padding(EditorTheme.dialogPadding)
         .editorAppearance()
         .background(EditorTheme.controlSurface)
     }

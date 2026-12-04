@@ -251,18 +251,20 @@ struct ProjectInfoView: View {
     @AccessibilityFocusState private var focusedRowID: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: EditorTheme.sectionSpacing) {
             Text(snapshot.title)
-                .font(.headline)
+                .editorFont(.title2, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
+            Divider()
             ForEach(snapshot.rows) { row in
                 Text("\(row.label): \(row.displayValue(milliseconds: showMilliseconds))")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityFocused($focusedRowID, equals: row.id)
             }
         }
-        .padding(24)
+        .padding(EditorTheme.dialogPadding)
         .frame(width: 440)
+        .editorAppearance()
         .navigationTitle(snapshot.title)
         .task {
             await Task.yield()

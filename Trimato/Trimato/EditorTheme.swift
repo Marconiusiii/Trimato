@@ -39,6 +39,8 @@ enum EditorTheme {
     static let dialogTitle = Font.title2.weight(.semibold)
     static let dialogPadding: CGFloat = 20
     static let actionSpacing: CGFloat = 12
+    static let paneInset: CGFloat = 12
+    static let sectionSpacing: CGFloat = 12
 }
 
 private struct EditorAppearance: ViewModifier {

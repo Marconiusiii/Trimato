@@ -477,14 +477,14 @@ struct ProjectViewerView: View {
     var body: some View {
         VStack(spacing: 0) {
             Text("Editor")
-                .editorFont(.headline)
+                .editorFont(.headline, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityLinkedGroup(id: "workspace-panes", in: workspacePaneLinks)
                 .accessibilityIdentifier("trimato.editor.heading")
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, EditorTheme.paneInset)
                 .padding(.vertical, 6)
-                .background(EditorTheme.controlSurface)
+                .background(EditorTheme.raisedSurface)
                 .focusable(!viewModel.canControlPlayback || controller.recordingSession != nil)
                 .focused($paneCommandKeyboardTarget, equals: .heading)
                 .accessibilityFocused($focusedAccessibilityTarget, equals: .heading)
@@ -748,7 +748,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             }
 
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, EditorTheme.paneInset)
         .padding(.top, 6)
         .padding(.bottom, 8)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
@@ -770,8 +770,9 @@ private struct ProjectPlaybackControlsPresentation: View {
         }
     }
 
-    private var detailsBesideEachOther: Bool { controlsWidth >= 760 * textSize.scale }
-    private var detailWidth: CGFloat { detailsBesideEachOther ? (controlsWidth - 24) / 2 : controlsWidth - 16 }
+    private var detailsBesideEachOther: Bool { detailContentWidth >= 744 * textSize.scale }
+    private var detailContentWidth: CGFloat { max(0, controlsWidth - 2 * EditorTheme.paneInset) }
+    private var detailWidth: CGFloat { detailsBesideEachOther ? (detailContentWidth - 8) / 2 : detailContentWidth }
     private var detailLayout: AnyLayout {
         detailsBesideEachOther ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             : AnyLayout(VStackLayout(spacing: 6))
@@ -905,7 +906,7 @@ private struct ProjectPlaybackControlsPresentation: View {
         } label: {
             VStack(spacing: 2) {
                 ProjectLiveTimecode(clock: viewModel.playbackClock, showingFrames: viewModel.showingFrames)
-                    .editorFont(.headline, design: .monospaced, weight: .semibold)
+                    .editorFont(.title3, design: .monospaced, weight: .semibold)
                     .monospacedDigit()
                     .foregroundStyle(EditorTheme.accent(for: accentChoice))
                 Text(viewModel.showingFrames ? "Frames" : "Timecode")
@@ -944,7 +945,8 @@ private struct ProjectPlaybackControlsPresentation: View {
                 Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
                     .editorFont(.body)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
+            .tint(EditorTheme.controlAccent(for: accentChoice))
             .accessibilityLabel(viewModel.isPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("trimato.editor.play-pause")
             .accessibilityFocused(focusedAccessibilityTarget, equals: .playPause)
@@ -963,7 +965,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             .accessibilityIdentifier("trimato.editor.step-forward")
             .accessibilityFocused(focusedAccessibilityTarget, equals: .stepForward)
         }
-        .foregroundStyle(EditorTheme.accent(for: accentChoice))
+        .tint(EditorTheme.accent(for: accentChoice))
     }
 }
 

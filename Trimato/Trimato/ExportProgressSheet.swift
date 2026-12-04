@@ -8,9 +8,9 @@ struct ExportProgressSheet: View {
     @AccessibilityFocusState private var progressFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: EditorTheme.sectionSpacing) {
             Text(title)
-                .font(.title2.weight(.semibold))
+                .editorFont(.title2, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
 
             if let progress {
@@ -25,6 +25,7 @@ struct ExportProgressSheet: View {
                     .accessibilityFocused($progressFocused)
             }
 
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel Export", role: .cancel, action: cancel)
@@ -32,7 +33,8 @@ struct ExportProgressSheet: View {
             }
         }
         .frame(width: 420)
-        .padding(24)
+        .padding(EditorTheme.dialogPadding)
+        .editorAppearance()
         .interactiveDismissDisabled()
         .task {
             progressFocused = true

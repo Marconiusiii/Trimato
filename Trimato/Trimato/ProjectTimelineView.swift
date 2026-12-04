@@ -93,13 +93,13 @@ struct ProjectTimelineView: View {
     var body: some View {
         VStack(spacing: 0) {
             Text("Timeline")
-                .editorFont(.headline)
+                .editorFont(.headline, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityLinkedGroup(id: "workspace-panes", in: workspacePaneLinks)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, EditorTheme.paneInset)
                 .padding(.vertical, 6)
-                .background(EditorTheme.controlSurface)
+                .background(EditorTheme.raisedSurface)
             Divider()
             trackControlsLayout {
                 Picker("Track", selection: activeTrackBinding) {

@@ -11,12 +11,13 @@ struct CuttingBoardLayout<Preview: View, Controls: View>: View {
         VStack(spacing: 0) {
             if let heading {
                 Text(heading)
-                    .editorFont(.title2)
+                    .editorFont(.title2, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
-                    .background(EditorTheme.controlSurface)
+                    .background(EditorTheme.raisedSurface)
+                Divider()
             }
             preview()
             controls().fixedSize(horizontal: false, vertical: true)
@@ -67,7 +68,8 @@ struct CuttingBoardPlaybackControls: View {
                             .font(.system(size: 22, weight: .semibold))
                             .frame(width: 32, height: 24)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
+                    .tint(EditorTheme.controlAccent(for: accentChoice))
                     .disabled(!enabled)
                     .accessibilityLabel(waitingForPreview ? "Cancel pending playback" : isPlaying ? "Pause" : "Play")
 
@@ -85,7 +87,7 @@ struct CuttingBoardPlaybackControls: View {
                     .disabled(!enabled)
                     .accessibilityLabel("Step forward one frame")
                 }
-                .foregroundStyle(EditorTheme.accent(for: accentChoice))
+                .tint(EditorTheme.accent(for: accentChoice))
                 .disabled(!enabled)
                 .padding(.bottom, 8)
                 if showsRangeControl {

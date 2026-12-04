@@ -83,7 +83,7 @@ struct MediaCacheSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Media cache storage")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
@@ -100,7 +100,7 @@ struct MediaCacheSettingsView: View {
             }
 
             Text("Manage media cache")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
@@ -117,7 +117,7 @@ struct MediaCacheSettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(20)
+        .padding(EditorTheme.dialogPadding)
         .operationProgress(model.isWorking || model.isRefreshing ? OperationProgress(
             title: model.isWorking ? "Clearing media cache" : "Refreshing storage usage"
         ) : nil, outcome: model.errorMessage == nil ? .completed : .failed)

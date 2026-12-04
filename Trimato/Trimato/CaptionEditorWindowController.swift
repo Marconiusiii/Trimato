@@ -202,7 +202,10 @@ struct CaptionEditorView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Divider()
-            actions.padding(EditorTheme.dialogPadding)
+            actions
+                .padding(.horizontal, EditorTheme.dialogPadding)
+                .padding(.vertical, EditorTheme.sectionSpacing)
+                .background(EditorTheme.raisedSurface)
         }
         .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -215,10 +218,11 @@ struct CaptionEditorView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("In Time: \(ProjectTimecodeFormatter.string(session.range.start, milliseconds: showMilliseconds))")
-                    .monospacedDigit()
                 Text("Out Time: \(ProjectTimecodeFormatter.string(session.range.end, milliseconds: showMilliseconds))")
-                    .monospacedDigit()
             }
+            .editorFont(.body, design: .monospaced)
+            .monospacedDigit()
+            .foregroundStyle(EditorTheme.secondaryText)
 
             TextEditor(text: $session.text)
                 .editorFont(.body)

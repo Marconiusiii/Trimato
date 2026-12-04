@@ -53,7 +53,7 @@ struct ProjectLauncherView: View {
     }
 
     private var welcome: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: EditorTheme.sectionSpacing) {
             Image("TrimatoBrand")
                 .resizable()
                 .scaledToFit()
@@ -61,11 +61,11 @@ struct ProjectLauncherView: View {
                 .accessibilityHidden(true)
 
             Text("Welcome to Trimato")
-                .font(.largeTitle.weight(.semibold))
+                .editorFont(.largeTitle, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
 
             Text("Create a project or continue editing.")
-                .font(.title3)
+                .editorFont(.title3)
                 .foregroundStyle(EditorTheme.secondaryText)
                 .accessibilityHidden(true)
         }
@@ -95,7 +95,7 @@ struct ProjectLauncherView: View {
     private var recentProjectGroup: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Recent Projects")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
 
             GroupBox {
@@ -116,7 +116,7 @@ struct ProjectLauncherView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4)
+                .padding(.vertical, 4)
             }
         }
         .frame(maxWidth: .infinity)

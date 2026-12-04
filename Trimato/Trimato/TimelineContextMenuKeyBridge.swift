@@ -833,8 +833,12 @@ struct TimelineNativeButton: View {
                 HStack {
                     if model.sourceMissing { Image(systemName: "exclamationmark.triangle.fill") }
                     VStack(alignment: .leading) {
-                        Text(model.title)
-                        if let subtitle = model.subtitle { Text(subtitle).editorFont(.caption1) }
+                        Text(model.title).fontWeight(model.isSelected ? .semibold : .regular)
+                        if let subtitle = model.subtitle {
+                            Text(subtitle)
+                                .editorFont(.caption1)
+                                .foregroundStyle(EditorTheme.secondaryText)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -843,7 +847,8 @@ struct TimelineNativeButton: View {
             .buttonStyle(.bordered)
             .editorAppearance()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(model.isSelected ? EditorTheme.selection(for: accentChoice) : EditorTheme.raisedSurface)
+            .background(model.isSelected ? EditorTheme.selection(for: accentChoice) : EditorTheme.raisedSurface,
+                        in: RoundedRectangle(cornerRadius: 6))
             .overlay {
                 RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(model.isSelected || model.isPickedUp || model.isTransition

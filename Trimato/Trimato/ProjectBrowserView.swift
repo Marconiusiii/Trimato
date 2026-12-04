@@ -84,13 +84,13 @@ struct ProjectBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             Text("Project")
-                .editorFont(.headline)
+                .editorFont(.headline, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityLinkedGroup(id: "workspace-panes", in: workspacePaneLinks)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, EditorTheme.paneInset)
                 .padding(.vertical, 6)
-                .background(EditorTheme.controlSurface)
+                .background(EditorTheme.raisedSurface)
 
             Divider()
 
@@ -98,7 +98,8 @@ struct ProjectBrowserView: View {
                 sourceImportControls
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(8)
+            .padding(.horizontal, EditorTheme.paneInset)
+            .padding(.vertical, 8)
             .background(.bar)
 
             Divider()
@@ -121,7 +122,8 @@ struct ProjectBrowserView: View {
                     .disabled(!hasSourceActions)
                 Spacer()
             }
-            .padding(8)
+            .padding(.horizontal, EditorTheme.paneInset)
+            .padding(.vertical, 8)
             .background(.bar)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }

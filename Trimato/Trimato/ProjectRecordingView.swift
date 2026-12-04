@@ -446,7 +446,10 @@ struct ProjectRecordingView: View {
             form
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Divider()
-            actions.padding(EditorTheme.dialogPadding)
+            actions
+                .padding(.horizontal, EditorTheme.dialogPadding)
+                .padding(.vertical, EditorTheme.sectionSpacing)
+                .background(EditorTheme.raisedSurface)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -567,7 +570,9 @@ struct ProjectRecordingView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(session.purpose.toolTitle).editorFont(.title2, weight: .semibold).accessibilityAddTraits(.isHeader)
             Text("Project time: \(AppPreferences.passiveTimecode(seconds: session.position, precision: precisionTimecode))")
+                .editorFont(.body, design: .monospaced)
                 .monospacedDigit()
+                .foregroundStyle(EditorTheme.secondaryText)
             HStack {
                 Button(session.isDescriber
                     ? (session.playingProjectPreview ? "Stop Playback" : "Play from In to Out")
