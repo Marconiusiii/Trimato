@@ -9,6 +9,7 @@ struct ContentView: View {
     @ObservedObject private var viewModel: VideoPlayerViewModel
     private let editorHeading: String?
     private let compact: Bool
+    private let portraitPreview: Bool
     private let isPreparingSource: Bool
     private let isPreparingClipPreview: Bool
     private let entryCompleted: () -> Void
@@ -26,6 +27,7 @@ struct ContentView: View {
         viewModel: VideoPlayerViewModel,
         editorHeading: String? = nil,
         compact: Bool = false,
+        portraitPreview: Bool = false,
         isPreparingSource: Bool = false,
         isPreparingClipPreview: Bool = false,
         entryCompleted: @escaping () -> Void = {}
@@ -33,13 +35,15 @@ struct ContentView: View {
         self.viewModel = viewModel
         self.editorHeading = editorHeading
         self.compact = compact
+        self.portraitPreview = portraitPreview
         self.isPreparingSource = isPreparingSource
         self.isPreparingClipPreview = isPreparingClipPreview
         self.entryCompleted = entryCompleted
     }
 
     var body: some View {
-        CuttingBoardLayout(heading: editorHeading, compact: compact) {
+        CuttingBoardLayout(heading: editorHeading, compact: compact,
+                           portraitPreview: portraitPreview && viewModel.hasVideo) {
             videoArea
         } controls: {
             controlsArea
@@ -126,7 +130,7 @@ struct ContentView: View {
 				accessibleFrame: true,
 				frameDescription: viewModel.accessibilityTimecodeLabel,
 				frameIdentifier: "trimato.cutting-board.frame",
-				minimumHeight: compact ? 96 : 160,
+				minimumHeight: portraitPreview ? 180 : compact ? 96 : 160,
 				focus: $videoPreviewFocus,
 				focusTarget: .videoFrame
 			) {
@@ -180,7 +184,7 @@ struct ContentView: View {
 
             clipTimecode
             playbackControls
-            Button("Trim Silences…") { showingSilenceTrim = true }
+            Button { showingSilenceTrim = true } label: { Text("Trim Silences…").editorFont(.body) }
                 .disabled(!viewModel.canTrimSilences)
             if !compact { ClipMarkerControlsView(viewModel: viewModel) }
         }
@@ -232,18 +236,23 @@ struct ContentView: View {
 
 struct ClipExportControlsView: View {
     @ObservedObject var viewModel: VideoPlayerViewModel
+    var leadingAligned = false
 
     var body: some View {
-        VStack(spacing: 6) {
-            Button("Export Clip\u{2026}") {
+        VStack(alignment: leadingAligned ? .leading : .center, spacing: 6) {
+            Button {
                 viewModel.exportTrimmedClip()
+            } label: {
+                Text("Export Clip\u{2026}").editorFont(.body)
             }
             .buttonStyle(.borderedProminent)
             .editorPrimaryAction()
             .disabled(!viewModel.canExport)
 
             if viewModel.showsWaveformExport {
-                Button("Export Waveform Image\u{2026}", action: viewModel.exportWaveformImage)
+                Button(action: viewModel.exportWaveformImage) {
+                    Text("Export Waveform Image\u{2026}").editorFont(.body)
+                }
                     .disabled(!viewModel.canExportWaveform)
             }
 
@@ -253,7 +262,7 @@ struct ClipExportControlsView: View {
                     .foregroundStyle(EditorTheme.secondaryText)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: leadingAligned ? .leading : .center)
     }
 }
 
@@ -266,7 +275,7 @@ struct ClipMarkerControlsView: View {
             enabled: viewModel.hasMedia && !viewModel.isExporting && !viewModel.isApplyingEdit,
             identifier: "trimato.clip-editor.markers", markIn: viewModel.markIn, markOut: viewModel.markOut,
             clearIn: viewModel.clearIn, clearOut: viewModel.clearOut) {
-                Button("Delete Selection", action: viewModel.deleteSelection)
+                Button(action: viewModel.deleteSelection) { Text("Delete Selection").editorFont(.body) }
                     .fixedSize().disabled(!viewModel.canDeleteSelection)
             }
     }

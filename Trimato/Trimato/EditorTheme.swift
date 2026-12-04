@@ -3,6 +3,10 @@ import AppKit
 
 /// Use the actual marker labels and time strings when deciding whether a row fits.
 enum EditorControlLayout {
+    static func playbackWidth(textSize: InterfaceTextSize) -> CGFloat {
+        180 + 72 * textSize.scale
+    }
+
     static func markerRowWidth(inValue: String, outValue: String, textSize: InterfaceTextSize) -> CGFloat {
         let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize * textSize.scale)
         let rows = [["Mark In", "In: \(inValue)", "Clear In"],

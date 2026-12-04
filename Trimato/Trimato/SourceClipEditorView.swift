@@ -34,6 +34,20 @@ struct SourceClipEditorView: View {
     @StateObject private var voiceWork = VoiceAdjustmentWork()
     @State private var selectedTab = "Markers"
     @State private var newTrackKind: NewTrackSourceKind?
+    @State private var markersContentHeight: CGFloat = 0
+
+    private var portraitPreview: Bool {
+        guard let width = currentAsset.naturalWidth, let height = currentAsset.naturalHeight else { return false }
+        return height > width
+    }
+
+    private var clipTabsHeight: CGFloat {
+        switch selectedTab {
+        case "Markers": max(170, markersContentHeight + 36)
+        case "Voice": 335
+        default: 170
+        }
+    }
 
     var body: some View {
         editorContent
@@ -63,7 +77,10 @@ struct SourceClipEditorView: View {
 	private var clipTabs: some View {
 		TabView(selection: $selectedTab) {
 			ClipMarkerControlsView(viewModel: viewModel)
-				.padding(8).tabItem { Text("Markers") }.tag("Markers")
+				.padding(8)
+				.fixedSize(horizontal: false, vertical: true)
+				.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { markersContentHeight = $0 }
+				.tabItem { Text("Markers") }.tag("Markers")
 			if commandContext.audioSettings != nil {
 				AudioClipControlsView(commandContext: commandContext)
 					.padding(8).tabItem { Text("Audio") }.tag("Audio")
@@ -87,7 +104,7 @@ struct SourceClipEditorView: View {
 				.padding(8).tabItem { Text("Voice") }.tag("Voice")
 			}
 		}
-		.frame(height: selectedTab == "Voice" ? 335 : 170)
+		.frame(height: clipTabsHeight)
 		.padding(.horizontal, 20)
 		.disabled(viewModel.isExporting || viewModel.isPresentingExportPanel)
 	}
@@ -119,10 +136,10 @@ struct SourceClipEditorView: View {
 			}
 			previewStatus.padding(.horizontal, 20)
 
-			Text("Export").font(.headline).accessibilityAddTraits(.isHeader)
+			Text("Export").editorFont(.headline).accessibilityAddTraits(.isHeader)
 				.frame(maxWidth: .infinity, alignment: .leading)
 				.padding(.horizontal, 20)
-			ClipExportControlsView(viewModel: viewModel)
+			ClipExportControlsView(viewModel: viewModel, leadingAligned: true)
 				.padding(.horizontal, 20)
 
 			placementControls
@@ -142,6 +159,7 @@ struct SourceClipEditorView: View {
                     viewModel: viewModel,
                     editorHeading: ClipEditorMediaKind.name(hasVideo: commandContext.editsVideo),
                     compact: true,
+                    portraitPreview: portraitPreview,
                     isPreparingSource: preparingSource || preparationHandoffPending,
                     isPreparingClipPreview: !entryPlaybackReady && !previewNeedsRecovery,
                     entryCompleted: finishClipEntry

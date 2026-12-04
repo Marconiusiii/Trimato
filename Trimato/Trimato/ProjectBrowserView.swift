@@ -213,11 +213,11 @@ struct ProjectBrowserView: View {
 
     @ViewBuilder
     private var sourceImportControls: some View {
-        Button("Import Files\u{2026}") { controller.importFiles() }
+        Button { controller.importFiles() } label: { Text("Import Files\u{2026}").editorFont(.body) }
             .focused($importFilesHasKeyboardFocus)
-		Button("Import Image Sequence…") { controller.chooseImageSequence() }
+		Button { controller.chooseImageSequence() } label: { Text("Import Image Sequence…").editorFont(.body) }
 			.disabled(!controller.canImportImageSequence)
-        Button("New Folder") { showingNewFolder = true }
+        Button { showingNewFolder = true } label: { Text("New Folder").editorFont(.body) }
     }
 
     private func enterInitialImportControl() {

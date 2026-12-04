@@ -136,7 +136,7 @@ struct ProjectTimelineView: View {
                     .disabled(track.role != .additional)
                     .focused($magneticKeyboardFocused)
                 }
-                Menu("Track Actions") {
+                Menu {
                     Button("Open Track in Cutting Board…") {
                         if let track = controller.activeTimelineTrack {
                             TrackCuttingBoardWindowRegistry.shared.open(controller: controller, track: track)
@@ -160,6 +160,8 @@ struct ProjectTimelineView: View {
                         .disabled(!canMoveActiveTrack(by: 1))
                     Button("Delete Track", role: .destructive, action: beginDeletingTrack)
                         .disabled(controller.activeTimelineTrack?.role != .additional || controller.activeTimelineTrack?.kind == .captions)
+                } label: {
+                    Text("Track Actions").editorFont(.body)
                 }
                 .focused($trackActionsKeyboardFocused)
             }
@@ -168,8 +170,12 @@ struct ProjectTimelineView: View {
             timelineContent
             Divider()
             HStack {
-                Menu("Selected Element Actions") { selectedElementActions }
-                    .disabled(!hasSelectedElement)
+                Menu {
+                    selectedElementActions
+                } label: {
+                    Text("Selected Element Actions").editorFont(.body)
+                }
+                .disabled(!hasSelectedElement)
                 Spacer()
             }
             .padding(8)
@@ -410,6 +416,7 @@ struct ProjectTimelineView: View {
 
     private var timelineCollectionItems: [TimelineCollectionItemModel] {
         let selectedIDs = controller.selectedEditingClipIDs
+        let actionTarget = controller.selectedTimelineClip?.id
         return timelineElements.map { element in
             switch element.content {
             case .clip(let clip):
@@ -423,7 +430,8 @@ struct ProjectTimelineView: View {
                     isSelected: selectedIDs.contains(clip.id),
                     isTransition: false,
                     sourceMissing: controller.mediaFiles.missingIDs.contains(clip.assetID),
-                    isPickedUp: controller.movingClipIDs.contains(clip.id)
+                    isPickedUp: controller.movingClipIDs.contains(clip.id),
+                    isActionTarget: actionTarget == clip.id
                 )
             case .transition(let transition):
                 return TimelineCollectionItemModel(

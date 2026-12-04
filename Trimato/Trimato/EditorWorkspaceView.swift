@@ -457,7 +457,12 @@ struct ProjectViewerView: View {
     @FocusState private var paneCommandKeyboardTarget: AccessibilityTarget?
 
     private var controlsBesideVideo: Bool {
-        PortraitEditorLayout.placesControlsBesideVideo(enabled: portraitVideo, width: availableWidth / textSize.scale)
+        PortraitEditorLayout.placesControlsBesideVideo(enabled: portraitVideo,
+            width: availableWidth - (portraitControlsWidth - PortraitEditorLayout.controlsWidth))
+    }
+
+    private var portraitControlsWidth: CGFloat {
+        max(PortraitEditorLayout.controlsWidth, 332 * textSize.scale)
     }
 
     private var viewerLayout: AnyLayout {
@@ -497,7 +502,7 @@ struct ProjectViewerView: View {
                 viewerLayout {
                     videoArea
                     controlsArea
-                        .frame(width: controlsBesideVideo ? PortraitEditorLayout.controlsWidth * textSize.scale : nil)
+                        .frame(width: controlsBesideVideo ? portraitControlsWidth : nil)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                 }
@@ -745,6 +750,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             detailLayout {
                 markersGroup
                 playbackGroup
+                    .frame(width: detailsBesideEachOther ? playbackWidth : nil, alignment: .leading)
             }
 
         }
@@ -770,16 +776,24 @@ private struct ProjectPlaybackControlsPresentation: View {
         }
     }
 
-    private var detailsBesideEachOther: Bool { detailContentWidth >= 744 * textSize.scale }
+    private var markerWidth: CGFloat {
+        EditorControlLayout.markerRowWidth(inValue: viewModel.inMarkerDisplay,
+            outValue: viewModel.outMarkerDisplay, textSize: textSize)
+    }
+    private var playbackWidth: CGFloat { EditorControlLayout.playbackWidth(textSize: textSize) }
+    private var detailsBesideEachOther: Bool {
+        detailContentWidth >= markerWidth + playbackWidth + EditorTheme.sectionSpacing
+    }
     private var detailContentWidth: CGFloat { max(0, controlsWidth - 2 * EditorTheme.paneInset) }
-    private var detailWidth: CGFloat { detailsBesideEachOther ? (detailContentWidth - 8) / 2 : detailContentWidth }
+    private var detailWidth: CGFloat {
+        detailsBesideEachOther ? detailContentWidth - playbackWidth - EditorTheme.sectionSpacing : detailContentWidth
+    }
     private var detailLayout: AnyLayout {
-        detailsBesideEachOther ? AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+        detailsBesideEachOther ? AnyLayout(HStackLayout(alignment: .top, spacing: EditorTheme.sectionSpacing))
             : AnyLayout(VStackLayout(spacing: 6))
     }
     private var markerRowLayout: AnyLayout {
-        detailWidth >= EditorControlLayout.markerRowWidth(inValue: viewModel.inMarkerDisplay,
-            outValue: viewModel.outMarkerDisplay, textSize: textSize) ? AnyLayout(HStackLayout(spacing: 8))
+        detailWidth >= markerWidth ? AnyLayout(HStackLayout(spacing: 8))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
     }
 
@@ -822,7 +836,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             .foregroundStyle(EditorTheme.accent(for: accentChoice))
             .padding(.top, 2)
         } label: {
-            Text("Move and Edit").accessibilityHidden(true)
+            Text("Move and Edit").editorFont(.headline).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!viewModel.canControlPlayback)
@@ -835,24 +849,24 @@ private struct ProjectPlaybackControlsPresentation: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 markerRowLayout {
-                    Button("Mark In") { viewModel.markIn() }
+                    Button { viewModel.markIn() } label: { Text("Mark In").editorFont(.body) }
                         .fixedSize()
                         .accessibilityIdentifier("trimato.editor.mark-in")
                         .accessibilityFocused(focusedAccessibilityTarget, equals: .markIn)
                     Text("In: \(viewModel.inMarkerDisplay)").monospacedDigit()
-                    Button("Clear In") { viewModel.clearIn() }
+                    Button { viewModel.clearIn() } label: { Text("Clear In").editorFont(.body) }
                         .fixedSize()
                         .disabled(viewModel.inMarker == nil)
                         .accessibilityIdentifier("trimato.editor.clear-in")
                         .accessibilityFocused(focusedAccessibilityTarget, equals: .clearIn)
                 }
                 markerRowLayout {
-                    Button("Mark Out") { viewModel.markOut() }
+                    Button { viewModel.markOut() } label: { Text("Mark Out").editorFont(.body) }
                         .fixedSize()
                         .accessibilityIdentifier("trimato.editor.mark-out")
                         .accessibilityFocused(focusedAccessibilityTarget, equals: .markOut)
                     Text("Out: \(viewModel.outMarkerDisplay)").monospacedDigit()
-                    Button("Clear Out") { viewModel.clearOut() }
+                    Button { viewModel.clearOut() } label: { Text("Clear Out").editorFont(.body) }
                         .fixedSize()
                         .disabled(viewModel.outMarker == nil)
                         .accessibilityIdentifier("trimato.editor.clear-out")
@@ -862,7 +876,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 2)
         } label: {
-            Text("Markers").accessibilityHidden(true)
+            Text("Markers").editorFont(.headline).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!viewModel.canControlPlayback)
@@ -890,7 +904,7 @@ private struct ProjectPlaybackControlsPresentation: View {
             }
             .padding(.top, 2)
         } label: {
-            Text("Playback").accessibilityHidden(true)
+            Text("Playback").editorFont(.headline).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(!viewModel.canControlPlayback)

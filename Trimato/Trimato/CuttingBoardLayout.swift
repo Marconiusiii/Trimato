@@ -4,8 +4,14 @@ import SwiftUI
 struct CuttingBoardLayout<Preview: View, Controls: View>: View {
     let heading: String?
     let compact: Bool
+    var portraitPreview = false
     @ViewBuilder let preview: () -> Preview
     @ViewBuilder let controls: () -> Controls
+    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
+    @State private var availableWidth: CGFloat = 0
+
+    private var controlsWidth: CGFloat { max(400, 220 * textSize.scale) }
+    private var sideBySide: Bool { portraitPreview && availableWidth >= controlsWidth + 240 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,10 +25,17 @@ struct CuttingBoardLayout<Preview: View, Controls: View>: View {
                     .background(EditorTheme.raisedSurface)
                 Divider()
             }
-            preview()
-            controls().fixedSize(horizontal: false, vertical: true)
+            let layout = sideBySide ? AnyLayout(HStackLayout(alignment: .top))
+                : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                preview()
+                controls()
+                    .frame(width: sideBySide ? controlsWidth : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(minWidth: 640, minHeight: compact ? 280 : 480)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .background(EditorTheme.workspace)
     }
 }
@@ -99,7 +112,7 @@ struct CuttingBoardPlaybackControls: View {
             }
             .padding(.top, 4)
         } label: {
-            Text("Playback").accessibilityHidden(true)
+            Text("Playback").editorFont(.headline).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -147,20 +160,20 @@ struct CuttingBoardMarkerControls<AdditionalControls: View>: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 markerRowLayout {
-                    Button("Mark In") { markIn() }
+                    Button(action: markIn) { Text("Mark In").editorFont(.body) }
                         .fixedSize()
                     Text("In: \(inDisplay)")
                         .monospacedDigit()
-                    Button("Clear In") { clearIn() }
+                    Button(action: clearIn) { Text("Clear In").editorFont(.body) }
                         .fixedSize()
                         .disabled(!hasIn)
                 }
                 markerRowLayout {
-                    Button("Mark Out") { markOut() }
+                    Button(action: markOut) { Text("Mark Out").editorFont(.body) }
                         .fixedSize()
                     Text("Out: \(outDisplay)")
                         .monospacedDigit()
-                    Button("Clear Out") { clearOut() }
+                    Button(action: clearOut) { Text("Clear Out").editorFont(.body) }
                         .fixedSize()
                         .disabled(!hasOut)
                 }
@@ -170,7 +183,7 @@ struct CuttingBoardMarkerControls<AdditionalControls: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
         } label: {
-            Text("Markers").accessibilityHidden(true)
+            Text("Markers").editorFont(.headline).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
