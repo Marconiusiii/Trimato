@@ -54,16 +54,11 @@ struct ProjectLauncherView: View {
 
     private var welcome: some View {
         VStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(EditorTheme.raisedSurface)
-                    .frame(width: 124, height: 124)
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 104, height: 104)
-            }
-            .accessibilityHidden(true)
+            Image("TrimatoBrand")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 104, height: 104)
+                .accessibilityHidden(true)
 
             Text("Welcome to Trimato")
                 .font(.largeTitle.weight(.semibold))

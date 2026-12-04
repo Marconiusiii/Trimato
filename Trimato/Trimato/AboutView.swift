@@ -17,10 +17,11 @@ struct AboutView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
+            Image("TrimatoBrand")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 96, height: 96)
+                .accessibilityHidden(true)
 
             Text("Trimato")
                 .font(.largeTitle.weight(.semibold))
