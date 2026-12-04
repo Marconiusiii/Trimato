@@ -232,6 +232,7 @@ final class ExportFormatSelectionModel: ObservableObject {
 }
 
 private struct ExportFormatAccessoryView: View {
+    static let fieldWidth: CGFloat = 420
     @ObservedObject var model: ExportFormatSelectionModel
     let formats: [ExportFormat]
 
@@ -241,14 +242,14 @@ private struct ExportFormatAccessoryView: View {
                 Picker("Export type", selection: $model.audioOnly) {
                     Text("Video").tag(false)
                     Text("Audio only").tag(true)
-                }.frame(width: 330)
+                }.frame(width: Self.fieldWidth)
             }
             Picker(ExportFormatSelectionModel.pickerLabel, selection: $model.selectedFormat) {
                 ForEach(model.availableFormats, id: \.self) { format in
                     Text(format.title).tag(format)
                 }
             }
-            .frame(width: 330)
+            .frame(width: Self.fieldWidth)
             if model.hasChapters, !model.audioOnly {
                 Toggle("Export YouTube Chapters", isOn: $model.exportChapters)
             }
@@ -258,14 +259,16 @@ private struct ExportFormatAccessoryView: View {
                         Text(mode.title).tag(mode)
                             .disabled(mode == .preserveSpatial && model.spatialUnavailableReason != nil)
                     }
-                }.frame(width: 330)
-                Text(model.audioSummary).frame(width: 330, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }.frame(width: Self.fieldWidth)
+                Text(model.audioSummary).frame(width: Self.fieldWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 if let reason = model.spatialUnavailableReason {
-                    Text(reason).frame(width: 330, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Text(reason).frame(width: Self.fieldWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !model.selectedFormat.isAudioOnly, let summary = model.outputSummary {
-                Text(model.selectedFormat == .compactMP4 ? "SDR video" : summary).frame(width: 330, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                Text(model.selectedFormat == .compactMP4 ? "SDR video" : summary)
+                    .frame(width: Self.fieldWidth, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if model.hasCaptions {
                 Toggle("Include captions", isOn: $model.includeCaptions)
@@ -276,13 +279,14 @@ private struct ExportFormatAccessoryView: View {
                     }
                 }
                 .disabled(!model.includeCaptions)
-                .frame(width: 330)
+                .frame(width: Self.fieldWidth)
             }
             if model.hasDescriptions {
                 Toggle("Export description transcript (WebVTT)", isOn: $model.exportDescriptions)
             }
         }
         .padding(.vertical, 2)
+        .padding(.horizontal, 15)
     }
 }
 
@@ -331,10 +335,11 @@ final class ExportSavePanel {
         let accessory = NSHostingView(rootView: ExportFormatAccessoryView(
             model: formatModel,
             formats: formats
-        ).editorAppearance())
-        accessory.frame = NSRect(x: 0, y: 0, width: 330, height: (hasCaptions ? 144 : 76) + (hasDescriptions ? 32 : 0) + (outputSummary == nil ? 0 : 26) + (offersAudioChoice ? 160 : 0) + (spatialUnavailableReason == nil ? 0 : 100))
+        ).editorAppearance()
+            .fixedSize(horizontal: false, vertical: true))
+        let size = accessory.fittingSize
+        accessory.setFrameSize(NSSize(width: size.width, height: size.height.rounded(.up)))
         panel.accessoryView = accessory
-        if hasChapters { accessory.frame.size.height += 32 }
 
         panel.nameFieldStringValue = formatModel.selectedFormat.filename(
             for: baseName,

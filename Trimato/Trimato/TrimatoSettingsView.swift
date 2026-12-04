@@ -120,17 +120,17 @@ struct GeneralSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Appearance", selection: $appearance) {
-                ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                ForEach(AppAppearance.allCases) { Text($0.title).editorFont(.body).tag($0) }
             }
             .pickerStyle(.segmented)
 
             Picker("Accent color", selection: $accentColor) {
-                ForEach(EditorAccent.allCases) { Text($0.title).tag($0) }
+                ForEach(EditorAccent.allCases) { Text($0.title).editorFont(.body).tag($0) }
             }
             .pickerStyle(.menu)
 
             Picker("Color Entry", selection: $colorEntryFormat) {
-                ForEach(ColorEntryFormat.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(ColorEntryFormat.allCases) { Text($0.rawValue).editorFont(.body).tag($0) }
             }
             .pickerStyle(.menu)
 
@@ -158,7 +158,7 @@ struct GeneralSettingsView: View {
                 .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             Picker("Imported files", selection: $importedFileHandling) {
-                ForEach(ImportedFileHandling.allCases) { Text($0.title).tag($0) }
+                ForEach(ImportedFileHandling.allCases) { Text($0.title).editorFont(.body).tag($0) }
             }
             .pickerStyle(.segmented)
 
@@ -210,7 +210,7 @@ struct AccessibilitySettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             Picker("Interface Text Size", selection: $textSize) {
                 ForEach(InterfaceTextSize.allCases) { size in
-                    Text(size.title).tag(size)
+                    Text(size.title).editorFont(.body).tag(size)
                 }
             }
             .pickerStyle(.menu)
@@ -218,7 +218,7 @@ struct AccessibilitySettingsView: View {
 
             Picker("Timecode Feedback", selection: $timecodeFeedback) {
                 ForEach(TimecodeFeedback.allCases) { option in
-                    Text(option.title).tag(option)
+                    Text(option.title).editorFont(.body).tag(option)
                 }
             }
             .pickerStyle(.segmented)
@@ -227,7 +227,7 @@ struct AccessibilitySettingsView: View {
 
             Picker("Timecode style", selection: timecodeStyle) {
                 ForEach(TimecodeStyle.allCases) { option in
-                    Text(option.title).tag(option)
+                    Text(option.title).editorFont(.body).tag(option)
                 }
             }
             .pickerStyle(.segmented)
@@ -245,7 +245,7 @@ struct VideoSettingsView: View {
         VStack(alignment: .leading) {
             Toggle("Preserve HDR", isOn: $preserveHDR)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(20)
     }
 }

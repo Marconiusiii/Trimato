@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ProjectLauncherView: View {
+    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @Environment(\.openWindow) private var openWindow
     @Environment(\.newDocument) private var newDocument
     @Environment(\.dismissWindow) private var dismissWindow
@@ -44,8 +45,10 @@ struct ProjectLauncherView: View {
             welcome
             primaryActions
             recentProjectGroup
-            Button("Support Trimato…") {
+            Button {
                 openWindow(id: "support-trimato")
+            } label: {
+                Text("Support Trimato…").editorFont(.body)
             }
             .buttonStyle(.bordered)
             .controlSize(.regular)
@@ -73,11 +76,12 @@ struct ProjectLauncherView: View {
 
     private var primaryActions: some View {
         ProjectLauncherNativeActions(
+            textSize: textSize,
             newProject: beginProjectCreation,
             trimClip: chooseClip,
             openProject: { _ in projectOpening.chooseProject() }
         )
-        .frame(height: 34)
+        .frame(height: 34 + 17 * (textSize.scale - 1))
     }
 
     private func beginProjectCreation() {
@@ -99,27 +103,40 @@ struct ProjectLauncherView: View {
                 .accessibilityAddTraits(.isHeader)
 
             GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    if recentProjects.urls.isEmpty {
-                        Text("No recent projects")
-                            .foregroundStyle(EditorTheme.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        ForEach(recentProjects.urls, id: \.self) { url in
-                            Button(ProjectLauncherRecentProjects.displayName(for: url)) {
-                                openProject(at: url)
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .help(url.deletingLastPathComponent().path)
-                        }
+                ViewThatFits(in: .vertical) {
+                    recentProjectRows
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        recentProjectRows
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var recentProjectRows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if recentProjects.urls.isEmpty {
+                Text("No recent projects")
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(recentProjects.urls, id: \.self) { url in
+                    Button {
+                        openProject(at: url)
+                    } label: {
+                        Text(ProjectLauncherRecentProjects.displayName(for: url))
+                            .editorFont(.body)
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(url.deletingLastPathComponent().path)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
     }
 
     private func chooseClip(from parentWindow: NSWindow) {
@@ -148,6 +165,7 @@ struct ProjectLauncherView: View {
 
 private struct ProjectLauncherNativeActions: NSViewRepresentable {
     @AppStorage(AppPreferenceKey.accentColor) private var accentChoice = EditorAccent.teal
+    let textSize: InterfaceTextSize
     let newProject: () -> Void
     let trimClip: (NSWindow) -> Void
     let openProject: (NSWindow) -> Void
@@ -156,7 +174,6 @@ private struct ProjectLauncherNativeActions: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ActionStack {
         let stack = ActionStack()
-        stack.newProjectButton.bezelColor = NSColor(named: accentChoice.assetName + "Fill")
         stack.owner = context.coordinator
         context.coordinator.stack = stack
         context.coordinator.configureActions(
@@ -169,6 +186,7 @@ private struct ProjectLauncherNativeActions: NSViewRepresentable {
 
     func updateNSView(_ stack: ActionStack, context: Context) {
         stack.newProjectButton.bezelColor = NSColor(named: accentChoice.assetName + "Fill")
+        stack.applyTextSize(textSize)
         context.coordinator.configureActions(
             newProject: newProject,
             trimClip: trimClip,
@@ -259,6 +277,13 @@ private struct ProjectLauncherNativeActions: NSViewRepresentable {
 
         required init?(coder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
+        }
+
+        func applyTextSize(_ textSize: InterfaceTextSize) {
+            let pointSize = NSFont.systemFontSize(for: .large) * textSize.scale
+            for case let button as NSButton in arrangedSubviews {
+                button.font = .systemFont(ofSize: pointSize)
+            }
         }
 
         override func viewDidMoveToWindow() {

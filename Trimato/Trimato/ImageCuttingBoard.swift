@@ -50,9 +50,8 @@ struct ImageCuttingBoard: View {
     private var imageSize: CGSize { CGSize(width: asset?.naturalWidth ?? 1920, height: asset?.naturalHeight ?? 1080) }
     private var tracks: [TimelineTrack] { controller.project.orderedTimelineTracks.filter { $0.kind == .video } }
 
-    var body: some View {
+    private var imageControls: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Image Cutting Board").font(.headline).accessibilityAddTraits(.isHeader)
             if sourceMissing {
                 Text("Source missing. Relink the image from Project Source.")
             } else if loadFailed {
@@ -135,12 +134,36 @@ struct ImageCuttingBoard: View {
             }.disabled(!sourceReady || context.imageTrackID == nil)
             Button("Add to Track…") { context.requestTrackPlacement(.append) }
                 .disabled(!sourceReady)
-            ContextualHelpButton(topic: .clipEditor)
-            Button("Close") { context.hostWindow?.performClose(nil) }
         }
         .pickerStyle(.menu)
         .padding()
         .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Image Cutting Board")
+                .editorFont(.title2, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, EditorTheme.dialogPadding)
+                .padding(.vertical, 10)
+                .background(EditorTheme.raisedSurface)
+            ScrollView { imageControls }
+                .scrollBounceBehavior(.basedOnSize)
+            Divider()
+            HStack {
+                Spacer()
+                Button { context.hostWindow?.performClose(nil) } label: {
+                    Text("Close").editorFont(.body)
+                }
+                ContextualHelpButton(topic: .clipEditor)
+            }
+            .padding(.horizontal, EditorTheme.dialogPadding)
+            .padding(.vertical, EditorTheme.sectionSpacing)
+            .background(EditorTheme.raisedSurface)
+        }
         .onChange(of: colorEntryFormat) { _, _ in resetBackgroundInput() }
         .onChange(of: appearance.wrappedValue.imageTransparent) { _, transparent in
             if transparent != false { resetBackgroundInput() }

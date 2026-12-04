@@ -291,12 +291,12 @@ struct AddClipFilterView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Add Effect").font(EditorTheme.dialogTitle).accessibilityAddTraits(.isHeader)
+            Text("Add Effect").editorFont(.title2, weight: .semibold).accessibilityAddTraits(.isHeader)
             if available.isEmpty {
                 Text("All available effects have been added to this clip.")
             } else {
                 Picker("Effect", selection: $selection) {
-                    ForEach(available) { Text($0.title).tag($0) }
+                    ForEach(available) { Text($0.title).editorFont(.body).tag($0) }
                 }
                 .pickerStyle(.menu)
                 .focused($pickerKeyboardFocused)
@@ -506,7 +506,7 @@ struct FilterAuditionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Preview").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Preview").editorFont(.headline).accessibilityAddTraits(.isHeader)
             if context.audioSettings == nil {
                 VideoPlayerView(player: work.player).frame(height: 160)
             }
@@ -514,9 +514,11 @@ struct FilterAuditionView: View {
             if context.isTimelineEntry && context.audioSettings != nil {
                 Toggle("Play with Primary Audio", isOn: $withShow).toggleStyle(.switch)
             }
-            Button(work.busy || work.playing ? "Stop preview" : "Play preview") {
+            Button {
                 if work.busy || work.playing { work.cancel() }
                 else { play(enabled: !bypass, mixed: withShow) }
+            } label: {
+                Text(work.busy || work.playing ? "Stop preview" : "Play preview").editorFont(.body)
             }
             .disabled(!bypass && voiceMatching && voice?.targetLoudness == nil && !work.busy && !work.playing)
             if work.busy { Text("Preparing preview…") }

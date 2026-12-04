@@ -88,7 +88,10 @@ struct MixerView: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            controls.fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                controls
+            }
+            .scrollBounceBehavior(.basedOnSize)
             Divider()
             actions
                 .padding(.horizontal, EditorTheme.dialogPadding)
@@ -105,8 +108,10 @@ struct MixerView: View {
     private var actions: some View {
         HStack {
             Spacer()
-            Button("Close") { MixerWindowRegistry.shared.activeWindow?.performClose(nil) }
-                .keyboardShortcut(.cancelAction)
+            Button { MixerWindowRegistry.shared.activeWindow?.performClose(nil) } label: {
+                Text("Close").editorFont(.body)
+            }
+            .keyboardShortcut(.cancelAction)
             ContextualHelpButton(topic: .mixer)
         }
     }

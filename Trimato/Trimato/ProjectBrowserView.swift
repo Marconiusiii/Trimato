@@ -77,7 +77,7 @@ struct ProjectBrowserView: View {
     }
 
     private var importControlsLayout: AnyLayout {
-		availableWidth >= 350 * textSize.scale ? AnyLayout(HStackLayout(spacing: 8))
+        availableWidth - 2 * EditorTheme.paneInset >= 350 * textSize.scale ? AnyLayout(HStackLayout(spacing: 8))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
     }
 

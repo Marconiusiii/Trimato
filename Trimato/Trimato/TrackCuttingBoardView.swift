@@ -141,7 +141,7 @@ struct TrackCuttingBoardView: View {
         ClipFilterKind.allCases.filter { $0.isAudio == (session.track.kind == .audio) && !session.filters.map(\.kind).contains($0) }
     }
 
-    var body: some View {
+    private var boardContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             CuttingBoardLayout(heading: session.selectedIDs == nil ? "\(session.track.name) — Track Cutting Board" : session.title, compact: true) {
                 previewArea
@@ -175,6 +175,13 @@ struct TrackCuttingBoardView: View {
                 }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
+    }
+
+    var body: some View {
+        ScrollView {
+            boardContent.fixedSize(horizontal: false, vertical: true)
+        }
+        .scrollBounceBehavior(.basedOnSize)
         .frame(minWidth: 680, idealWidth: 760, minHeight: 660, idealHeight: 840)
         .focusedObject(player)
         .sheet(item: $jumpInput) { input in

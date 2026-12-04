@@ -54,7 +54,8 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
 
     init(session: MixerSession) {
         self.session = session
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 800),
+        let openingSize = NSSize(width: 500, height: 800)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: openingSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Mixer (\(session.controller.project.name))"
         let hostingController = NSHostingController(rootView:
@@ -69,6 +70,7 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
         // sizes on each playback tick or live control adjustment.
         hostingController.sizingOptions = []
         window.contentViewController = hostingController
+        window.setContentSize(openingSize)
         window.collectionBehavior.insert(.participatesInCycle)
         window.collectionBehavior.insert(.fullScreenAuxiliary)
         window.isExcludedFromWindowsMenu = false

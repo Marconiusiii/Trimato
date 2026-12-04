@@ -305,8 +305,10 @@ struct NativeModalActions: View {
     var body: some View {
         HStack(spacing: EditorTheme.actionSpacing) {
             Spacer()
-            Button("Cancel", action: cancel)
-                .keyboardShortcut(.cancelAction)
+            Button(action: cancel) {
+                Text("Cancel").editorFont(.body)
+            }
+            .keyboardShortcut(.cancelAction)
             NativeDefaultButton(
                 title: primaryTitle,
                 isEnabled: primaryEnabled,

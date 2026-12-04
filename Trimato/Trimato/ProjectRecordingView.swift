@@ -499,9 +499,19 @@ struct ProjectRecordingView: View {
                     .toggleStyle(.switch)
                     .disabled(session.busy || capture.isBusy)
                 if session.ducking.enabled {
-                    LabeledContent("Audio Ducking Amount") {
-                        TextField("", value: $session.ducking.decibels, format: .number.precision(.fractionLength(0...1))).labelsHidden()
-                        Text("dB").accessibilityHidden(true)
+                    LabeledContent {
+                        HStack {
+                            TextField("Audio Ducking Amount", value: $session.ducking.decibels,
+                                      format: .number.precision(.fractionLength(0...1)))
+                                .labelsHidden()
+                                .frame(minWidth: 72)
+                            Text("dB")
+                                .fixedSize(horizontal: true, vertical: false)
+                                .accessibilityHidden(true)
+                        }
+                    } label: {
+                        Text("Audio Ducking Amount")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .disabled(session.busy || capture.isBusy)
                     LabeledContent("Fade time, seconds") {

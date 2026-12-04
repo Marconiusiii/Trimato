@@ -18,7 +18,7 @@ struct AudioRecordingSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Recording")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
@@ -68,7 +68,7 @@ struct AudioRecordingSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Text("Playback")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             GroupBox {
                 Picker(selection: $output.selectedUID) {
@@ -84,7 +84,7 @@ struct AudioRecordingSettingsView: View {
                 .disabled(capture.isBusy)
             }
             Text("Recording test")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
