@@ -42,13 +42,15 @@ final class InterfaceAuditTests: XCTestCase {
         closeKeySettings(try openSettings(), after: "opening Settings from the Editor")
         for tool in ["Mixer", "Track Cutting Board"] {
             func openTool() throws -> XCUIElement {
+                let window: XCUIElement
                 if tool == "Mixer" {
                     XCTAssertTrue(choose("Playback", item: "Mixer…", in: app))
+                    window = app.windows["Mixer"]
                 } else {
                     XCTAssertTrue(press("Track Actions", in: project))
                     XCTAssertTrue(press("Open Track in Cutting Board…", in: app))
+                    window = app.windows.matching(NSPredicate(format: "title CONTAINS %@", tool)).firstMatch
                 }
-                let window = app.windows.matching(NSPredicate(format: "title CONTAINS %@", tool)).firstMatch
                 try require(window)
                 return window
             }
@@ -116,7 +118,7 @@ final class InterfaceAuditTests: XCTestCase {
         close(info, via: app)
 
         if choose("Playback", item: "Mixer…", in: app) {
-            let mixer = app.windows.matching(NSPredicate(format: "title BEGINSWITH %@", "Mixer")).firstMatch
+            let mixer = app.windows["Mixer"]
             try require(mixer)
             XCTAssertGreaterThanOrEqual(mixer.frame.width, 440)
             XCTAssertGreaterThanOrEqual(mixer.frame.height, 540)

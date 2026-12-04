@@ -57,7 +57,7 @@ final class MixerEditorWindowController: NSWindowController, NSWindowDelegate {
         let openingSize = NSSize(width: 500, height: 800)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: openingSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Mixer (\(session.controller.project.name))"
+        window.title = "Mixer"
         let hostingController = NSHostingController(rootView:
             MixerView(session: session, player: session.player)
                 .editorAppearance()
