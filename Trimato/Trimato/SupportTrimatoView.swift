@@ -14,20 +14,21 @@ extension FocusedValues {
 }
 
 struct SupportTrimatoView: View {
+    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @Environment(\.purchase) private var purchase
     @Environment(\.dismissWindow) private var dismissWindow
     @ObservedObject var store: SupportStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: EditorTheme.sectionSpacing) {
             Text("Support Trimato")
-                .font(.title)
+                .editorFont(.title2, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
             Text("If Trimato helps you make the cut, you can support future updates. Any amount is appreciated, and your support is always optional. Thank you for helping Trimato grow!")
                 .fixedSize(horizontal: false, vertical: true)
             if let thankYou = store.latestThankYou {
                 Text("Thank you")
-                    .font(.headline)
+                    .editorFont(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Text(thankYou.message)
                     .textSelection(.enabled)
@@ -43,7 +44,7 @@ struct SupportTrimatoView: View {
                 Text("Purchase pending.")
             }
             Text("Support options")
-                .font(.headline)
+                .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)
             ForEach(SupportStore.options) { option in
                 let product = store.product(for: option)
@@ -55,11 +56,13 @@ struct SupportTrimatoView: View {
                         }
                     }
                 } label: {
-                    HStack {
+                    HStack(alignment: .firstTextBaseline, spacing: EditorTheme.actionSpacing) {
                         Text(product?.displayName ?? option.name)
                         Spacer()
                         Text(product?.displayPrice ?? (store.loadFailed ? "Price unavailable" : "Loading price…"))
+                            .monospacedDigit()
                     }
+                    .editorFont(.body)
                     .frame(maxWidth: .infinity)
                 }
                 .disabled(product == nil || store.isPurchasing || store.isLoading || store.purchaseNotice != nil)
@@ -67,20 +70,20 @@ struct SupportTrimatoView: View {
             }
             if store.loadFailed {
                 Text("Support options could not be loaded. Check your App Store connection, then choose Retry.")
-                Button("Retry") { Task { await store.loadProducts() } }
+                Button { Task { await store.loadProducts() } } label: { Text("Retry").editorFont(.body) }
                     .disabled(store.isLoading || store.isPurchasing)
             }
             HStack {
                 Spacer()
-                Button("Close", action: close)
+                Button(action: close) { Text("Close").editorFont(.body) }
                     .keyboardShortcut(.cancelAction)
                     .disabled(store.isPurchasing)
             }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .padding(28)
-        .frame(width: 430)
+        .padding(EditorTheme.dialogPadding)
+        .frame(width: 430 + 120 * (textSize.scale - 1))
         .fixedSize(horizontal: false, vertical: true)
         .editorAppearance()
         .background(EditorTheme.controlSurface)
@@ -123,7 +126,7 @@ private struct SupportPurchaseResultView: View {
         VStack(alignment: .leading, spacing: 20) {
             if let notice = store.purchaseNotice {
                 Text(notice.title)
-                    .font(.title2)
+                    .editorFont(.title2, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Text(notice.message)
                     .fixedSize(horizontal: false, vertical: true)
@@ -136,10 +139,10 @@ private struct SupportPurchaseResultView: View {
                     Spacer()
                     switch notice.result {
                     case .thankYou:
-                        Button("Done") { store.dismissPurchaseNotice() }
+                        Button { store.dismissPurchaseNotice() } label: { Text("Done").editorFont(.body) }
                             .keyboardShortcut(.defaultAction)
                     case .pending, .failure:
-                        Button("Close") { store.dismissPurchaseNotice() }
+                        Button { store.dismissPurchaseNotice() } label: { Text("Close").editorFont(.body) }
                             .keyboardShortcut(.cancelAction)
                     }
                 }

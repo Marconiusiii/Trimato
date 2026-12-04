@@ -10,6 +10,7 @@ struct ContentView: View {
     private let editorHeading: String?
     private let compact: Bool
     private let portraitPreview: Bool
+    private let compactAudio: Bool
     private let isPreparingSource: Bool
     private let isPreparingClipPreview: Bool
     private let entryCompleted: () -> Void
@@ -28,6 +29,7 @@ struct ContentView: View {
         editorHeading: String? = nil,
         compact: Bool = false,
         portraitPreview: Bool = false,
+        compactAudio: Bool = false,
         isPreparingSource: Bool = false,
         isPreparingClipPreview: Bool = false,
         entryCompleted: @escaping () -> Void = {}
@@ -36,6 +38,7 @@ struct ContentView: View {
         self.editorHeading = editorHeading
         self.compact = compact
         self.portraitPreview = portraitPreview
+        self.compactAudio = compactAudio
         self.isPreparingSource = isPreparingSource
         self.isPreparingClipPreview = isPreparingClipPreview
         self.entryCompleted = entryCompleted
@@ -124,7 +127,9 @@ struct ContentView: View {
 
 	@ViewBuilder
 	private var videoArea: some View {
-		if viewModel.hasMedia && viewModel.hasVideo {
+		if compactAudio && !viewModel.showsAudioWaveforms {
+			EmptyView()
+		} else if viewModel.hasMedia && viewModel.hasVideo {
 			EditorVideoPreview(
 				player: viewModel.player,
 				accessibleFrame: true,
@@ -158,7 +163,8 @@ struct ContentView: View {
 				}
 			}
 		}
-		.frame(minWidth: 640, minHeight: compact ? 120 : 240, maxHeight: compact ? 240 : .infinity)
+		.frame(minWidth: 640, minHeight: compactAudio ? 64 : compact ? 120 : 240,
+		       maxHeight: compactAudio ? 88 : compact ? 240 : .infinity)
 		.overlay(alignment: .bottom) {
 			Rectangle()
 				.fill(EditorTheme.separator)

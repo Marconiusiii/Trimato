@@ -12,6 +12,7 @@ struct ClipFiltersView: View {
     @ObservedObject var context: ClipPlacementCommandContext
     var beforePlayback: () -> Void = {}
     var focusChanged: (Bool) -> Void = { _ in }
+    var scrollsEffects = true
     private typealias Focus = BoardEffectFocus<AppliedFilterSelection>
     @State private var editing: AppliedFilterSelection?
     @State private var removing: AppliedFilterSelection?
@@ -39,7 +40,8 @@ struct ClipFiltersView: View {
             CuttingBoardEffectsView(heading: "Clip Effects", rows: displayedFilters, canAdd: canAdd,
                 keyboard: $keyboard, accessibility: $accessibility,
                 add: { beforePlayback(); origin = .add; adding = true },
-                edit: editFilter, toggle: toggleFilter, remove: { origin = .effect($0); removing = $0 })
+                edit: editFilter, toggle: toggleFilter, remove: { origin = .effect($0); removing = $0 },
+                scrollsRows: scrollsEffects)
         }
         .onChange(of: keyboard) { focusChanged(keyboard != nil) }
         .onDisappear { focusChanged(false) }

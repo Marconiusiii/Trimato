@@ -10,6 +10,7 @@ nonisolated enum AudioClipPreviewPlan {
 }
 
 struct SourceClipEditorView: View {
+    @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @ObservedObject var controller: ProjectController
     let asset: MediaAssetRecord
     private var currentAsset: MediaAssetRecord { controller.asset(for: editSelection) ?? asset }
@@ -35,6 +36,15 @@ struct SourceClipEditorView: View {
     @State private var selectedTab = "Markers"
     @State private var newTrackKind: NewTrackSourceKind?
     @State private var markersContentHeight: CGFloat = 0
+    @State private var placementWidth: CGFloat = 0
+
+    private var placementLayout: AnyLayout {
+        let minimumRowWidth = commandContext.isTimelineEntry ? 132 + 142 * textSize.scale : 92 + 80 * textSize.scale
+        if placementWidth >= minimumRowWidth {
+            return AnyLayout(HStackLayout(spacing: 8))
+        }
+        return AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+    }
 
     private var portraitPreview: Bool {
         guard let width = currentAsset.naturalWidth, let height = currentAsset.naturalHeight else { return false }
@@ -61,10 +71,7 @@ struct SourceClipEditorView: View {
     }
 
 	private var clipControls: some View {
-		let layout = commandContext.editsVideo
-			? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-			: AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-		return layout {
+		HStack(alignment: .top, spacing: 0) {
 			clipTabs
 				.frame(maxWidth: .infinity)
 			clipActions
@@ -113,7 +120,8 @@ struct SourceClipEditorView: View {
 		VStack(alignment: .leading, spacing: 8) {
 			VStack(alignment: .leading, spacing: 8) {
 				ClipFiltersView(context: commandContext, beforePlayback: { viewModel.player.pause(); voiceWork.cancel() },
-						focusChanged: { viewModel.effectControlFocused = $0 })
+						focusChanged: { viewModel.effectControlFocused = $0 },
+						scrollsEffects: commandContext.editsVideo)
 				if commandContext.isTimelineEntry && currentAsset.generator != nil {
 					Button("Edit Generator…") {
 						viewModel.player.pause()
@@ -149,7 +157,7 @@ struct SourceClipEditorView: View {
 		}
 	}
 
-    private var editorContent: some View {
+    private var boardContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             if controller.mediaFiles.missingIDs.contains(currentAsset.id) {
                 Text("Source Missing. Relink this media from Project Source before editing.")
@@ -160,12 +168,26 @@ struct SourceClipEditorView: View {
                     editorHeading: ClipEditorMediaKind.name(hasVideo: commandContext.editsVideo),
                     compact: true,
                     portraitPreview: portraitPreview,
+                    compactAudio: !commandContext.editsVideo,
                     isPreparingSource: preparingSource || preparationHandoffPending,
                     isPreparingClipPreview: !entryPlaybackReady && !previewNeedsRecovery,
                     entryCompleted: finishClipEntry
                 )
 
 				clipControls
+            }
+        }
+    }
+
+    private var editorContent: some View {
+        Group {
+            if commandContext.editsVideo {
+                boardContent
+            } else {
+                ScrollView {
+                    boardContent
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .blocksEditingDuringQuit()
@@ -285,13 +307,12 @@ struct SourceClipEditorView: View {
         } else if commandContext.isTimelineEntry && !commandContext.hasUncommittedChanges {
             Text("No clip changes to update.")
         }
-        HStack {
-            Spacer()
+        placementLayout {
             if commandContext.isTimelineEntry {
-                Button("Update Clip") { commandContext.performUpdate() }
+                Button { commandContext.performUpdate() } label: { Text("Update Clip").editorFont(.body) }
                     .disabled(!commandContext.canUpdate)
             }
-            Menu("Add to Timeline") {
+            Menu {
                 Button(PlacementAction.append.title) { place(.append) }
                     .disabled(!commandContext.canPlace)
                 Button(PlacementAction.insert.title) { place(.insert) }
@@ -328,9 +349,14 @@ struct SourceClipEditorView: View {
                     }
                 }
                 .disabled(!commandContext.canPlace)
-            }.disabled(!commandContext.canPlace)
+            } label: {
+                Text("Add to Timeline").editorFont(.body)
+            }
+            .disabled(!commandContext.canPlace)
             ContextualHelpButton(topic: .clipEditor)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { placementWidth = $0 }
     }
     private func reloadLinkedSource() {
         preparationTask?.cancel()
@@ -736,7 +762,7 @@ private struct AudioClipControlsView: View {
                 set: { commandContext.audioSettings?.gainDecibels = $0 }),
                 range: AudioClipControlSpecification.gainRange, step: AudioClipControlSpecification.decibelStep,
                 unit: "dB", identifier: ClipEditorAccessibilityIdentifier.audioSlider("gain"))
-            Button("Reset gain") { commandContext.audioSettings?.gainDecibels = 0 }
+            Button { commandContext.audioSettings?.gainDecibels = 0 } label: { Text("Reset gain").editorFont(.body) }
         }
     }
 }
