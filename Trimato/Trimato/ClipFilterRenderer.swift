@@ -20,6 +20,7 @@ nonisolated enum ClipFilterRenderer {
                        progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         for filter in filters { try filter.validate() }
         struct Recipe: Encodable {
+            let noiseReductionRevision = 1
             let filters: [ClipFilter]
             let audio: Bool
             let duration: Double
@@ -190,6 +191,8 @@ nonisolated enum ClipFilterRenderer {
             if filter.kind == .matchLoudness {
                 effects.append(try await ClipLoudnessNormalizer.graph(source: source, preceding: effects,
                     filter: filter, segments: voiceSegments))
+            } else if filter.kind == .backgroundNoise {
+                effects.append(try await ClipNoiseReducer.graph(source: source, preceding: effects, filter: filter))
             } else { effects.append(filter.graph(sampleRate: sampleRate)) }
         }
         let graph = (audio ? ["aformat=sample_fmts=fltp"] : []) + effects

@@ -442,8 +442,14 @@ struct ClipFilterParameters: View {
                 }
             }
         }
+        if filter.kind == .backgroundNoise {
+            Toggle("Automatically detect noise", isOn: Binding(
+                get: { filter.detectsNoiseAutomatically },
+                set: { filter.automaticNoiseDetection = $0 }))
+        }
         ForEach(filter.kind.parameters.filter { parameter in
             parameter.id != "room" && (parameter.id != "highpass" || filter.highPassEnabled) && (parameter.id != "lowpass" || filter.lowPassEnabled)
+                && (parameter.id != "noiseFloor" || !filter.detectsNoiseAutomatically)
         }) { parameter in
             if filter.kind.isAudio {
                 AudioValueSlider(label: parameter.label, value: valueBinding(parameter), range: parameter.range,

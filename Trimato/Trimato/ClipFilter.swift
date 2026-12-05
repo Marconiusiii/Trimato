@@ -74,7 +74,7 @@ nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Se
         case .echo: [p("delay", "Delay", 50...1000, 250, 10), p("amount", "Strength", 0...80, 30, 1)]
         case .softenS: [p("amount", "Amount", 0...100, 50, 1)]
         case .limitPeaks: [p("ceiling", "Peak ceiling", -18 ... -1, -3, 0.5)]
-        case .backgroundNoise: [p("amount", "Noise reduction", 0.01...30, 12)]
+        case .backgroundNoise: [p("amount", "Noise reduction", 0.01...30, 12), p("noiseFloor", "Noise level", -80 ... -20, -50, 1)]
         case .evenVolume: [p("threshold", "Start smoothing above", -40...0, -18, 1), p("ratio", "Smoothing strength", 1...10, 3)]
         case .matchLoudness: [p("target", "Playback loudness", -30 ... -10, -16, 1), p("peak", "Peak ceiling", -9 ... -1, -1, 0.1)]
         }
@@ -90,6 +90,10 @@ nonisolated struct ClipFilter: Codable, Hashable, Identifiable, Sendable {
     var enabled = true
     // Legacy main EQ ran after the filter chain. Preserve that order when shown in the table.
     var isPostProcessingEqualizer: Bool? = nil
+    // Missing in older projects: use the corrected automatic detector while
+    // retaining their saved reduction amount.
+    var automaticNoiseDetection: Bool? = nil
+    var detectsNoiseAutomatically: Bool { automaticNoiseDetection ?? true }
     var values: [String: Double] = [:]
     var highPassEnabled = false
     var lowPassEnabled = false
@@ -119,7 +123,7 @@ nonisolated struct ClipFilter: Codable, Hashable, Identifiable, Sendable {
         case .videoNoise: "nlmeans=s=\(value("amount"))"
         case .cropOrientation: orientationGraph
         case .tone: FFmpegTimelineEffectRenderer.audioFilter(for: toneSettings) ?? "anull"
-        case .backgroundNoise: "afftdn=nr=\(value("amount"))"
+        case .backgroundNoise: "afftdn=nr=\(value("amount")):nf=\(value("noiseFloor")):gs=5"
         case .evenVolume: "acompressor=threshold=\(pow(10, value("threshold") / 20)):ratio=\(value("ratio")):attack=20:release=250,alimiter=limit=0.891251:level=false"
         case .matchLoudness: "loudnorm=I=\(value("target")):TP=\(value("peak")):LRA=11"
         case .reverb: reverbGraph(sampleRate: sampleRate)
