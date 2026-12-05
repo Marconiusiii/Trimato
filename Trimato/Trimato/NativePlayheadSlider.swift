@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import OSLog
 
-/// The native cell owns the accessible value, so quiet feedback has no numeric fallback.
+/// Playback redraws the native cell independently of deliberate slider actions.
+/// The accessible timecode remains settled until movement finishes.
 struct NativePlayheadSlider: NSViewRepresentable {
     @Binding var value: Double
     let step: Double
@@ -39,7 +40,7 @@ struct NativePlayheadSlider: NSViewRepresentable {
         slider.isEnabled = isEnabled
         slider.frameStep = step.isFinite && step > 0 ? min(step, 1) : 1
         let fraction = value.isFinite ? min(max(value, 0), 1) : 0
-        if slider.doubleValue != fraction { slider.doubleValue = fraction }
+        slider.updatePlaybackValue(fraction)
         guard let cell = slider.cell as? PlayheadCell else { return }
         cell.updateSpokenValue(format: spokenValue, feedback: feedback, isMoving: isMoving,
                               announcesValueChanges: announcesValueChanges)
@@ -62,7 +63,10 @@ struct NativePlayheadSlider: NSViewRepresentable {
         var value: Binding<Double>
 		var reportedRevision = 0
         init(value: Binding<Double>) { self.value = value }
-        @objc func changed(_ slider: NSSlider) { value.wrappedValue = slider.doubleValue }
+        @objc func changed(_ slider: NSSlider) {
+            (slider.cell as? PlayheadCell)?.beginAdjustment()
+            value.wrappedValue = slider.doubleValue
+        }
     }
 
     final class PlayheadSlider: NSSlider {
@@ -145,6 +149,15 @@ struct NativePlayheadSlider: NSViewRepresentable {
             ClipEntryDiagnostics.record("slider.windowChanged \(ClipEntryDiagnostics.identity(self)) \(ClipEntryDiagnostics.window(window))")
         }
 
+        func updatePlaybackValue(_ fraction: Double) {
+            guard let cell = cell as? PlayheadCell, cell.doubleValue != fraction else { return }
+            // A clock tick is a presentation update, not a control action. Keep
+            // the native cell's geometry current without using NSControl's
+            // value setter. Its accessible value is settled separately below.
+            cell.doubleValue = fraction
+            needsDisplay = true
+        }
+
         func adjustFrame(forward: Bool) -> Bool {
             guard isEnabled else { return false }
             let next = min(max(doubleValue + (forward ? frameStep : -frameStep), minValue), maxValue)
@@ -160,11 +173,13 @@ struct NativePlayheadSlider: NSViewRepresentable {
         private var format: (Double) -> String = { _ in "" }
         private var isMoving: () -> Bool = { false }
         private var feedback = TimecodeFeedback.whenStopped
-        private var settledValue: String?
+        private var settledValue = ""
+        private var adjustmentPending = false
         private var lastFraction: Double?
         private var lastFormattedValue: String?
         private var wasMoving = false
         private var pendingValue: Task<Void, Never>?
+        private var pendingValueShouldNotify = false
         private var announcesValueChanges: () -> Bool = { true }
 
         #if DEBUG
@@ -177,13 +192,14 @@ struct NativePlayheadSlider: NSViewRepresentable {
         func cancelPendingValue() {
             pendingValue?.cancel()
             pendingValue = nil
+            pendingValueShouldNotify = false
         }
 
         func beginAdjustment() {
             cancelPendingValue()
-            settledValue = nil
-            // Force settlement even if a native action reaches the same fraction.
-            lastFraction = nil
+            // Keep the last readable value throughout the seek. Clearing it
+            // briefly makes the focused slider alternate between value/no value.
+            adjustmentPending = true
         }
 
         func updateSpokenValue(format: @escaping (Double) -> String,
@@ -199,8 +215,9 @@ struct NativePlayheadSlider: NSViewRepresentable {
             let fraction = doubleValue
             let formatted = moving ? nil : format(fraction)
 			let shouldAnnounce = announcesValueChanges()
+            let movementFinished = wasMoving && !moving
             let changed = lastFraction != fraction || lastFormattedValue != formatted
-                || wasMoving != moving || preferenceChanged
+                || wasMoving != moving || preferenceChanged || adjustmentPending
             lastFraction = fraction
             lastFormattedValue = formatted
             wasMoving = moving
@@ -208,22 +225,34 @@ struct NativePlayheadSlider: NSViewRepresentable {
             if !moving {
                 ClipEntryDiagnostics.record("playhead.valueChanged focused=\(isAccessibilityFocused()) \(ClipEntryDiagnostics.window(controlView?.window))")
             }
+            let continuingNotification = pendingValueShouldNotify
             cancelPendingValue()
-			guard feedback == .whenStopped, !moving else {
-				settledValue = nil
-				return
-			}
+            guard feedback == .whenStopped else {
+                // An empty description preserves On Demand without exposing the
+                // continuously changing numeric fraction as fallback speech.
+                settledValue = ""
+                adjustmentPending = false
+                return
+            }
+            guard !moving else {
+                if initial || preferenceChanged { settledValue = format(fraction) }
+                return
+            }
             // A completed seek behind a sheet must expose its value before focus
             // returns. Only defer feedback for an actively focused playhead.
             let focusedForUpdate = isAccessibilityFocused()
                 && controlView?.window?.isKeyWindow == true
                 && controlView?.window?.attachedSheet == nil
 			if initial || preferenceChanged || !focusedForUpdate || !shouldAnnounce {
-                settledValue = formatted.flatMap { $0.isEmpty ? nil : $0 }
+                settledValue = formatted ?? ""
+                adjustmentPending = false
                 return
             }
-			settledValue = nil
+            let notifyWhenSettled = adjustmentPending || movementFinished || continuingNotification
+            pendingValueShouldNotify = notifyWhenSettled
+            adjustmentPending = false
             // Delay only the accessible value, never the native slider or seek action.
+            // Retain the previous value during this delay and throughout jogging.
             pendingValue = Task { @MainActor [weak self] in
                 do {
                     try await Task.sleep(for: .milliseconds(250))
@@ -234,9 +263,12 @@ struct NativePlayheadSlider: NSViewRepresentable {
                     }
                     guard !Task.isCancelled, self.feedback == .whenStopped else { return }
                     let value = self.format(self.doubleValue)
-                    self.settledValue = value.isEmpty ? nil : value
+                    let valueChanged = self.settledValue != value
+                    self.settledValue = value
                     self.pendingValue = nil
-                    if focusedForUpdate, self.announcesValueChanges(), self.isAccessibilityFocused(),
+                    self.pendingValueShouldNotify = false
+                    if notifyWhenSettled, valueChanged, focusedForUpdate,
+                       self.announcesValueChanges(), self.isAccessibilityFocused(),
                        self.controlView?.window?.isKeyWindow == true, self.controlView?.window?.attachedSheet == nil {
                         ClipEntryDiagnostics.record("playhead.postValueChanged \(ClipEntryDiagnostics.identity(self))")
                         NSAccessibility.post(element: self, notification: .valueChanged)
@@ -246,8 +278,9 @@ struct NativePlayheadSlider: NSViewRepresentable {
         }
 
         override func accessibilityValue() -> Any? {
-            guard feedback == .whenStopped, !isMoving() else { return nil }
-            return settledValue
+            // Do not consult the live playback state here: a query between
+            // clock updates must see the same value as the previous query.
+            settledValue
         }
 
         override func accessibilityValueDescription() -> String? {

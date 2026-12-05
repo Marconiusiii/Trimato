@@ -129,7 +129,7 @@ struct ClipEditorSessionTests {
         slider.maxValue = 1
         var moving = false
         func update(_ fraction: Double) {
-            slider.doubleValue = fraction
+            slider.updatePlaybackValue(fraction)
             cell.updateSpokenValue(format: { "\(Int(($0 * 100).rounded())) seconds" },
                 feedback: .whenStopped, isMoving: { moving })
         }
@@ -138,7 +138,7 @@ struct ClipEditorSessionTests {
         #expect(cell.accessibilityValue() as? String == "0 seconds")
         moving = true
         update(0.42)
-        #expect(cell.accessibilityValue() == nil)
+        #expect(cell.accessibilityValue() as? String == "0 seconds")
         moving = false
         update(0.42)
         #expect(cell.accessibilityValue() as? String == "42 seconds")
@@ -152,9 +152,95 @@ struct ClipEditorSessionTests {
         let cell = NativePlayheadSlider.PlayheadCell()
         cell.doubleValue = 0.42
         cell.updateSpokenValue(format: { _ in "42 seconds" }, feedback: .onDemand, isMoving: { false })
-        #expect(cell.accessibilityValue() == nil)
+        #expect(cell.accessibilityValue() as? String == "")
         cell.updateSpokenValue(format: { _ in "42 seconds" }, feedback: .whenStopped, isMoving: { false })
         #expect(cell.accessibilityValue() as? String == "42 seconds")
+        cell.cancelPendingValue()
+    }
+
+    @MainActor private final class PlayheadActionRecorder: NSObject {
+        var count = 0
+        @objc func changed(_ sender: NSSlider) { count += 1 }
+    }
+
+    @Test @MainActor func playbackTicksKeepOneAccessibleValueWithoutSendingSliderActions() {
+        let slider = NativePlayheadSlider.PlayheadSlider()
+        let cell = NativePlayheadSlider.PlayheadCell()
+        let actions = PlayheadActionRecorder()
+        slider.cell = cell
+        slider.minValue = 0
+        slider.maxValue = 1
+        slider.target = actions
+        slider.action = #selector(PlayheadActionRecorder.changed(_:))
+        var moving = false
+        func update() {
+            cell.updateSpokenValue(format: { "Frame \(Int(($0 * 300).rounded()))" },
+                feedback: .whenStopped, isMoving: { moving })
+        }
+        update()
+        #expect(cell.accessibilityValue() as? String == "Frame 0")
+        moving = true
+        // A query before SwiftUI's next update must not erase the value either.
+        #expect(cell.accessibilityValue() as? String == "Frame 0")
+        for frame in 1...300 {
+            slider.updatePlaybackValue(Double(frame) / 300)
+            update()
+            #expect(slider.doubleValue == Double(frame) / 300)
+            #expect(cell.accessibilityValue() as? String == "Frame 0")
+            #expect(cell.accessibilityValueDescription() == "Frame 0")
+        }
+        #expect(actions.count == 0)
+        moving = false
+        update()
+        #expect(cell.accessibilityValue() as? String == "Frame 300")
+        cell.cancelPendingValue()
+    }
+
+    @Test @MainActor func directFrameAdjustmentStillSeeksAndNeverClearsTheAccessibleValue() {
+        let slider = NativePlayheadSlider.PlayheadSlider()
+        let cell = NativePlayheadSlider.PlayheadCell()
+        let actions = PlayheadActionRecorder()
+        slider.cell = cell
+        slider.minValue = 0
+        slider.maxValue = 1
+        slider.frameStep = 0.1
+        slider.target = actions
+        slider.action = #selector(PlayheadActionRecorder.changed(_:))
+        func update() {
+            cell.updateSpokenValue(format: { "Frame \(Int(($0 * 10).rounded()))" },
+                feedback: .whenStopped, isMoving: { false })
+        }
+        update()
+        #expect(cell.accessibilityPerformIncrement())
+        #expect(actions.count == 1)
+        #expect(slider.doubleValue == 0.1)
+        #expect(cell.accessibilityValue() as? String == "Frame 0")
+        update()
+        #expect(cell.accessibilityValue() as? String == "Frame 1")
+        #expect(cell.accessibilityPerformDecrement())
+        update()
+        #expect(actions.count == 2)
+        #expect(slider.doubleValue == 0)
+        #expect(cell.accessibilityValue() as? String == "Frame 0")
+        cell.cancelPendingValue()
+    }
+
+    @Test @MainActor func onDemandValueStaysEmptyThroughPlaybackAndAdjustment() {
+        let slider = NativePlayheadSlider.PlayheadSlider()
+        let cell = NativePlayheadSlider.PlayheadCell()
+        slider.cell = cell
+        slider.minValue = 0
+        slider.maxValue = 1
+        var moving = false
+        for fraction in [0.0, 0.1, 0.2, 0.8] {
+            slider.updatePlaybackValue(fraction)
+            cell.beginAdjustment()
+            cell.updateSpokenValue(format: { "Frame \(Int($0 * 100))" },
+                feedback: .onDemand, isMoving: { moving })
+            #expect(cell.accessibilityValue() as? String == "")
+            #expect(cell.accessibilityValueDescription() == "")
+            moving.toggle()
+        }
         cell.cancelPendingValue()
     }
 
