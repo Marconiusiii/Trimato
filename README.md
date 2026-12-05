@@ -61,7 +61,15 @@ For editing instructions and keyboard shortcuts, open the Trimato Manual from th
 4. Configure signing for your development team if needed.
 5. Build and run with Command-R.
 
-To create a Release build from the repository root:
+Before a Release build or Xcode archive, run the release-preparation check from the repository root:
+
+```sh
+./Trimato/prepare-release.sh
+```
+
+This checks the bundled FFmpeg and FFprobe versions against the build pin and reports the latest official maintenance and stable releases. An unavailable check or an outstanding maintenance update stops preparation. A newer release series is reported for compatibility review; nothing is automatically upgraded. The local installer runs this check too. Ordinary Xcode builds and archives do not contact the release server automatically, so run this step before archiving in Xcode.
+
+To create a Release build after that check:
 
 ```sh
 xcodebuild \

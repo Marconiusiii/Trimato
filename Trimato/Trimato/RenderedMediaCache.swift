@@ -16,10 +16,10 @@ actor RenderedMediaCache {
         limit = maximumByteCount
     }
 
-    nonisolated static func key(source: URL, recipe: Data) throws -> String {
+    nonisolated static func key(source: URL, recipe: Data, engineVersion: String = FFmpegRunner.bundledVersion) throws -> String {
         let source = source.resolvingSymlinksInPath().standardizedFileURL
         let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
-        let identity = ["render-v1", source.path, String(describing: attributes[.systemNumber]),
+        let identity = ["render-v1", engineVersion, source.path, String(describing: attributes[.systemNumber]),
             String(describing: attributes[.systemFileNumber]), String(describing: attributes[.size]),
             String((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)].joined(separator: "\n")
         return SHA256.hash(data: Data(identity.utf8) + recipe).map { String(format: "%02x", $0) }.joined()

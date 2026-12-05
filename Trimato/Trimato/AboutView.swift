@@ -3,7 +3,7 @@ import SwiftUI
 
 enum AboutInformation {
     static let copyright = "© 2026 Marco Salsiccia"
-    static let ffmpegAcknowledgment = "Includes FFmpeg 8.1.2, licensed under the GNU Lesser General Public License version 2.1 or later."
+    static let ffmpegAcknowledgment = "Includes FFmpeg \(FFmpegRunner.bundledVersion), licensed under the GNU Lesser General Public License version 2.1 or later."
 
     static func versionText(bundle: Bundle = .main) -> String {
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"

@@ -11,6 +11,18 @@ struct FasterMediaEngineTests {
         return url
     }
 
+    @Test func cachedEffectsAreSeparatedByFFmpegVersion() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("interview.wav")
+        try Data("Interview source identity".utf8).write(to: source)
+        let recipe = Data("background noise reduction".utf8)
+        let previous = try RenderedMediaCache.key(source: source, recipe: recipe, engineVersion: "8.1.2")
+        let updated = try RenderedMediaCache.key(source: source, recipe: recipe, engineVersion: "8.1.4")
+        #expect(previous != updated)
+        #expect(try RenderedMediaCache.key(source: source, recipe: recipe) == updated)
+    }
+
     @Test func binaryFrameSearchHandlesBoundariesAndVariableIntervals() {
         let frames = [0.0, 0.033, 0.09, 0.2].map { CMTime(seconds: $0, preferredTimescale: 1_000_000) }
         #expect(FrameTimestampSearch.firstAfter(frames[1], in: frames) == 2)

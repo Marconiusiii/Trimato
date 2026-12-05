@@ -113,6 +113,7 @@ private nonisolated final class FFmpegOutputCollector: @unchecked Sendable {
 }
 
 nonisolated struct FFmpegRunner {
+    static let bundledVersion = "8.1.4"
     nonisolated private static let signposter = OSSignposter(
         subsystem: "com.marconius.trimato", category: "Media processing"
     )

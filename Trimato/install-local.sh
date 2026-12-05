@@ -12,6 +12,8 @@ if pgrep -x Trimato >/dev/null 2>&1; then
     exit 1
 fi
 
+"${PROJECT_DIRECTORY}/prepare-release.sh"
+
 xcodebuild \
     -project "${PROJECT_DIRECTORY}/Trimato.xcodeproj" \
     -scheme Trimato \

@@ -1,19 +1,31 @@
 #!/bin/zsh
 set -euo pipefail
 
-FFMPEG_VERSION="8.1.2"
+if (( $# > 1 )) || [[ "${1:-}" != "" && "${1:-}" != "--package-only" ]]; then
+    print -u2 "Usage: build-ffmpeg.sh [--package-only]"
+    exit 1
+fi
+
+FFMPEG_VERSION="8.1.4"
+SOURCE_SHA256="8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
 SCRIPT_DIRECTORY="${0:A:h}"
 PROJECT_DIRECTORY="${SCRIPT_DIRECTORY:h:h}"
 SOURCE_ARCHIVE="${SCRIPT_DIRECTORY}/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 SOURCE_DIRECTORY="${SCRIPT_DIRECTORY}/ffmpeg-${FFMPEG_VERSION}"
-BUILD_ROOT="${SCRIPT_DIRECTORY}/build-lgpl"
+BUILD_ROOT="${SCRIPT_DIRECTORY}/build-lgpl/${FFMPEG_VERSION}"
 OUTPUT_DIRECTORY="${PROJECT_DIRECTORY}/Trimato/Resources/Tools"
 SYMBOL_DIRECTORY="${SCRIPT_DIRECTORY}/Symbols"
 DEPLOYMENT_TARGET="13.0"
 MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
 
 if [[ ! -f "${SOURCE_ARCHIVE}" ]]; then
-    curl -L "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o "${SOURCE_ARCHIVE}"
+    curl --fail --location --connect-timeout 20 --max-time 300 "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o "${SOURCE_ARCHIVE}"
+fi
+
+actual_sha256="$(shasum -a 256 "${SOURCE_ARCHIVE}" | awk '{print $1}')"
+if [[ "${actual_sha256}" != "${SOURCE_SHA256}" ]]; then
+    print -u2 "FFmpeg source checksum mismatch. Download the pinned release again."
+    exit 1
 fi
 
 if [[ ! -d "${SOURCE_DIRECTORY}" ]]; then
@@ -73,8 +85,9 @@ build_architecture() {
         --disable-muxer=hls \
         --enable-audiotoolbox \
         --enable-videotoolbox
-    make -j"$(sysctl -n hw.logicalcpu)" ffmpeg ffprobe
+    make -j"${FFMPEG_BUILD_JOBS:-4}" ffmpeg ffprobe
     cp ffmpeg ffprobe "${architecture_install}/"
+    print -r -- "${FFMPEG_VERSION}" > "${architecture_install}/version"
     popd >/dev/null
 }
 
@@ -82,24 +95,32 @@ build_architectures=(arm64 x86_64)
 if [[ -n "${FFMPEG_BUILD_ARCHITECTURES:-}" ]]; then
     build_architectures=(${=FFMPEG_BUILD_ARCHITECTURES})
 fi
-for architecture in "${build_architectures[@]}"; do
-    build_architecture "${architecture}"
+if [[ "${1:-}" != "--package-only" ]]; then
+    for architecture in "${build_architectures[@]}"; do
+        build_architecture "${architecture}"
+    done
+fi
+
+# Stage the complete package before replacing the redistributable tools.
+for architecture in arm64 x86_64; do
+    [[ "$(cat "${BUILD_ROOT}/${architecture}/install/version")" == "${FFMPEG_VERSION}" ]] || exit 1
 done
+STAGING_DIRECTORY="$(mktemp -d "${BUILD_ROOT}/package.XXXXXX")"
+mkdir -p "${STAGING_DIRECTORY}/Symbols"
 
 lipo -create \
     "${BUILD_ROOT}/arm64/install/ffmpeg" \
     "${BUILD_ROOT}/x86_64/install/ffmpeg" \
-    -output "${OUTPUT_DIRECTORY}/ffmpeg"
+    -output "${STAGING_DIRECTORY}/ffmpeg"
 lipo -create \
     "${BUILD_ROOT}/arm64/install/ffprobe" \
     "${BUILD_ROOT}/x86_64/install/ffprobe" \
-    -output "${OUTPUT_DIRECTORY}/ffprobe"
-chmod 755 "${OUTPUT_DIRECTORY}/ffmpeg" "${OUTPUT_DIRECTORY}/ffprobe"
+    -output "${STAGING_DIRECTORY}/ffprobe"
+chmod 755 "${STAGING_DIRECTORY}/ffmpeg" "${STAGING_DIRECTORY}/ffprobe"
 
 for tool_name in ffmpeg ffprobe; do
-    tool_path="${OUTPUT_DIRECTORY}/${tool_name}"
-    symbol_path="${SYMBOL_DIRECTORY}/${tool_name}.dSYM"
-    rm -rf "${symbol_path}"
+    tool_path="${STAGING_DIRECTORY}/${tool_name}"
+    symbol_path="${STAGING_DIRECTORY}/Symbols/${tool_name}.dSYM"
     xcrun dsymutil "${tool_path}" -o "${symbol_path}"
 
     binary_uuids="$(xcrun dwarfdump --uuid "${tool_path}" | sed -E 's/^UUID: ([^ ]+) \(([^)]+)\).*/\2 \1/' | sort)"
@@ -113,21 +134,32 @@ for tool_name in ffmpeg ffprobe; do
 done
 
 # Record the configuration from both actual builds rather than maintaining release flags by hand.
-python3 - "${SCRIPT_DIRECTORY}" "${DEPLOYMENT_TARGET}" <<'PYCONFIG'
+python3 - "${BUILD_ROOT}" "${DEPLOYMENT_TARGET}" "${FFMPEG_VERSION}" "${STAGING_DIRECTORY}" <<'PYCONFIG'
 import json
 from pathlib import Path
 import re
 import sys
 root = Path(sys.argv[1])
-lines = ["FFmpeg version: 8.1.2", "Architectures: arm64 x86_64", f"Minimum macOS: {sys.argv[2]}", "License: LGPL version 2.1 or later", ""]
+lines = [f"FFmpeg version: {sys.argv[3]}", "Architectures: arm64 x86_64", f"Minimum macOS: {sys.argv[2]}", "License: LGPL version 2.1 or later", ""]
 for architecture in ("arm64", "x86_64"):
-    header = (root / "build-lgpl" / architecture / "config.h").read_text()
+    header = (root / architecture / "config.h").read_text()
     value = re.search(r'^#define FFMPEG_CONFIGURATION (".*")$', header, re.MULTILINE)
     if value is None:
         raise SystemExit(f"Missing {architecture} configuration")
     lines += [f"Complete {architecture} configuration:", json.loads(value[1]), ""]
-(root / "build-configuration.txt").write_text("\n".join(lines))
+(Path(sys.argv[4]) / "build-configuration.txt").write_text("\n".join(lines))
 PYCONFIG
+
+for tool_name in ffmpeg ffprobe; do
+    "${STAGING_DIRECTORY}/${tool_name}" -version | head -n 1 | grep -F "${tool_name} version ${FFMPEG_VERSION} "
+    architectures="$(lipo -archs "${STAGING_DIRECTORY}/${tool_name}" | tr ' ' '\n' | sort | paste -sd ' ' -)"
+    [[ "${architectures}" == "arm64 x86_64" ]] || { print -u2 "Missing FFmpeg architecture."; exit 1; }
+done
+for tool_name in ffmpeg ffprobe; do
+    cp "${STAGING_DIRECTORY}/${tool_name}" "${OUTPUT_DIRECTORY}/${tool_name}"
+    ditto "${STAGING_DIRECTORY}/Symbols/${tool_name}.dSYM" "${SYMBOL_DIRECTORY}/${tool_name}.dSYM"
+done
+cp "${STAGING_DIRECTORY}/build-configuration.txt" "${SCRIPT_DIRECTORY}/build-configuration.txt"
 
 "${OUTPUT_DIRECTORY}/ffmpeg" -hide_banner -version
 "${OUTPUT_DIRECTORY}/ffprobe" -hide_banner -version

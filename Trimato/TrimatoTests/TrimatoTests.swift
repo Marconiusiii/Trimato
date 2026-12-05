@@ -308,8 +308,8 @@ struct TrimatoTests {
         let ffmpeg = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-version"])
         let ffprobe = try await FFmpegRunner.run(tool: .ffprobe, arguments: ["-version"])
 
-        #expect(String(decoding: ffmpeg.standardOutput, as: UTF8.self).contains("ffmpeg version 8.1.2"))
-        #expect(String(decoding: ffprobe.standardOutput, as: UTF8.self).contains("ffprobe version 8.1.2"))
+        #expect(String(decoding: ffmpeg.standardOutput, as: UTF8.self).contains("ffmpeg version 8.1.4"))
+        #expect(String(decoding: ffprobe.standardOutput, as: UTF8.self).contains("ffprobe version 8.1.4"))
     }
 
     @Test func bundledFFmpegToolsOnlyExposeLocalProtocols() async throws {
@@ -738,7 +738,7 @@ struct TrimatoTests {
     @Test func aboutInformationIsAccessibleAndAcknowledgesFFmpeg() throws {
         #expect(AboutInformation.copyright == "© 2026 Marco Salsiccia")
         #expect(!AboutInformation.copyright.contains("Copyright ©"))
-        #expect(AboutInformation.ffmpegAcknowledgment.contains("FFmpeg 8.1.2"))
+        #expect(AboutInformation.ffmpegAcknowledgment.contains("FFmpeg 8.1.4"))
         #expect(AboutInformation.ffmpegAcknowledgment.contains("GNU Lesser General Public License"))
         #expect(AboutInformation.versionText().hasPrefix("Version "))
 
