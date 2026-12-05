@@ -113,6 +113,7 @@ final class ProjectController: ObservableObject {
     @Published private(set) var applyingTransitionProgress: Double?
     @Published var isImporting = false
     @Published private(set) var isRelinkingMedia = false
+    @Published var folderRelinkSession: FolderRelinkSession?
     @Published private(set) var canCancelImport = false
     @Published private(set) var importProgress: Double?
     @Published private(set) var importDetail: String?
@@ -700,20 +701,100 @@ final class ProjectController: ObservableObject {
 
     nonisolated static func validatedRelinkReplacement(_ candidate: MediaAssetRecord, for asset: MediaAssetRecord,
                                                        requiredEnd: ProjectTime) throws -> MediaAssetRecord {
-        var replacement = candidate
-        if asset.image != nil {
-            guard replacement.image != nil else {
-                throw MediaSourceError.unreadable("Choose a JPEG, PNG, or HEIF image to relink this source.")
+        try MediaRelinking.replacement(candidate, for: asset, requiredEnd: requiredEnd)
+    }
+
+    var canRelinkMediaFolder: Bool {
+        !mediaFiles.isBusy && !isImporting && !isExporting && !isRelinkingMedia &&
+        projectFilePanel == nil && folderRelinkSession == nil && project.media.contains(where: \.usesExternalMedia)
+    }
+
+    func relinkMediaFolder() {
+        guard canRelinkMediaFolder, NSApp.modalWindow == nil,
+              let window = projectSaveCoordinator?.attachedWindow, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Relink Media Folder"
+        panel.prompt = "Relink"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        projectFilePanel = panel
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            let folder = response == .OK ? panel.url : nil
+            self.projectFilePanel = nil
+            panel.orderOut(nil)
+            guard let folder else { return }
+            Task { @MainActor in
+                await Task.yield()
+                self.relinkMissingMedia(in: folder)
             }
-            replacement.image = asset.image
-            replacement.duration = asset.duration
-            return replacement
         }
-        guard replacement.image == nil, (!asset.hasVideo || replacement.hasVideo),
-              (!asset.hasAudio || replacement.hasAudio), replacement.duration >= requiredEnd else {
-            throw QuitDraftError(message: "Choose media with the audio and video required by this source and enough duration for its existing edits.")
+    }
+
+    private func relinkMissingMedia(in folder: URL) {
+        let session = FolderRelinkSession()
+        folderRelinkSession = session
+        isRelinkingMedia = true
+        let snapshot = project
+        let projectFolder = projectSaveCoordinator?.projectURL?.deletingLastPathComponent()
+        session.task = Task { @MainActor in
+            let scoped = folder.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { folder.stopAccessingSecurityScopedResource() }
+                isRelinkingMedia = false
+                session.isRunning = false
+                session.task = nil
+            }
+            do {
+                let files = try await MediaRelinking.files(in: folder)
+                var replacements: [MediaAssetRecord] = []
+                var issues: [String] = []
+                let missing = snapshot.media.filter {
+                    $0.usesExternalMedia && MediaFileAccess.resolve($0, folder: projectFolder,
+                        folderBookmark: snapshot.recordingsFolderBookmark) == nil
+                }
+                for asset in missing {
+                    try Task.checkCancellation()
+                    session.status = "Checking \(asset.name)"
+                    do {
+                        let url = try MediaRelinking.uniqueMatch(for: asset, among: missing, files: files)
+                        let candidate = try await ProjectImportCoordinator.importAsset(at: url)
+                        guard candidate.bookmarkData != nil else {
+                            throw QuitDraftError(message: "Access to the replacement could not be saved. Use Relink Media to select this file directly.")
+                        }
+                        replacements.append(try Self.validatedRelinkReplacement(candidate, for: asset,
+                            requiredEnd: MediaFileAccess.requiredEnd(for: asset.id, in: snapshot)))
+                    } catch is CancellationError { throw CancellationError() }
+                    catch { issues.append("\(asset.name): \(error.localizedDescription)") }
+                }
+                try Task.checkCancellation()
+                guard project == snapshot else {
+                    throw QuitDraftError(message: "The project changed during the folder search. Run Relink Media Folder again.")
+                }
+                applyRelinkReplacements(replacements)
+                mediaFiles.refresh()
+                session.status = "Relinked \(replacements.count) source\(replacements.count == 1 ? "" : "s")."
+                session.issues = issues
+            } catch is CancellationError {
+                session.status = "Folder relinking cancelled."
+            } catch {
+                session.status = "Folder relinking failed."
+                session.issues = [error.localizedDescription]
+            }
         }
-        return replacement
+    }
+
+    func applyRelinkReplacements(_ replacements: [MediaAssetRecord]) {
+        guard !replacements.isEmpty else { return }
+        for replacement in replacements { mediaLocationOverrides[replacement.id] = nil }
+        mutateProject(actionName: "Relink Media") { project in
+            for replacement in replacements {
+                guard let index = project.media.firstIndex(where: { $0.id == replacement.id }) else { continue }
+                project.media[index] = replacement
+            }
+        }
     }
 
     private func relink(_ asset: MediaAssetRecord, to url: URL) {

@@ -38,6 +38,7 @@ final class ProjectMediaFiles: ObservableObject {
     private var scan: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var pendingRelink: UUID?
+    private var pendingFolderRelink = false
     private var pendingImportDecision: ImportedFileHandling?
     private var hasImportDecision = false
     private var importChoice: CheckedContinuation<ImportedFileHandling?, Never>?
@@ -108,7 +109,17 @@ final class ProjectMediaFiles: ObservableObject {
         prompt = nil
     }
 
+    func requestFolderRelink() {
+        pendingFolderRelink = true
+        prompt = nil
+    }
+
     func promptDismissed() {
+        if pendingFolderRelink {
+            pendingFolderRelink = false
+            controller?.relinkMediaFolder()
+            return
+        }
         if let completion = importChoice, hasImportDecision {
             importChoice = nil
             hasImportDecision = false
@@ -276,6 +287,7 @@ struct ProjectMediaFilesPrompt: View {
                     }.frame(height: min(CGFloat(result.message.count / 60 + 2) * 22, 240))
                 } else if !model.missingAssets.isEmpty {
                     Text("Relink these sources, then run Consolidate Clips again.")
+                    Button("Relink Media Folder...") { model.requestFolderRelink() }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(model.missingAssets) { asset in

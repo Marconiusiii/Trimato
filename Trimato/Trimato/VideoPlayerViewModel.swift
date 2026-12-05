@@ -474,6 +474,7 @@ final class VideoPlayerViewModel: ObservableObject {
         initialInMarker: ProjectTime? = nil,
         initialOutMarker: ProjectTime? = nil,
         restoringClipFile: Bool = false,
+        relinkingOriginalFilename: String? = nil,
         audioOnly: Bool = false,
         initialStandaloneMix: StandaloneClipMix? = nil,
         loaded: (@MainActor () -> Void)? = nil
@@ -587,7 +588,10 @@ final class VideoPlayerViewModel: ObservableObject {
                     let end = ProjectTime(loadedDuration)
                     guard sourceSegments?.contains(where: { !$0.sourceRange.isValid || $0.sourceRange.end > end }) != true,
                           [initialInMarker, initialOutMarker].compactMap({ $0 }).allSatisfy({ $0 >= .zero && $0 <= ProjectTime(timeline.duration) }) else {
-                        throw MediaSourceError.unreadable("The saved clip extends beyond this media. Relink the original file.")
+                        throw MediaSourceError.unreadable(relinkingOriginalFilename.map {
+                            MediaRelinking.mismatch(selected: url.lastPathComponent, original: $0,
+                                reason: "The selected file does not contain the time range required by the saved clip.")
+                        } ?? "The saved clip extends beyond this media. Relink the original file.")
                     }
                 }
                 let playbackAsset: AVAsset

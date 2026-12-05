@@ -201,6 +201,9 @@ struct EditorWorkspaceView: View {
                     cancel: controller.dismissProjectSettings
                 )
             }
+            .sheet(item: $controller.folderRelinkSession) { session in
+                FolderRelinkSheet(session: session) { controller.folderRelinkSession = nil }
+            }
             .sheet(item: Binding(get: { controller.mediaFiles.prompt }, set: { _ in controller.mediaFiles.dismissPrompt() }), onDismiss: controller.mediaFiles.promptDismissed) { kind in
                 ProjectMediaFilesPrompt(model: controller.mediaFiles, kind: kind)
             }

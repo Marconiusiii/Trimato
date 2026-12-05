@@ -414,7 +414,9 @@ struct StandaloneClipEditorView: View {
         resourceAccess = access
         needsRelink = false
         viewModel.load(url: url, sourceSegments: file.segments?.map { SourceSegment(sourceRange: $0) }, initialInMarker: file.inPoint,
-            initialOutMarker: file.outPoint, restoringClipFile: true, initialStandaloneMix: file.audioMix ?? .neutral, loaded: {
+            initialOutMarker: file.outPoint, restoringClipFile: true,
+            relinkingOriginalFilename: replacement == nil ? nil : URL(fileURLWithPath: file.source.originalPath).lastPathComponent,
+            initialStandaloneMix: file.audioMix ?? .neutral, loaded: {
                 if replacement != nil {
                     let request = ExternalMediaOpenRequest(url: url)
                     document.project.cuttingBoard?.source = MediaFileReference(originalPath: url.path, bookmarkData: request.bookmarkData)

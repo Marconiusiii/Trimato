@@ -515,6 +515,8 @@ private struct ProjectFileCommands: Commands {
 
         }
         CommandGroup(after: .newItem) {
+            Button("Relink Media Folder...") { controller?.relinkMediaFolder() }
+                .disabled(controller?.canRelinkMediaFolder != true)
             Button("Consolidate Clips…") { controller?.mediaFiles.showConsolidation() }
                 .disabled(controller == nil || controller?.isImporting == true || controller?.isExporting == true || controller?.isRelinkingMedia == true || controller?.mediaFiles.isBusy == true)
             Button("Import Files\u{2026}") { controller?.importFiles() }
