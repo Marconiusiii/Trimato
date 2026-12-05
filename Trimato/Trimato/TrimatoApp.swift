@@ -347,7 +347,7 @@ struct TrimatoApp: App {
             TrimatoSettingsView().editorAppearance()
         }
 
-        Window("FFmpeg License", id: "ffmpeg-license") {
+        Window("Third-Party Licenses", id: "ffmpeg-license") {
             FFmpegLicenseView().editorAppearance()
         }
         .defaultSize(width: 720, height: 600)

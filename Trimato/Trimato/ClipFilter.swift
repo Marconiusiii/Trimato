@@ -10,9 +10,9 @@ nonisolated struct FilterParameter: Identifiable, Sendable {
 
 nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case brightnessContrast, colorAdjustment, blackAndWhite, bleachBypass, technicolor, sharpen, videoNoise, cropOrientation
-    case tone, backgroundNoise, evenVolume, matchLoudness, reverb, plateReverb, echo, softenS, limitPeaks
+    case tone, backgroundNoise, vocalIsolation, evenVolume, matchLoudness, reverb, plateReverb, echo, softenS, limitPeaks
     var id: Self { self }
-    var isAudio: Bool { [.tone, .backgroundNoise, .evenVolume, .matchLoudness, .reverb, .plateReverb, .echo, .softenS, .limitPeaks].contains(self) }
+    var isAudio: Bool { [.tone, .backgroundNoise, .vocalIsolation, .evenVolume, .matchLoudness, .reverb, .plateReverb, .echo, .softenS, .limitPeaks].contains(self) }
     var title: String {
         switch self {
         case .brightnessContrast: "Brightness and Contrast"
@@ -25,6 +25,7 @@ nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Se
         case .cropOrientation: "Crop and Orientation"
         case .tone: "Equalizer"
         case .backgroundNoise: "Reduce Background Noise"
+        case .vocalIsolation: "Vocal Isolation"
         case .evenVolume: "Even Out Volume"
         case .matchLoudness: "Match Loudness"
         case .reverb: "Reverb"
@@ -46,6 +47,7 @@ nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Se
         case .cropOrientation: "Remove pixels from the edges, then rotate or flip the image. The result fits the project frame."
         case .tone: "Adjust low, middle, and high frequencies or reduce rumble and hiss."
         case .backgroundNoise: "Reduce steady background noise. Strong reduction can affect speech."
+        case .vocalIsolation: "Reduce background sounds around spoken voice."
         case .evenVolume: "Compress louder passages and limit peaks to reduce changes in volume."
         case .matchLoudness: "Adjust the retained edit toward a target perceived loudness, measured in LUFS."
         case .plateReverb: "Add a smooth, bright reverberation. The effect ends at the clip’s Out point."
@@ -75,6 +77,7 @@ nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Se
         case .softenS: [p("amount", "Amount", 0...100, 50, 1)]
         case .limitPeaks: [p("ceiling", "Peak ceiling", -18 ... -1, -3, 0.5)]
         case .backgroundNoise: [p("noiseFloor", "Background Noise Level", -80 ... -20, -50, 1), p("amount", "Reduction Amount", 0.01...30, 12)]
+        case .vocalIsolation: [p("mix", "Processed Audio Mix", 0...100, 100, 1)]
         case .evenVolume: [p("threshold", "Start smoothing above", -40...0, -18, 1), p("ratio", "Smoothing strength", 1...10, 3)]
         case .matchLoudness: [p("target", "Playback loudness", -30 ... -10, -16, 1), p("peak", "Peak ceiling", -9 ... -1, -1, 0.1)]
         }
@@ -124,6 +127,8 @@ nonisolated struct ClipFilter: Codable, Hashable, Identifiable, Sendable {
         case .cropOrientation: orientationGraph
         case .tone: FFmpegTimelineEffectRenderer.audioFilter(for: toneSettings) ?? "anull"
         case .backgroundNoise: "afftdn=nr=\(value("amount")):nf=\(value("noiseFloor")):gs=5"
+        // The renderer resolves and validates the bundled model before building this graph.
+        case .vocalIsolation: "anull"
         case .evenVolume: "acompressor=threshold=\(pow(10, value("threshold") / 20)):ratio=\(value("ratio")):attack=20:release=250,alimiter=limit=0.891251:level=false"
         case .matchLoudness: "loudnorm=I=\(value("target")):TP=\(value("peak")):LRA=11"
         case .reverb: reverbGraph(sampleRate: sampleRate)

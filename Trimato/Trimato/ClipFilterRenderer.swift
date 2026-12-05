@@ -21,6 +21,7 @@ nonisolated enum ClipFilterRenderer {
         for filter in filters { try filter.validate() }
         struct Recipe: Encodable {
             let noiseReductionRevision = 1
+            let vocalIsolationModel: String?
             let filters: [ClipFilter]
             let audio: Bool
             let duration: Double
@@ -31,7 +32,9 @@ nonisolated enum ClipFilterRenderer {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let stableID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-        let recipe = try encoder.encode(Recipe(filters: filters.map { value in
+        let recipe = try encoder.encode(Recipe(
+            vocalIsolationModel: filters.contains { $0.kind == .vocalIsolation && $0.enabled } ? VocalIsolation.cacheIdentity : nil,
+            filters: filters.map { value in
             var filter = value; filter.id = stableID; return filter
         }, audio: audio, duration: duration, ranges: segments?.map(\.sourceRange),
             audioSettings: audioSettings, voiceRanges: (audioSettings?.voice?.isActive == true || filters.contains { $0.kind == .matchLoudness }) ? voiceSegments?.map(\.sourceRange) : nil))
@@ -193,6 +196,8 @@ nonisolated enum ClipFilterRenderer {
                     filter: filter, segments: voiceSegments))
             } else if filter.kind == .backgroundNoise {
                 effects.append(try await ClipNoiseReducer.graph(source: source, preceding: effects, filter: filter))
+            } else if filter.kind == .vocalIsolation {
+                effects.append(try VocalIsolation.graph(filter: filter, sampleRate: sampleRate))
             } else { effects.append(filter.graph(sampleRate: sampleRate)) }
         }
         let graph = (audio ? ["aformat=sample_fmts=fltp"] : []) + effects

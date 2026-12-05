@@ -480,6 +480,7 @@ struct ClipFilterParameters: View {
     }
 
     private func unit(_ parameter: FilterParameter) -> String {
+        if filter.kind == .vocalIsolation { return "percent" }
         if parameter.id == "delay" { return "milliseconds" }
         if filter.kind == .plateReverb { return parameter.id == "length" ? "seconds" : "percent" }
         if ["highpass", "lowpass"].contains(parameter.id) { return "Hz" }

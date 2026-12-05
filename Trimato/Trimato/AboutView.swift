@@ -38,11 +38,15 @@ struct AboutView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(EditorTheme.secondaryText)
 
+            Text("Includes the RNNoise speech model under the BSD 3-Clause license.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(EditorTheme.secondaryText)
+
             Link("Visit the FFmpeg website", destination: URL(string: "https://ffmpeg.org/")!)
 
             Link("Privacy policy", destination: URL(string: "https://marconius.com/trimato/privacy/")!)
 
-            Button("View FFmpeg License") {
+            Button("View Third-Party Licenses") {
                 openWindow(id: "ffmpeg-license")
             }
         }
@@ -59,12 +63,16 @@ struct FFmpegLicenseView: View {
               let text = try? String(contentsOf: url, encoding: .utf8) else {
             return "The bundled FFmpeg license could not be loaded."
         }
-        return text
+        let modelLicenseURL = Bundle.main.url(forResource: "RNNoise-LICENSE", withExtension: "txt")
+            ?? Bundle.main.url(forResource: "RNNoise-LICENSE", withExtension: "txt", subdirectory: "Models")
+        let modelLicense = modelLicenseURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            ?? "The bundled RNNoise license could not be loaded."
+        return "FFmpeg\n\n" + text + "\n\nRNNoise Speech Model\n\n" + modelLicense
     }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("FFmpeg License")
+            Text("Third-Party Licenses")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .padding(20)
