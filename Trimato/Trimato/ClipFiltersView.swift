@@ -443,7 +443,7 @@ struct ClipFilterParameters: View {
             }
         }
         if filter.kind == .backgroundNoise {
-            Toggle("Automatically detect noise", isOn: Binding(
+            Toggle("Detect background noise level automatically", isOn: Binding(
                 get: { filter.detectsNoiseAutomatically },
                 set: { filter.automaticNoiseDetection = $0 }))
         }

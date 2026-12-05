@@ -74,7 +74,7 @@ nonisolated enum ClipFilterKind: String, Codable, CaseIterable, Identifiable, Se
         case .echo: [p("delay", "Delay", 50...1000, 250, 10), p("amount", "Strength", 0...80, 30, 1)]
         case .softenS: [p("amount", "Amount", 0...100, 50, 1)]
         case .limitPeaks: [p("ceiling", "Peak ceiling", -18 ... -1, -3, 0.5)]
-        case .backgroundNoise: [p("amount", "Noise reduction", 0.01...30, 12), p("noiseFloor", "Noise level", -80 ... -20, -50, 1)]
+        case .backgroundNoise: [p("noiseFloor", "Background Noise Level", -80 ... -20, -50, 1), p("amount", "Reduction Amount", 0.01...30, 12)]
         case .evenVolume: [p("threshold", "Start smoothing above", -40...0, -18, 1), p("ratio", "Smoothing strength", 1...10, 3)]
         case .matchLoudness: [p("target", "Playback loudness", -30 ... -10, -16, 1), p("peak", "Peak ceiling", -9 ... -1, -1, 0.1)]
         }

@@ -17,7 +17,7 @@ nonisolated enum ClipNoiseReducer {
         let text = String(decoding: result.standardOutput, as: UTF8.self)
         let readings = text.split(separator: "\n").filter { $0.hasPrefix("lavfi.astats.Overall.RMS_level=") }
         guard !readings.isEmpty else {
-            throw MediaSourceError.unreadable("Reduce Background Noise could not measure the noise level. Turn off Automatically detect noise and set Noise level manually.")
+            throw MediaSourceError.unreadable("Reduce Background Noise could not measure the noise level. Turn off Detect background noise level automatically and set Background Noise Level manually.")
         }
         let levels = readings.compactMap { Double($0.split(separator: "=").last ?? "") }
             .filter { $0.isFinite && $0 > -90 }.sorted()
