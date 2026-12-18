@@ -124,6 +124,7 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	private var restart: Restart?
 	private let readTimeout: TimeInterval
 	private let frameDuration: CMTime
+	private let movieEnd: CMTime?
 	private var nextFrame: CMTime?
 	private let readiness: WriterReadiness
 	private let queue: DispatchQueue
@@ -146,7 +147,8 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 		 samples: ExportSampleReader, start: CMTime, duration: Double,
          progress: (@MainActor @Sendable (Double) -> Void)? = nil,
 		 readerStop: ExportReaderStop, readiness: WriterReadiness,
-		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
+		 movieEnd: CMTime? = nil, readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
+		self.movieEnd = movieEnd
 		self.frameDuration = frameDuration
 		self.restart = restart
 		self.readTimeout = readTimeout
@@ -217,6 +219,30 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 		}
 	}
 
+	// The movie mixer supplies interleaved PCM. A final buffer may straddle
+	// the selected out point even when its start time is inside the range.
+	static func boundedAudio(_ sample: CMSampleBuffer, end: CMTime) throws -> CMSampleBuffer? {
+		let start = CMSampleBufferGetPresentationTimeStamp(sample)
+		guard start.isNumeric, end.isNumeric else { throw ExportFailure.verification }
+		guard start < end else { return nil }
+		let duration = CMSampleBufferGetDuration(sample)
+		if duration.isNumeric, duration > .zero, start + duration <= end { return sample }
+		guard let format = CMSampleBufferGetFormatDescription(sample),
+			let audio = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+			audio.mFormatID == kAudioFormatLinearPCM, audio.mSampleRate > 0,
+			audio.mSampleRate <= Double(Int32.max), audio.mSampleRate.rounded() == audio.mSampleRate else {
+			throw ExportFailure.cannotEncode
+		}
+		let frames = (end - start).convertScale(Int32(audio.mSampleRate), method: .roundTowardPositiveInfinity).value
+		guard frames > 0 else { return nil }
+		guard frames < CMSampleBufferGetNumSamples(sample) else { return sample }
+		var clipped: CMSampleBuffer?
+		guard CMSampleBufferCopySampleBufferForRange(allocator: kCFAllocatorDefault, sampleBuffer: sample,
+			sampleRange: CFRange(location: 0, length: Int(frames)), sampleBufferOut: &clipped) == noErr,
+			let clipped else { throw ExportFailure.cannotEncode }
+		return clipped
+	}
+
 	private func appendAvailable() {
         guard continuation != nil else { return }
         while input.isReadyForMoreMediaData {
@@ -228,8 +254,20 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
             guard !cancelled, writer.status == .writing, reader.status != .failed else { checkFailure(); return }
 			report?.input(video: isVideo, state: "reading")
 			let result: CMSampleBuffer?
-			do { result = try readSample() }
-			catch { finish(.failure(error)); return }
+			do {
+				if let raw = try readSample() {
+					if let movieEnd, !isVideo {
+						result = try Self.boundedAudio(raw, end: movieEnd)
+						if CMSampleBufferGetNumSamples(raw) != (result.map(CMSampleBufferGetNumSamples) ?? 0) {
+							report?.event("Final audio frames supplied=\(CMSampleBufferGetNumSamples(raw)) used=\(result.map(CMSampleBufferGetNumSamples) ?? 0)")
+						}
+					} else {
+						result = raw
+					}
+				} else {
+					result = nil
+				}
+			} catch { finish(.failure(error)); return }
 			guard let sample = result else {
 				if cancellation.withLock({ $0 }) || reader.status == .cancelled {
 					finish(.failure(CancellationError()))
@@ -318,7 +356,7 @@ nonisolated final class WriterFinalization: @unchecked Sendable {
 
 	init(_ writer: AVAssetWriter) { self.writer = writer }
 
-	func finish() async throws {
+	func finish(at end: CMTime? = nil) async throws {
 		try Task.checkCancellation()
 		await withTaskCancellationHandler {
 			await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -327,6 +365,7 @@ nonisolated final class WriterFinalization: @unchecked Sendable {
 						continuation.resume()
 						return
 					}
+					if let end { writer.endSession(atSourceTime: end) }
 					started = true
 					writer.finishWriting { continuation.resume() }
 				}
@@ -338,5 +377,65 @@ nonisolated final class WriterFinalization: @unchecked Sendable {
 			}
 		}
 		try Task.checkCancellation()
+	}
+}
+
+/// AVAssetExportSession exposes overall progress, not individual frame times.
+/// A flat percentage alone does not mean the movie has stopped growing.
+nonisolated struct NativeExportActivity {
+	private var lastChange: SuspendingClock.Instant?
+	private var progress: Float?
+	private var status: AVAssetExportSession.Status?
+	private var bytes: ExportFileObservation.Sizes?
+	let limit: Duration
+
+	mutating func stalled(progress: Float, status: AVAssetExportSession.Status, bytes: ExportFileObservation.Sizes?,
+						  now: SuspendingClock.Instant = .now) -> Bool {
+		if self.progress != progress || self.status != status || (bytes != nil && self.bytes != bytes) {
+			self.progress = progress
+			self.status = status
+			if let bytes { self.bytes = bytes }
+			lastChange = now
+		}
+		switch status {
+		case .completed, .failed, .cancelled: return false
+		default: return now - (lastChange ?? now) >= limit
+		}
+	}
+}
+
+/// Keep filesystem access off the cancellation and timeout paths. A slow
+/// destination can hold up one stat call, never a queue of pending requests.
+nonisolated final class ExportFileObservation: Sendable {
+	struct Sizes: Sendable, Equatable {
+		let output: Int64
+		let scratch: Int64
+	}
+
+	private let size = OSAllocatedUnfairLock(initialState: Optional<Sizes>.none)
+	var bytes: Sizes? { size.withLock { $0 } }
+
+	func start(_ url: URL, scratch: URL?) -> DispatchSourceTimer {
+		let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.marconius.trimato.export-size", qos: .utility))
+		timer.setEventHandler { [weak self] in
+			let manager = FileManager.default
+			func length(_ file: URL) -> Int64 {
+				let attributes = try? manager.attributesOfItem(atPath: file.path)
+				return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+			}
+			var working: Int64 = 0
+			if let scratch, let contents = manager.enumerator(at: scratch, includingPropertiesForKeys: [.isRegularFileKey]) {
+				for case let item as URL in contents {
+					if (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+						working += length(item)
+					}
+				}
+			}
+			let result = Sizes(output: length(url), scratch: working)
+			self?.size.withLock { $0 = result }
+		}
+		timer.schedule(deadline: .now(), repeating: .seconds(2))
+		timer.resume()
+		return timer
 	}
 }

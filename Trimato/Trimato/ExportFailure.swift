@@ -5,7 +5,8 @@ import Foundation
 /// retain their original domains and codes until the report has recorded them.
 nonisolated enum ExportFailure: LocalizedError {
 	case stalled
-	case incomplete
+	case retryStalled
+	case incomplete, missingPicture, missingSound, shortPicture, shortSound, tooLong
 	case verification
 	case verificationTimeout
 	case invalidTimeline
@@ -42,11 +43,19 @@ nonisolated enum ExportFailure: LocalizedError {
 		if let reason = storageMessage(error) { return reason }
 		if let failure = error as? ExportFailure {
 			switch failure {
+			case .retryStalled:
+				let save = canReport ? "Choose Save Export Report from the Help menu before starting another export. " : ""
+				return "Trimato tried twice to export the video, but both attempts stopped making progress. " + save + "Try exporting a shorter section to find where the export stops."
 			case .stalled:
 				let save = canReport ? "Before you retry, choose Save Export Report from the Help menu. " : ""
 				let next = retryFormat.map { "Try exporting again with \($0.title)." } ?? retry
 				return "Trimato stopped processing the media. " + save + next
-			case .incomplete: return "The exported file was incomplete. " + retry + followUp
+			case .incomplete: return "Part of the export was missing. " + retry + followUp
+			case .missingPicture: return "The exported movie has no video. " + retry + followUp
+			case .missingSound: return "The exported file has no audio. " + retry + followUp
+			case .shortPicture: return "The video ended too soon. " + retry + followUp
+			case .shortSound: return "The audio ended too soon. " + retry + followUp
+			case .tooLong: return "The exported file was longer than expected. " + retry + followUp
 			case .verificationTimeout: return "Checking the exported file took too long. Try exporting to a different folder on your Mac." + followUp
 			case .verification: return "Trimato couldn't check the exported file. Try exporting to a different folder on your Mac." + followUp
 			case .invalidTimeline: return "The video timeline could not be prepared. Try exporting a shorter section to find the problem clip." + followUp

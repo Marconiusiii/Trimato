@@ -60,6 +60,13 @@ nonisolated struct FFmpegMediaProbe {
             let colorTransfer: String?
             let width: Int?
             let height: Int?
+			let startTime: String?
+			let duration: String?
+			var endSeconds: Double? {
+				guard let length = Double(duration ?? ""), length.isFinite, length >= 0,
+					let start = Double(startTime ?? "0"), start.isFinite else { return nil }
+				return start + length
+			}
             let averageFrameRate: String?
             let sampleRate: String?
             let sampleFormat: String?
@@ -87,6 +94,8 @@ nonisolated struct FFmpegMediaProbe {
                 colorTransfer: String? = nil,
                 width: Int? = nil,
                 height: Int? = nil,
+				startTime: String? = nil,
+				duration: String? = nil,
                 averageFrameRate: String? = nil,
                 sampleRate: String? = nil,
                 sampleFormat: String? = nil,
@@ -104,6 +113,8 @@ nonisolated struct FFmpegMediaProbe {
                 self.colorTransfer = colorTransfer
                 self.width = width
                 self.height = height
+				self.startTime = startTime
+				self.duration = duration
                 self.averageFrameRate = averageFrameRate
                 self.sampleRate = sampleRate
                 self.sampleFormat = sampleFormat
@@ -123,6 +134,8 @@ nonisolated struct FFmpegMediaProbe {
                 case colorTransfer = "color_transfer"
                 case width
                 case height
+				case startTime = "start_time"
+				case duration
                 case averageFrameRate = "avg_frame_rate"
                 case sampleRate = "sample_rate"
                 case sampleFormat = "sample_fmt"

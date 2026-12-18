@@ -140,6 +140,7 @@ final class ProjectController: ObservableObject {
     @Published var captionFinalizationReport: CaptionFinalizationReport?
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double?
+	@Published private(set) var isRetryingExport = false
     @Published private(set) var isPresentingExportPanel = false
     @Published private(set) var copiedTimelineClipID: UUID?
     private(set) var movingClipIDs: Set<UUID> = []
@@ -1103,7 +1104,8 @@ final class ProjectController: ObservableObject {
 						mediaURLs: mediaURLs,
 						timeRange: exportRange,
 						format: format,
-						to: outputURL, audioMode: audioMode
+						to: outputURL, audioMode: audioMode,
+						onRetry: { [weak self] in self?.isRetryingExport = true }
 					) { [weak self] progress in
 						report.progress(progress)
 						guard let self else { return }
@@ -1145,6 +1147,7 @@ final class ProjectController: ObservableObject {
 						: ExportFailure.message(error, context: .project, report: report, retryFormat: retryFormat)
 				)
 			}
+			isRetryingExport = false
 			activeReport = nil
             exportTask = nil
         }

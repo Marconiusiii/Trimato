@@ -32,6 +32,8 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		var progress = 0.0
 		var preparation = 0.0
 		var session: Float?
+		var sessionState: String?
+		var outputBytes: ExportFileObservation.Sizes?
 		var video = Stream()
 		var audio = Stream()
 		var changed = ContinuousClock.now
@@ -116,6 +118,9 @@ nonisolated final class ExportReport: @unchecked Sendable {
 	func stage(_ name: StaticString) {
 		metrics.withLock {
 			$0.stage = name.description
+			$0.session = nil
+			$0.sessionState = nil
+			$0.outputBytes = nil
 			$0.changed = .now
 		}
 		event(name.description)
@@ -130,6 +135,27 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		}
 	}
 
+	func nativeSample(progress: Float, state: AVAssetExportSession.Status, bytes: ExportFileObservation.Sizes?) {
+		let name: String
+		switch state {
+		case .unknown: name = "starting"
+		case .waiting: name = "waiting"
+		case .exporting: name = "exporting"
+		case .completed: name = "completed"
+		case .failed: name = "failed"
+		case .cancelled: name = "cancelled"
+		@unknown default: name = "unknown"
+		}
+		metrics.withLock {
+			if $0.session != progress || $0.sessionState != name || (bytes != nil && $0.outputBytes != bytes) {
+				$0.changed = .now
+			}
+			$0.session = progress
+			$0.sessionState = name
+			if let bytes { $0.outputBytes = bytes }
+		}
+	}
+
 	// AVAssetExportSession exposes overall progress, not per-input timestamps.
 	// Sample off the main actor and away from the report's persistence queue.
 	func observe(_ session: AVAssetExportSession) -> Task<Void, Never> {
@@ -137,10 +163,7 @@ nonisolated final class ExportReport: @unchecked Sendable {
 			while !Task.isCancelled {
 				let value = session.progress
 				guard !Task.isCancelled else { return }
-				self?.metrics.withLock {
-					if $0.session != value { $0.changed = .now }
-					$0.session = value
-				}
+				self?.nativeSample(progress: value, state: session.status, bytes: nil)
 				try? await Task.sleep(for: .seconds(2))
 			}
 		}
@@ -171,6 +194,12 @@ nonisolated final class ExportReport: @unchecked Sendable {
 				metrics.changed = .now
 			}
 		}
+	}
+
+	func verification(container: Double, expected: Double, picture: Double?, sound: Double?,
+					  expectedPicture: Double?, expectedSound: Double?) {
+		func timing(_ value: Double?) -> String { value.map { String($0) } ?? "unknown" }
+		event("Checking duration seconds=\(container) expected=\(expected) video end=\(timing(picture)) expected=\(timing(expectedPicture)) audio end=\(timing(sound)) expected=\(timing(expectedSound))")
 	}
 
 	func failure(_ error: Error) {
@@ -235,7 +264,9 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		if events.count > 100 { events.removeFirst(events.count - 100) }
 		let percent = String(format: "%.3f", m.progress * 100)
 		let session = m.session.map { String(format: " native session=%.3f%%", $0 * 100) } ?? ""
-		samples.append("+\(elapsed)s \(m.stage) \(percent)%\(session) preparation=\(m.preparation) unchanged=\(idle)s main response age=\(main)s memory MiB=\(Self.memory()) video=\(m.video.summary) audio=\(m.audio.summary)")
+		let sizes = m.outputBytes.map { " staged bytes=\($0.output) scratch bytes=\($0.scratch)" } ?? ""
+		let state = m.sessionState.map { " state=\($0)\(sizes)" } ?? ""
+		samples.append("+\(elapsed)s \(m.stage) \(percent)%\(session)\(state) preparation=\(m.preparation) unchanged=\(idle)s main response age=\(main)s memory MiB=\(Self.memory()) video=\(m.video.summary) audio=\(m.audio.summary)")
 		if samples.count > 120 { samples.removeFirst() }
 		let text = """
 		\(header)

@@ -241,6 +241,14 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
         cancelAction = operation.cancel
         announceCompletion = operation.announceCompletion
         progressStage = operation.progressStage
+		// An export retry reuses the same window, indicator and cancel button.
+		// Consume its initial percentage silently so it cannot interrupt the status.
+		if offersExportReport, detailChanged, let detail = operation.detail {
+			announcements = OperationProgressAnnouncements()
+			_ = announcements.update(progress: operation.progress)
+			if announcesUpdates && !wasCancelled { speak(detail, urgent: true) }
+			return
+		}
         let milestone = announcements.update(progress: operation.progress, stage: operation.progressStage)
         if announcesUpdates {
             if let stage = progressStage {
@@ -280,7 +288,7 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
         action?()
     }
 
-    private func speak(_ message: String?) {
+    private func speak(_ message: String?, urgent: Bool = false) {
         guard let message else { return }
         if progressStage != nil {
             let announcement = ClipLoadingSpeech.announcement(message, completed: isFinished)
@@ -289,10 +297,10 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
             return
         }
         var announcement = AttributedString(message)
-        announcement.accessibilitySpeechAnnouncementPriority = announcesUpdates ? .low : .default
+        announcement.accessibilitySpeechAnnouncementPriority = urgent ? .high : (announcesUpdates ? .low : .default)
         if let announcementHandler { announcementHandler(announcement); return }
         guard postsAnnouncements, let application = NSApp, application.isActive else { return }
-        if !announcesUpdates {
+		if urgent || !announcesUpdates {
             AccessibilityNotification.Announcement(announcement).post()
             return
         }
@@ -321,7 +329,7 @@ final class OperationProgressWindowCoordinator {
         let focusRequest = NativeModalFocusRequest()
         let controller = NativeModalWindowController(
             title: operation.title,
-            contentSize: NSSize(width: 400, height: operation.detail == nil ? 150 : 190),
+            contentSize: NSSize(width: 400, height: operation.detail == nil && !operation.offersExportReport ? 150 : 190),
             closable: false,
             identifier: .init("Trimato.OperationProgress"),
             rootView: OperationProgressContent(session: session, focusRequest: focusRequest),

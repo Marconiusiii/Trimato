@@ -1,6 +1,7 @@
 import AVFoundation
 import VideoToolbox
 import Foundation
+import os
 
 enum ProjectExporter {
     nonisolated enum ExportError: LocalizedError {
@@ -46,12 +47,44 @@ enum ProjectExporter {
         timeRange: ProjectTimeRange? = nil,
         format: ExportFormat = .h264MP4,
         to outputURL: URL,
-        audioMode: ExportAudioMode = .preserveSpatial,
+		audioMode: ExportAudioMode = .preserveSpatial,
+		onRetry: (@MainActor @Sendable () -> Void)? = nil,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveHDR: Bool = AppPreferences.preserveHDR(),
-        webOptimized: Bool = false
-    ) async throws {
-        try ExportFileCommit.protectSources(Array(mediaURLs.values), destination: outputURL)
+		webOptimized: Bool = false,
+		nativeStallLimit: Duration = .seconds(300)
+	) async throws {
+		do {
+			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
+				format: format, to: outputURL, audioMode: audioMode, progress: progress,
+				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit)
+		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized {
+			try Task.checkCancellation()
+			// Rebuild from the originals so the audio processors and video
+			// compositor start cleanly after requesting cancellation.
+			ExportReport.current?.event("Retrying broad compatibility MP4 with independent audio and video readers")
+			progress(0)
+			onRetry?()
+			do {
+				try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
+					format: format, to: outputURL, audioMode: audioMode, progress: progress,
+					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit)
+				ExportReport.current?.event("Broad compatibility MP4 retry completed")
+			} catch ExportFailure.stalled {
+				try Task.checkCancellation()
+				throw ExportFailure.retryStalled
+			}
+		}
+	}
+
+	private static func exportAttempt(
+		project: TrimatoProject, mediaURLs: [UUID: URL], timeRange: ProjectTimeRange?,
+		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode,
+		progress: @escaping @MainActor @Sendable (Double) -> Void,
+		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration
+	) async throws {
+		try Task.checkCancellation()
+		try ExportFileCommit.protectSources(Array(mediaURLs.values), destination: outputURL)
 		ExportReport.current?.stage("Building project composition")
         let result = try await ProjectCompositionBuilder.build(
             project: project,
@@ -61,9 +94,8 @@ enum ProjectExporter {
             preserveHDR: preserveHDR && format != .compactMP4,
             audioMode: audioMode
         )
-        defer {
-            for url in result.temporaryMediaURLs { ProxyMediaManager.removeProxy(at: url) }
-        }
+		let inputs = ExportTemporaryFiles(result.temporaryMediaURLs)
+		defer { withExtendedLifetime(inputs) {} }
         let validatedRange = try validatedTimeRange(timeRange, projectDuration: project.duration)
         let fullRange = CMTimeRange(start: .zero, duration: project.duration.cmTime)
         let exportRange = validatedRange?.cmTimeRange ?? fullRange
@@ -74,7 +106,8 @@ enum ProjectExporter {
             // Render only picture. The original encoded audio is attached afterwards.
             for track in result.composition.tracks(withMediaType: .audio) { result.composition.removeTrack(track) }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
-            defer { try? FileManager.default.removeItem(at: temporary) }
+			let picture = ExportTemporaryFiles([temporary])
+			defer { withExtendedLifetime(picture) {} }
             let policy: VideoColorPolicy = result.videoComposition?.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG ? .hlg : .sdr
             try policy.validate(format: format)
             if format == .h264QuickTime {
@@ -86,9 +119,7 @@ enum ProjectExporter {
                 session.videoComposition = video
                 session.timeRange = fullRange
 				ExportReport.current?.stage("Rendering picture with AVAssetExportSession")
-				let observation = ExportReport.current?.observe(session)
-				defer { observation?.cancel() }
-                try await session.export(to: temporary, as: .mov)
+				try await monitoredExport(session, to: temporary, as: .mov, limit: nativeStallLimit, keeping: [inputs, picture])
             } else {
                 try await CustomMovieExporter.export(asset: result.composition, videoComposition: result.videoComposition,
                     audioMix: nil, timeRange: fullRange, format: format, to: temporary, progress: { progress($0 * 0.9) })
@@ -121,7 +152,7 @@ enum ProjectExporter {
             throw ExportError.incompatibleFormat(format.title)
         }
 
-        if (webOptimized && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+        if (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: result.composition,
                 videoComposition: result.videoComposition,
@@ -155,34 +186,25 @@ enum ProjectExporter {
             appropriateFor: outputURL,
             create: true
         )
-        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+		let staged = ExportTemporaryFiles([temporaryDirectory])
+		defer { withExtendedLifetime(staged) {} }
         let temporaryURL = temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(format.fileExtension)
 
-        let progressTask = Task { @MainActor in
-            while !Task.isCancelled {
-                progress(min(Double(session.progress), 0.99))
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-        }
-        defer { progressTask.cancel() }
-        do {
+		do {
 			ExportReport.current?.stage("Encoding with AVAssetExportSession")
-			let observation = ExportReport.current?.observe(session)
-			defer { observation?.cancel() }
-            try await session.export(to: temporaryURL, as: fileType)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
+			try await monitoredExport(session, to: temporaryURL, as: fileType, limit: nativeStallLimit,
+				keeping: [inputs, staged], progress: progress)
+		} catch {
 			try Task.checkCancellation()
 			throw error
-        }
-		progressTask.cancel()
+		}
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
-        try await ExportOutputValidator.validate(temporaryURL, duration: exportRange.duration.seconds,
-            video: true, audio: !result.composition.tracks(withMediaType: .audio).isEmpty)
+		let ends = format == .h264MP4 ? try await ExportOutputValidator.Ends.expected(in: result.composition, range: exportRange) : nil
+		try await ExportOutputValidator.validate(temporaryURL, duration: exportRange.duration.seconds,
+			video: true, audio: !result.composition.tracks(withMediaType: .audio).isEmpty, ends: ends)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         progress(1)
@@ -231,6 +253,79 @@ enum ProjectExporter {
 		}
 	}
 
+	// A cancelled native session may return late. It only owns private staging
+	// files. Only the caller can validate and commit a completed movie.
+	nonisolated static func monitoredExport(_ session: AVAssetExportSession, to url: URL,
+		as type: AVFileType, limit: Duration, keeping files: [ExportTemporaryFiles] = [],
+		progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws {
+		try Task.checkCancellation()
+		let report = ExportReport.current
+		report?.event("Native network optimization=\(session.shouldOptimizeForNetworkUse)")
+		let file = ExportFileObservation()
+		// A network-optimized export may leave its staged movie empty while
+		// it writes working files. Observe only this session's local directory.
+		let manager = FileManager.default
+		let scratch = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+		let created = (try? manager.createDirectory(at: scratch, withIntermediateDirectories: false)) != nil
+		if created { session.directoryForTemporaryFiles = scratch }
+		let timer = file.start(url, scratch: created ? scratch : nil)
+		let (completion, signal) = AsyncThrowingStream<Void, Error>.makeStream()
+		let encoding = Task.detached(priority: .userInitiated) {
+			defer {
+				withExtendedLifetime(files) {}
+				if created { try? manager.removeItem(at: scratch) }
+			}
+			do {
+				try Task.checkCancellation()
+				try await session.export(to: url, as: type)
+				signal.finish()
+			} catch {
+				signal.finish(throwing: error)
+			}
+		}
+		// Keep native property reads off both the UI and the deadline task.
+		let latest = OSAllocatedUnfairLock(initialState: (Float.zero, AVAssetExportSession.Status.unknown))
+		let observer = Task.detached(priority: .utility) {
+			while !Task.isCancelled {
+				let sample = (session.progress, session.status)
+				latest.withLock { $0 = sample }
+				if let progress {
+					await MainActor.run {
+						guard !Task.isCancelled else { return }
+						progress(min(Double(sample.0), 0.99))
+					}
+				}
+				try await Task.sleep(for: .milliseconds(200))
+			}
+		}
+		let monitor = Task.detached(priority: .utility) {
+			var activity = NativeExportActivity(limit: limit)
+			while !Task.isCancelled {
+				let (progress, status) = latest.withLock { $0 }
+				let bytes = file.bytes
+				guard !Task.isCancelled else { return }
+				report?.nativeSample(progress: progress, state: status, bytes: bytes)
+				if activity.stalled(progress: progress, status: status, bytes: bytes) {
+					report?.event("Native session stopped advancing for \(limit.components.seconds)s")
+					signal.finish(throwing: ExportFailure.stalled)
+					return
+				}
+				try await Task.sleep(for: .seconds(2), clock: .suspending)
+			}
+		}
+		defer {
+			timer.cancel()
+			observer.cancel()
+			monitor.cancel()
+			// Task cancellation handlers may themselves wait inside AVFoundation.
+			Task.detached(priority: .userInitiated) { encoding.cancel() }
+		}
+		var iterator = completion.makeAsyncIterator()
+		_ = try await iterator.next()
+		try Task.checkCancellation()
+		report?.event("Native session completed")
+	}
+
 	nonisolated static func failureDetail(for error: Error) -> String {
 		ExportFailure.message(error, context: .clip)
 	}
@@ -249,6 +344,16 @@ enum ProjectExporter {
         }
         return timeRange
     }
+}
+
+/// Staged media must outlive both the client and the native encoder. Never
+/// include a source URL or the user's chosen destination in this list.
+nonisolated final class ExportTemporaryFiles: Sendable {
+	private let urls: [URL]
+	init(_ urls: [URL]) { self.urls = urls }
+	deinit {
+		for url in urls { try? FileManager.default.removeItem(at: url) }
+	}
 }
 
 nonisolated enum CustomMovieExporter {
@@ -408,26 +513,20 @@ nonisolated enum CustomMovieExporter {
 		if let audioReader, !audioReader.startReading() {
 			throw audioReader.error ?? ExportFailure.unreadable
 		}
-        let sessionStart = timeRange?.start ?? .zero
-        writer.startSession(atSourceTime: sessionStart)
-        let exportDuration: CMTime
-        if let timeRange {
-            exportDuration = timeRange.duration
-        } else {
-            exportDuration = try await asset.load(.duration)
-        }
-        let duration = max(CMTimeGetSeconds(exportDuration), 0.001)
+		let sessionStart = exportRange.start
+		writer.startSession(atSourceTime: sessionStart)
+		let duration = exportRange.duration.seconds
 		let readiness = WriterReadiness()
 		ExportReport.current?.stage("Delivering movie samples")
 		let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
 			samples: ExportSampleReader(reader: reader, output: videoOutput),
 			start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness,
-			frameDuration: effectiveComposition.frameDuration, restart: format == .compactMP4 ? makeVideoReader : nil)
+			frameDuration: effectiveComposition.frameDuration, restart: [.compactMP4, .h264MP4].contains(format) ? makeVideoReader : nil)
 		var audioDelivery: (@Sendable () async throws -> Void)?
 		if let audioInput, let audioOutput, let audioReader, let audioStop {
 			let audioPump = AssetSamplePump(reader: audioReader, writer: writer, input: audioInput,
 				samples: ExportSampleReader(reader: audioReader, output: audioOutput),
-				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness)
+				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness, movieEnd: exportRange.end)
 			audioDelivery = { try await audioPump.run() }
 		}
 		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
@@ -436,14 +535,15 @@ nonisolated enum CustomMovieExporter {
 			throw reader.error ?? audioReader?.error ?? ExportFailure.unreadable
 		}
 		ExportReport.current?.stage("Finishing AVAssetWriter")
-		try await WriterFinalization(writer).finish()
+		try await WriterFinalization(writer).finish(at: exportRange.end)
         guard writer.status == .completed else {
 			throw writer.error ?? ExportFailure.cannotEncode
         }
         await progress(0.99)
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
-        try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil)
+		let ends = videoCodec == .h264 ? try await ExportOutputValidator.Ends.expected(in: asset, range: exportRange) : nil
+		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 nonisolated enum ExportOutputValidator {
@@ -17,7 +18,29 @@ nonisolated enum ExportOutputValidator {
 		}
 	}
 
-    static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool) async throws {
+	// Track endings can differ intentionally, for example when sound continues
+	// after the last picture. Compare each stream with its own timeline edits.
+	struct Ends {
+		let video: Double?
+		let audio: Double?
+
+		static func expected(in asset: AVAsset, range: CMTimeRange) async throws -> Ends {
+			func last(_ type: AVMediaType) async throws -> Double? {
+				var end: CMTime?
+				for track in try await asset.loadTracks(withMediaType: type) {
+					for segment in try await track.load(.segments) where !segment.isEmpty {
+						let part = CMTimeRangeGetIntersection(segment.timeMapping.target, otherRange: range)
+						guard part.isValid, part.duration > .zero else { continue }
+						end = max(end ?? range.start, part.end)
+					}
+				}
+				return end.map { ($0 - range.start).seconds }
+			}
+			return try await Ends(video: last(.video), audio: last(.audio))
+		}
+	}
+
+	static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool, ends: Ends? = nil) async throws {
         try Task.checkCancellation()
 		let report: FFmpegMediaProbe.Report
 		do {
@@ -28,16 +51,49 @@ nonisolated enum ExportOutputValidator {
 			ExportReport.current?.failure(error)
 			throw ExportFailure.verification
 		}
-		ExportReport.current?.event("Validated metadata seconds=\(report.duration) expected=\(duration) audio=\(report.hasAudio) video=\(report.videoStream != nil)")
-        // Permit container rounding and encoder padding, but not a missing end.
-        let tolerance = max(0.15, 2 / max(report.frameRate ?? 30, 1))
-        guard duration.isFinite, duration > 0, report.duration.isFinite, report.duration > 0,
-              abs(report.duration - duration) <= tolerance,
-              !video || report.videoStream != nil,
-              !audio || report.hasAudio,
-              report.videoStream != nil || report.hasAudio else {
-			throw ExportFailure.incomplete
-        }
-        try Task.checkCancellation()
-    }
+		try Task.checkCancellation()
+		try verify(report, duration: duration, video: video, audio: audio, ends: ends)
+	}
+
+	static func verify(_ report: FFmpegMediaProbe.Report, duration: Double, video: Bool, audio: Bool, ends: Ends?) throws {
+		let picture = report.videoStream?.endSeconds
+		let sound = report.audioStream?.endSeconds
+		ExportReport.current?.verification(container: report.duration, expected: duration,
+			picture: picture, sound: sound, expectedPicture: ends?.video, expectedSound: ends?.audio)
+		func reject(_ reason: StaticString, _ error: ExportFailure) throws -> Never {
+			ExportReport.current?.event("Verification failed: " + reason.description)
+			throw error
+		}
+		guard duration.isFinite, duration > 0, report.duration.isFinite, report.duration > 0 else {
+			try reject("invalid duration", .verification)
+		}
+		if video && report.videoStream == nil { try reject("missing video", ends == nil ? .incomplete : .missingPicture) }
+		if audio && !report.hasAudio { try reject("missing audio", ends == nil ? .incomplete : .missingSound) }
+		guard report.videoStream != nil || report.hasAudio else { try reject("no media", .incomplete) }
+		let tolerance = max(0.15, 2 / max(report.frameRate ?? 30, 1))
+		if report.duration < duration - tolerance { try reject("movie ended early", .incomplete) }
+		if let ends {
+			if let expected = ends.video, let picture, picture < expected - tolerance {
+				try reject("video ended early", .shortPicture)
+			}
+			if let expected = ends.audio, let sound, sound < expected - tolerance {
+				try reject("audio ended early", .shortSound)
+			}
+			if (picture ?? 0) > duration + tolerance || (sound ?? 0) > duration + tolerance {
+				try reject("media extends past the export range", .tooLong)
+			}
+		}
+		if report.duration > duration + tolerance {
+			// Only allow a small container overhang with corroborating track
+			// timings. Never relax the short-output check or accept extra media.
+			guard let ends, duration >= 1, report.duration - duration <= 0.25,
+				!video || (picture != nil && ends.video != nil),
+				!audio || (sound != nil && ends.audio != nil),
+				abs(max(picture ?? 0, sound ?? 0) - duration) <= tolerance else {
+				try reject("movie extends past the export range", .tooLong)
+			}
+			ExportReport.current?.event("Accepted container padding with verified stream endings")
+		}
+		ExportReport.current?.event("Output verification passed")
+	}
 }

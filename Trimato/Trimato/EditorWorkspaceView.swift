@@ -318,8 +318,9 @@ struct EditorWorkspaceView: View {
 
     private var exportOperation: OperationProgress? {
         guard controller.isExporting else { return nil }
-        return OperationProgress(title: "Exporting Project", progress: controller.exportProgress,
-                                 cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil, presentsFailureMessage: true)
+		return OperationProgress(title: "Exporting Project", progress: controller.exportProgress,
+			detail: controller.isRetryingExport ? "Retrying export" : nil,
+			cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil, presentsFailureMessage: true)
     }
 
     private var importOperation: OperationProgress? {

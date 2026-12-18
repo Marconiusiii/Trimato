@@ -21,6 +21,13 @@ import AVFoundation
 		let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 		try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: root) }
+		if CommandLine.arguments.contains(where: { ["--4k", "--retry-4k", "--duration-4k"].contains($0) }) {
+			try await compareNetworkOptimization(root: root)
+			return
+		}
+		try timingChecks()
+		if CommandLine.arguments.contains("--timing") { return }
+		try await nativeActivity(root: root)
 		let wait = WriterReadiness(limit: .seconds(3))
 		let now = SuspendingClock.now
 		try wait.check(now: now)
@@ -95,6 +102,44 @@ import AVFoundation
 			return project
 		}
 		let urls = [asset.id: source]
+		let retryURL = root.appendingPathComponent("recovery.mp4")
+		let retryLog = root.appendingPathComponent("recovery.txt")
+		let recoveryRange = ProjectTimeRange(start: ProjectTime(seconds: 8.25), duration: ProjectTime(seconds: 5.5))
+		let movie = project(2, audioTail: false)
+		let retryReport = ExportReport(project: movie, format: .h264MP4, audio: .highQualityStereo,
+			range: recoveryRange, destination: retryURL, captions: .none, descriptions: false, chapters: false, file: retryLog)
+		var retries = 0
+		try await ExportReport.$current.withValue(retryReport) {
+			try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: recoveryRange,
+				format: .h264MP4, to: retryURL, audioMode: .highQualityStereo,
+				onRetry: { retries += 1 }, progress: { retryReport.progress($0) }, preserveHDR: false, nativeStallLimit: .zero)
+		}
+		retryReport.finish(.completed)
+		let log = String(decoding: await ExportReport.snapshot(file: retryLog) ?? Data(), as: UTF8.self)
+		let info = try await ExportOutputValidator.inspect(retryURL)
+		guard retries == 1, log.components(separatedBy: "Retrying broad compatibility MP4").count == 2,
+			log.contains("Broad compatibility MP4 retry completed"), !log.contains(root.path),
+			info.videoStream?.codecName == "h264", info.videoStream?.width == 320, info.videoStream?.height == 180,
+			info.frameRate == 24, info.audioStream?.codecName == "aac", abs(info.duration - 5.5) < 0.06 else {
+			throw Failure.unexpected
+		}
+		let decoded = try await samples(AVURLAsset(url: retryURL), index: 0)
+		guard decoded.channels == 2, decoded.values.prefix(24000).contains(where: { abs($0) > 0.001 }),
+			decoded.values.dropFirst(96000).prefix(48000).allSatisfy({ abs($0) < 0.001 }),
+			decoded.values.suffix(24000).contains(where: { abs($0) > 0.001 }) else { throw Failure.unexpected }
+		print("PASS: forced native timeout retried once, retained selected range, H.264 and stereo AAC across gap")
+		let sentinel = Data("Previous movie".utf8)
+		let nonMP4 = root.appendingPathComponent("previous.mov")
+		try sentinel.write(to: nonMP4)
+		do {
+			try await ProjectExporter.export(project: movie, mediaURLs: urls,
+				format: .h264QuickTime, to: nonMP4, audioMode: .highQualityStereo,
+				progress: { _ in }, preserveHDR: false, nativeStallLimit: .zero)
+			throw Failure.unexpected
+		} catch ExportFailure.stalled {}
+		guard try Data(contentsOf: nonMP4) == sentinel else { throw Failure.unexpected }
+		print("PASS: a stalled QuickTime export preserved the destination without changing format")
+		if CommandLine.arguments.contains("--retry") { return }
 		// A nonzero start must be applied to both readers. The last part of the
 		// range crosses an audio gap and then resumes on the next clip.
 		let range = ProjectTimeRange(start: ProjectTime(seconds: 8.25), duration: ProjectTime(seconds: 5.5))
@@ -214,12 +259,198 @@ import AVFoundation
 			if format == .compactMP4 {
 				guard summary.contains("audio=finished"), summary.contains("video=finished") else { throw Failure.unexpected }
 			} else {
-				guard summary.contains("Encoding with AVAssetExportSession") else { throw Failure.unexpected }
+				guard summary.contains("Encoding with AVAssetExportSession"), summary.contains("state=exporting"),
+					summary.contains("staged bytes="), summary.contains("scratch bytes="),
+					!summary.contains(root.path), !summary.contains("Retrying") else { throw Failure.unexpected }
 			}
 			try await ExportOutputValidator.validate(existing, duration: 840, video: true, audio: true)
 			print("PASS: 14-minute four-track export")
 		}
 	}
+	static func timingChecks() throws {
+		// Reconstruct the observed timestamps with a known 8192-frame PCM block.
+		let end = ProjectTime(seconds: 806.09007).cmTime
+		let start = CMTime(value: 38692014, timescale: 48000)
+		guard let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+			channels: 2, interleaved: true) else { throw Failure.unexpected }
+		var block: CMBlockBuffer?
+		var frameBytes = 8
+		let length = frameBytes * 8192
+		var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48000),
+			presentationTimeStamp: start, decodeTimeStamp: .invalid)
+		var buffer: CMSampleBuffer?
+		guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length,
+			blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: length, flags: 0,
+			blockBufferOut: &block) == noErr, let block,
+			CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: pcm.formatDescription,
+				sampleCount: 8192, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+				sampleSizeArray: &frameBytes, sampleBufferOut: &buffer) == noErr, let buffer,
+			abs((start + CMSampleBufferGetDuration(buffer)).seconds - 806.254292) < 0.000001,
+			let clipped = try AssetSamplePump.boundedAudio(buffer, end: end),
+			CMSampleBufferGetNumSamples(clipped) == 310,
+			CMSampleBufferGetPresentationTimeStamp(clipped) == start,
+			abs((start + CMSampleBufferGetDuration(clipped) - end).seconds) < 1.0 / 48000,
+			try AssetSamplePump.boundedAudio(buffer, end: start) == nil else { throw Failure.unexpected }
+		print("PASS: reproduced 806.254292 seconds and bounded the last audio block to within one sample of 806.09007")
+		typealias Probe = FFmpegMediaProbe.Report
+		func verify(_ video: Double, _ audio: Double, _ container: Double, soundEnd: Double = 806.09007) throws {
+			let probe = Probe(streams: [
+				.init(codecType: "video", duration: String(video), averageFrameRate: "30000/1001"),
+				.init(codecType: "audio", duration: String(audio))
+			], format: .init(duration: String(container)))
+			try ExportOutputValidator.verify(probe, duration: end.seconds, video: true, audio: true,
+				ends: .init(video: end.seconds, audio: soundEnd))
+		}
+		let silent = Probe(streams: [.init(codecType: "video", duration: "0.5")], format: .init(duration: "0.5"))
+		do {
+			try ExportOutputValidator.verify(silent, duration: 0.5, video: true, audio: true, ends: nil)
+			throw Failure.unexpected
+		} catch ExportFailure.incomplete {}
+		do {
+			try ExportOutputValidator.verify(silent, duration: 0.5, video: true, audio: true, ends: .init(video: 0.5, audio: 0.5))
+			throw Failure.unexpected
+		} catch ExportFailure.missingSound {}
+		try verify(806.1053, 806.09007, 806.254292)
+		try verify(806.1053, 802, 806.1053, soundEnd: 802)
+		do { try verify(806.1053, 806.254292, 806.254292); throw Failure.unexpected } catch ExportFailure.tooLong {}
+		do { try verify(806.1053, 806.09007, 807); throw Failure.unexpected } catch ExportFailure.tooLong {}
+		do { try verify(805, 806.09007, 806.09007); throw Failure.unexpected } catch ExportFailure.shortPicture {}
+		do { try verify(806.09007, 805, 806.09007); throw Failure.unexpected } catch ExportFailure.shortSound {}
+		do { try verify(805, 805, 805); throw Failure.unexpected } catch ExportFailure.incomplete {}
+		print("PASS: container padding and intentional audio tail accepted, missing endings and extra media rejected")
+	}
+
+	static func nativeActivity(root: URL) async throws {
+		var activity = NativeExportActivity(limit: .seconds(300))
+		let now = SuspendingClock.now
+		func stalled(_ seconds: Int, _ output: Int64, _ scratch: Int64,
+					 _ status: AVAssetExportSession.Status = .exporting, _ progress: Float = 0.90002) -> Bool {
+			activity.stalled(progress: progress, status: status, bytes: .init(output: output, scratch: scratch),
+				now: now + .seconds(seconds))
+		}
+		guard !stalled(0, 0, 0), !stalled(295, 0, 100), !stalled(590, 80, 100),
+			!stalled(880, 80, 100, .exporting, 0.91),
+			!stalled(1179, 80, 100, .exporting, 0.91), stalled(1180, 80, 100, .exporting, 0.91),
+			!stalled(1600, 80, 100, .completed, 1) else { throw Failure.unexpected }
+		let scratch = root.appendingPathComponent("scratch", isDirectory: true)
+		try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+		let out = root.appendingPathComponent("output")
+		try Data(count: 78).write(to: out)
+		try Data(count: 125).write(to: scratch.appendingPathComponent("private"))
+		let files = ExportFileObservation()
+		let timer = files.start(out, scratch: scratch)
+		defer { timer.cancel() }
+		for _ in 0..<50 where files.bytes == nil { try await Task.sleep(for: .milliseconds(40)) }
+		guard files.bytes == .init(output: 78, scratch: 125) else { throw Failure.unexpected }
+		print("PASS: file activity extends five-minute deadline, no progress expires it, completed exports stay complete")
+	}
+
+	@MainActor static func compareNetworkOptimization(root: URL) async throws {
+		let source = root.appendingPathComponent("generated.mp4")
+		let retry = CommandLine.arguments.contains("--retry-4k")
+		let seconds = retry ? 6.0 : 162.0
+		let length = seconds - 0.9774825
+		print("Generating 4K stereo test media")
+		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
+			"-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=320x180:r=30000/1001:d=\(seconds)",
+			"-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=\(seconds)",
+			"-vf","scale=3840:2160:flags=neighbor","-c:v","h264_videotoolbox","-b:v","12M",
+			"-c:a","aac","-ac","2",source.path])
+		func segment(_ length: Double) -> SourceSegment {
+			SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: length)))
+		}
+		let fps = 30000.0 / 1001
+		let asset = MediaAssetRecord(name: "Test", originalPath: source.path, duration: ProjectTime(seconds: seconds),
+			naturalWidth: 3840, naturalHeight: 2160, frameRate: fps, hasAudio: true,
+			sourceEdit: [segment(seconds)], playbackMode: .nativePassthrough)
+		var project = TrimatoProject(name: "4K comparison")
+		project.format = ProjectFormat(mode: .custom, width: 3840, height: 2160, frameRate: fps)
+		project.media = [asset]
+		func clips() -> [TimelineClip] {
+			(0..<5).map { index in
+				TimelineClip(assetID: asset.id, name: "Test", segments: [segment(index == 4 ? seconds : length)],
+					timelineStart: ProjectTime(seconds: Double(index) * length))
+			}
+		}
+		project.tracks = [TimelineTrack(name: "Picture", kind: .video, role: .primaryVideo, clips: clips()),
+			TimelineTrack(name: "Audio", kind: .audio, role: .primaryAudio, clips: clips())]
+		if CommandLine.arguments.contains("--duration-4k") {
+			guard abs(project.duration.seconds - 806.09007) < 0.000001 else { throw Failure.unexpected }
+			for format in [ExportFormat.compactMP4, .h264MP4] {
+				print("Rendering \(format) with five clips at \(project.duration.seconds) seconds")
+				let url = root.appendingPathComponent("duration-\(format).mp4")
+				defer { try? FileManager.default.removeItem(at: url) }
+				let file = root.appendingPathComponent("duration-4k.txt")
+				let report = ExportReport(project: project, format: format, audio: .highQualityStereo, range: nil,
+					destination: url, captions: .none, descriptions: false, chapters: false, file: file)
+				do {
+					try await ExportReport.$current.withValue(report) {
+						try await ProjectExporter.export(project: project, mediaURLs: [asset.id: source],
+							format: format, to: url, audioMode: .highQualityStereo,
+							progress: { report.progress($0) }, preserveHDR: true)
+					}
+					report.finish(.completed)
+				} catch {
+					report.finish(.failed)
+					print(String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self).prefix(1600))
+					throw error
+				}
+				let output = try await ExportOutputValidator.inspect(url)
+				let log = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
+				print(log.split(separator: "\n").filter { $0.contains("Checking duration") || $0.contains("Final audio") || $0.contains("Retrying") })
+				guard output.videoStream?.width == 3840, output.videoStream?.height == 2160,
+					output.videoStream?.codecName == "h264", abs((output.frameRate ?? 0) - fps) < 0.05,
+					output.audioStream?.channels == 2, output.audioStream?.codecName == "aac",
+					abs((output.videoStream?.endSeconds ?? 0) - project.duration.seconds) < 0.08,
+					abs((output.audioStream?.endSeconds ?? 0) - project.duration.seconds) < 0.08,
+					abs(output.duration - project.duration.seconds) < 0.08 else { throw Failure.unexpected }
+				print("PASS: \(format) 4K movie, video and audio endings")
+			}
+			return
+		}
+		if retry {
+			let url = root.appendingPathComponent("4k-recovery.mp4")
+			let file = root.appendingPathComponent("4k.txt")
+			let report = ExportReport(project: project, format: .h264MP4, audio: .highQualityStereo, range: nil,
+				destination: url, captions: .none, descriptions: false, chapters: false, file: file)
+			try await ExportReport.$current.withValue(report) {
+				try await ProjectExporter.export(project: project, mediaURLs: [asset.id: source],
+					format: .h264MP4, to: url, audioMode: .highQualityStereo,
+					progress: { report.progress($0) }, preserveHDR: true, nativeStallLimit: .zero)
+			}
+			report.finish(.completed)
+			let log = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
+			let output = try await ExportOutputValidator.inspect(url)
+			guard log.contains("Broad compatibility MP4 retry completed"),
+				output.videoStream?.width == 3840, output.videoStream?.height == 2160,
+				output.videoStream?.codecName == "h264", abs((output.frameRate ?? 0) - fps) < 0.05,
+				output.audioStream?.channels == 2, output.audioStream?.codecName == "aac",
+				abs(output.duration - project.duration.seconds) < 0.08 else {
+				print("Unexpected output: \(output)")
+				throw Failure.unexpected
+			}
+			print("PASS: 4K replay after timeout, five edits, 29.97 fps H.264 and stereo AAC")
+			return
+		}
+		let result = try await ProjectCompositionBuilder.build(project: project, mediaURLs: [asset.id: source],
+			purpose: .finalExport, preserveHDR: true, audioMode: .highQualityStereo)
+		defer { for url in result.temporaryMediaURLs { ProxyMediaManager.removeProxy(at: url) } }
+		for optimize in [true, false] {
+			let url = root.appendingPathComponent("network-\(optimize).mp4")
+			defer { try? FileManager.default.removeItem(at: url) }
+			guard let session = AVAssetExportSession(asset: result.composition, presetName: AVAssetExportPresetHighestQuality) else { throw Failure.unexpected }
+			session.videoComposition = result.videoComposition
+			session.audioMix = result.audioMix
+			session.timeRange = CMTimeRange(start: .zero, duration: project.duration.cmTime)
+			session.shouldOptimizeForNetworkUse = optimize
+			let start = ContinuousClock.now
+			print("4K network optimization=\(optimize), duration=\(project.duration.seconds)")
+			try await ProjectExporter.monitoredExport(session, to: url, as: .mp4, limit: .seconds(300))
+			try await ExportOutputValidator.validate(url, duration: project.duration.seconds, video: true, audio: true)
+			print("PASS: 4K optimization=\(optimize) in \(start.duration(to: .now))")
+		}
+	}
+
 	// Deliberately withhold frame 38 until the replacement reader has finished.
 	private final class DelayedFrame: @unchecked Sendable {
 		let output: AVAssetReaderOutput
