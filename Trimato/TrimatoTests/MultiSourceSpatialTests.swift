@@ -115,11 +115,13 @@ struct MultiSourceSpatialTests {
         #expect(audio.values.contains { abs($0) > 0.0001 })
     }
 
-    @Test func invalidVideoCompositionHasAnExplanationAndTechnicalDetails() {
+	@Test func invalidVideoCompositionSuggestsAShorterSectionWithoutTechnicalCodes() {
         let error = NSError(domain: AVFoundationErrorDomain, code: AVError.Code.invalidVideoComposition.rawValue)
         let message = ProjectExporter.userFacingMessage(for: error)
         #expect(message.contains("video timeline could not be prepared"))
-        #expect(message.contains("-11841"))
+		#expect(message.contains("shorter section"))
+		#expect(!message.contains("-11841"))
+		#expect(!message.contains("AVFoundation"))
         #expect(!message.contains("couldn’t be completed"))
     }
 

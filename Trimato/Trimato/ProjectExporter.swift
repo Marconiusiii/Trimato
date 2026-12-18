@@ -305,37 +305,45 @@ nonisolated enum CustomMovieExporter {
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(format.fileExtension)
 
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = exportRange
-        let videoOutput = AVAssetReaderVideoCompositionOutput(
-            videoTracks: videoTracks,
-            videoSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: videoCodec == .h264 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_64RGBAHalf,
-            ]
-        )
-        videoOutput.alwaysCopiesSampleData = false
-        videoOutput.videoComposition = effectiveComposition
-        guard reader.canAdd(videoOutput) else {
-            throw ProjectExporter.ExportError.incompatibleFormat(format.title)
-        }
-        reader.add(videoOutput)
+		let pixelFormat = videoCodec == .h264 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_64RGBAHalf
+		let makeVideoReader: AssetSamplePump.Restart = { start in
+			let reader = try AVAssetReader(asset: asset)
+			reader.timeRange = CMTimeRange(start: start, end: exportRange.end)
+			let output = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks,
+				videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat])
+			output.alwaysCopiesSampleData = false
+			output.videoComposition = effectiveComposition
+			guard reader.canAdd(output) else {
+				throw ProjectExporter.ExportError.incompatibleFormat(format.title)
+			}
+			reader.add(output)
+			return (reader, output)
+		}
+		let (reader, videoOutput) = try makeVideoReader(exportRange.start)
 
         let audioFormat = try await AudioProcessingFormat.inspect(tracks: audioTracks, stereoMix: audioMix != nil)
         let audioSettings: [String: Any] = (videoCodec == .hevc || videoCodec == .h264)
             ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: audioFormat.sampleRate,
                AVNumberOfChannelsKey: audioFormat.channels, AVEncoderBitRateKey: format == .compactMP4 ? min(audioFormat.aacBitRate, 160_000) : audioFormat.aacBitRate]
             : audioFormat.pcmSettings(bitDepth: 24)
-        let audioOutput: AVAssetReaderAudioMixOutput?
-        if audioTracks.isEmpty {
+		// Audio can run several seconds ahead of the picture. Separate readers
+		// keep the picture decoder independent of audio writer backpressure.
+		let audioReader: AVAssetReader?
+		let audioOutput: AVAssetReaderAudioMixOutput?
+		if audioTracks.isEmpty {
+			audioReader = nil
             audioOutput = nil
         } else {
+			let sound = try AVAssetReader(asset: asset)
+			sound.timeRange = exportRange
+			audioReader = sound
             let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: audioFormat.floatPCMSettings)
             output.alwaysCopiesSampleData = false
             output.audioMix = audioMix
-            guard reader.canAdd(output) else {
+			guard sound.canAdd(output) else {
                 throw ProjectExporter.ExportError.incompatibleFormat(format.title)
             }
-            reader.add(output)
+			sound.add(output)
             audioOutput = output
         }
 
@@ -386,8 +394,10 @@ nonisolated enum CustomMovieExporter {
         }
 
 		let readerStop = ExportReaderStop(reader)
-        defer {
-			readerStop.drain()
+		let audioStop = audioReader.map(ExportReaderStop.init)
+		defer {
+			audioStop?.request()
+			readerStop.request()
             if writer.status == .writing { writer.cancelWriting() }
         }
 		ExportReport.current?.stage("Starting AVAssetWriter")
@@ -395,6 +405,9 @@ nonisolated enum CustomMovieExporter {
             let underlying = writer.error ?? reader.error
 			throw underlying ?? ExportFailure.cannotEncode
         }
+		if let audioReader, !audioReader.startReading() {
+			throw audioReader.error ?? ExportFailure.unreadable
+		}
         let sessionStart = timeRange?.start ?? .zero
         writer.startSession(atSourceTime: sessionStart)
         let exportDuration: CMTime
@@ -407,18 +420,21 @@ nonisolated enum CustomMovieExporter {
 		let readiness = WriterReadiness()
 		ExportReport.current?.stage("Delivering movie samples")
 		let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
-			output: videoOutput, start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
+			samples: ExportSampleReader(reader: reader, output: videoOutput),
+			start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness,
+			frameDuration: effectiveComposition.frameDuration, restart: format == .compactMP4 ? makeVideoReader : nil)
 		var audioDelivery: (@Sendable () async throws -> Void)?
-		if let audioInput, let audioOutput {
-			let audioPump = AssetSamplePump(reader: reader, writer: writer, input: audioInput,
-				output: audioOutput, start: sessionStart, duration: duration, readerStop: readerStop, readiness: readiness)
+		if let audioInput, let audioOutput, let audioReader, let audioStop {
+			let audioPump = AssetSamplePump(reader: audioReader, writer: writer, input: audioInput,
+				samples: ExportSampleReader(reader: audioReader, output: audioOutput),
+				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness)
 			audioDelivery = { try await audioPump.run() }
 		}
 		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
         try Task.checkCancellation()
-        if reader.status == .failed {
-			throw reader.error ?? ExportFailure.unreadable
-        }
+		if reader.status == .failed || audioReader?.status == .failed {
+			throw reader.error ?? audioReader?.error ?? ExportFailure.unreadable
+		}
 		ExportReport.current?.stage("Finishing AVAssetWriter")
 		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else {
@@ -528,7 +544,7 @@ nonisolated enum AudioOnlyExporter {
 
 		let readerStop = ExportReaderStop(reader)
         defer {
-			readerStop.drain()
+			readerStop.request()
             if writer.status == .writing { writer.cancelWriting() }
         }
 		ExportReport.current?.stage("Starting AVAssetWriter")
@@ -547,7 +563,8 @@ nonisolated enum AudioOnlyExporter {
         let duration = max(CMTimeGetSeconds(exportDuration), 0.001)
 		let readiness = WriterReadiness()
         let pump = AssetSamplePump(reader: reader, writer: writer, input: writerInput,
-            output: readerOutput, start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
+			samples: ExportSampleReader(reader: reader, output: readerOutput),
+			start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
 		ExportReport.current?.stage("Delivering audio samples")
 		try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
         try Task.checkCancellation()

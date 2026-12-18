@@ -62,6 +62,12 @@ import AVFoundation
 		print("PASS: deadline cancelled an actual blocked media inspection")
 		let source = root.appendingPathComponent("fixture.mp4")
 		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-nostdin","-f","lavfi","-i","color=c=blue:s=320x180:r=24:d=12","-f","lavfi","-i","sine=frequency=220:sample_rate=48000:duration=12","-c:v","h264_videotoolbox","-allow_sw","1","-c:a","aac","-ac","2",source.path])
+		try await resumeVideo(source: source, root: root, skipFrame: false)
+		try await resumeVideo(source: source, root: root, skipFrame: true)
+		if CommandLine.arguments.contains("--resume") { return }
+		for timeout in [false, true] {
+			try await blockedRead(source: source, root: root, timeout: timeout)
+		}
 		func segment(_ seconds: Double) -> SourceSegment {
 			SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: seconds)))
 		}
@@ -89,6 +95,31 @@ import AVFoundation
 			return project
 		}
 		let urls = [asset.id: source]
+		// A nonzero start must be applied to both readers. The last part of the
+		// range crosses an audio gap and then resumes on the next clip.
+		let range = ProjectTimeRange(start: ProjectTime(seconds: 8.25), duration: ProjectTime(seconds: 5.5))
+		for includeAudio in [true, false] {
+			var movie = project(2, audioTail: false)
+			if !includeAudio { movie.tracks.removeAll { $0.kind == .audio } }
+			let url = root.appendingPathComponent("range-\(includeAudio).mp4")
+			try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: range, format: .compactMP4,
+				to: url, audioMode: .highQualityStereo, progress: { _ in }, preserveHDR: false)
+			let info = try await ExportOutputValidator.inspect(url)
+			guard abs(info.duration - 5.5) < 0.06, info.frameRate == 24, info.videoStream?.codecName == "h264",
+				info.videoStream?.width == 320, info.videoStream?.height == 180,
+				info.hasAudio == includeAudio else { throw Failure.unexpected }
+			if includeAudio {
+				guard info.audioStream?.codecName == "aac" else { throw Failure.unexpected }
+				let audio = try await samples(AVURLAsset(url: url), index: 0)
+				func audible(_ second: Double) -> Bool {
+					let offset = Int(second * 48000) * audio.channels
+					return audio.values.dropFirst(offset).prefix(4096).contains { abs($0) > 0.001 }
+				}
+				guard audible(0.25), !audible(2), audible(4.5) else { throw Failure.unexpected }
+			}
+		}
+		print("PASS: compact H.264 range with and without AAC, decoded timing across a gap")
+		if CommandLine.arguments.contains("--ranges") { return }
 		let long = project(70, audioTail: true)
 		let existing = root.appendingPathComponent("existing.mp4")
 		let original = Data("Previous export".utf8)
@@ -168,7 +199,7 @@ import AVFoundation
 			print("PASS: spatial and stereo sample comparison \(name)")
 		}
 		let format: ExportFormat = CommandLine.arguments.contains("--broad") ? .h264MP4 : .compactMP4
-		for attempt in 1...3 {
+		for attempt in 1...(CommandLine.arguments.contains("--stress") ? 10 : 3) {
 			print("Rendering 14-minute project, \(format.rawValue) pass \(attempt)")
 			let file = root.appendingPathComponent("long.txt")
 			let report = ExportReport(project: long, format: format, audio: .highQualityStereo, range: nil,
@@ -179,6 +210,7 @@ import AVFoundation
 			report.finish(.completed)
 			let summary = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
 			guard summary.contains("Result: Completed") else { throw Failure.unexpected }
+			if summary.contains("Restarting video read") { print("Recovered blocked video read") }
 			if format == .compactMP4 {
 				guard summary.contains("audio=finished"), summary.contains("video=finished") else { throw Failure.unexpected }
 			} else {
@@ -188,6 +220,122 @@ import AVFoundation
 			print("PASS: 14-minute four-track export")
 		}
 	}
+	// Deliberately withhold frame 38 until the replacement reader has finished.
+	private final class DelayedFrame: @unchecked Sendable {
+		let output: AVAssetReaderOutput
+		let release = DispatchSemaphore(value: 0)
+		init(_ output: AVAssetReaderOutput) { self.output = output }
+		func read() -> CMSampleBuffer? {
+			let sample = output.copyNextSampleBuffer()
+			if let sample, CMSampleBufferGetPresentationTimeStamp(sample) == CMTime(value: 37, timescale: 24) {
+				_ = release.wait(timeout: .now() + 8)
+			}
+			return sample
+		}
+	}
+
+	static func resumeVideo(source: URL, root: URL, skipFrame: Bool) async throws {
+		let asset = AVURLAsset(url: source)
+		let tracks = try await asset.loadTracks(withMediaType: .video)
+		let composition = try await VideoColorPolicy.composition(for: asset, policy: .sdr)
+		let factory: AssetSamplePump.Restart = { start in
+			let reader = try AVAssetReader(asset: asset)
+			let position = skipFrame && start > .zero ? start + composition.frameDuration : start
+			reader.timeRange = CMTimeRange(start: position, end: CMTime(value: 4, timescale: 1))
+			let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks,
+				videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+			output.videoComposition = composition
+			output.alwaysCopiesSampleData = false
+			reader.add(output)
+			return (reader, output)
+		}
+		let (reader, output) = try factory(.zero)
+		let delay = DelayedFrame(output)
+		defer { delay.release.signal() }
+		let url = root.appendingPathComponent(skipFrame ? "mismatch.mp4" : "handoff.mp4")
+		let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+		let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+			AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180])
+		writer.add(input)
+		guard writer.startWriting(), reader.startReading() else { throw Failure.unexpected }
+		writer.startSession(atSourceTime: .zero)
+		let readiness = WriterReadiness(limit: .seconds(5))
+		let pump = AssetSamplePump(reader: reader, writer: writer, input: input,
+			samples: ExportSampleReader { delay.read() }, start: .zero, duration: 4,
+			readerStop: ExportReaderStop(reader), readiness: readiness, readTimeout: 0.5, frameDuration: composition.frameDuration, restart: factory)
+		do {
+			try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
+			guard !skipFrame else { throw Failure.unexpected }
+		} catch ExportFailure.stalled where skipFrame {
+			writer.cancelWriting()
+			print("PASS: rejected replacement video starting one frame late")
+			return
+		}
+		try await WriterFinalization(writer).finish()
+		guard writer.status == .completed, reader.status == .cancelled else { throw Failure.unexpected }
+		let result = AVURLAsset(url: url)
+		let check = try AVAssetReader(asset: result)
+		let track = try await result.loadTracks(withMediaType: .video)[0]
+		let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
+			kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+		check.add(frames)
+		guard check.startReading() else { throw Failure.unexpected }
+		var count: Int64 = 0
+		while let sample = frames.copyNextSampleBuffer() {
+			guard CMSampleBufferGetPresentationTimeStamp(sample) == CMTime(value: count, timescale: 24) else { throw Failure.unexpected }
+			count += 1
+		}
+		guard check.status == .completed, count == 96 else { throw Failure.unexpected }
+		print("PASS: blocked video recovered at frame 38, all 96 decoded timestamps match")
+	}
+
+	// Hold a read past cancellation with a real writer callback, rather than
+	// relying on a cooperative sleep that exits as soon as its task is cancelled.
+	static func blockedRead(source: URL, root: URL, timeout: Bool) async throws {
+		let asset = AVURLAsset(url: source)
+		guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw Failure.unexpected }
+		let reader = try AVAssetReader(asset: asset)
+		let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+		reader.add(output)
+		let stop = ExportReaderStop(reader)
+		let url = root.appendingPathComponent(UUID().uuidString + ".wav")
+		let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+		let input = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioProcessingFormat(sampleRate: 48000, channels: 2).pcmSettings(bitDepth: 16))
+		writer.add(input)
+		guard writer.startWriting(), reader.startReading() else { throw Failure.unexpected }
+		writer.startSession(atSourceTime: .zero)
+		let entered = DispatchSemaphore(value: 0)
+		let release = DispatchSemaphore(value: 0)
+		let returned = DispatchSemaphore(value: 0)
+		defer { release.signal() }
+		let blocked = ExportSampleReader {
+			entered.signal()
+			_ = release.wait(timeout: .now() + 12)
+			returned.signal()
+			return nil
+		}
+		let readiness = WriterReadiness(limit: timeout ? .milliseconds(50) : .seconds(300))
+		let pump = AssetSamplePump(reader: reader, writer: writer, input: input, samples: blocked,
+			start: .zero, duration: 12, readerStop: stop, readiness: readiness)
+		let task = Task.detached {
+			try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
+		}
+		guard entered.wait(timeout: .now() + 4) == .success else { task.cancel(); throw Failure.unexpected }
+		let start = ContinuousClock.now
+		if !timeout { task.cancel() }
+		do {
+			try await task.value
+			throw Failure.unexpected
+		} catch is CancellationError where !timeout {
+		} catch ExportFailure.stalled where timeout {}
+		stop.request()
+		writer.cancelWriting()
+		guard ContinuousClock.now - start < .seconds(5), returned.wait(timeout: .now()) == .timedOut else { throw Failure.unexpected }
+		release.signal()
+		guard returned.wait(timeout: .now() + 2) == .success else { throw Failure.unexpected }
+		print("PASS: \(timeout ? "deadline" : "cancellation") returned and writer closed before blocked sample was released")
+	}
+
 	static func samples(_ asset: AVAsset, index: Int) async throws -> (channels: Int, values: [Float]) {
 		let track = try await asset.loadTracks(withMediaType: .audio)[index]
 		let description = try await track.load(.formatDescriptions).first!

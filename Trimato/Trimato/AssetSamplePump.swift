@@ -1,23 +1,91 @@
 import AVFoundation
 import os
 
-/// The input tasks and cleanup share one reader. Stop it exactly once, even
-/// when cancellation needs to interrupt a read on the delivery queue.
+/// A reader may remain inside copyNextSampleBuffer even after cancelReading.
+/// Never keep a writer callback or a Swift task waiting on that call after
+/// cancellation. Only the delivery queue calls next(), one sample at a time.
+nonisolated final class ExportSampleReader: @unchecked Sendable {
+	private let readQueue = DispatchQueue(label: "com.marconius.trimato.sample-read", qos: .userInitiated)
+	private let condition = NSCondition()
+	// The framework output is consumed exclusively on readQueue. Keep its
+	// owner alive until a late framework callback actually returns.
+	private let read: () -> CMSampleBuffer?
+	private var cancelled = false
+	private var pending = false
+	private var sample: CMSampleBuffer?
+
+	init(reader: AVAssetReader, output: AVAssetReaderOutput, startOnFirstRead: Bool = false) {
+		var needsStart = startOnFirstRead
+		read = { [reader, output] in
+			if needsStart {
+				needsStart = false
+				guard reader.startReading() else { return nil }
+			}
+			return withExtendedLifetime(reader) { output.copyNextSampleBuffer() }
+		}
+	}
+
+	init(read: @escaping @Sendable () -> CMSampleBuffer?) {
+		self.read = read
+	}
+
+	enum ReadError: Error { case overdue }
+
+	func next(timeout: TimeInterval? = nil) throws -> CMSampleBuffer? {
+		condition.lock()
+		defer { condition.unlock() }
+		guard !cancelled else { return nil }
+		pending = true
+		readQueue.async { [self] in
+			let result = read()
+			condition.lock()
+			if !cancelled { sample = result }
+			pending = false
+			condition.signal()
+			condition.unlock()
+		}
+		let deadline = timeout.map { Date(timeIntervalSinceNow: $0) }
+		while pending && !cancelled {
+			if let deadline {
+				if !condition.wait(until: deadline), pending, !cancelled {
+					cancelled = true
+					throw ReadError.overdue
+				}
+			} else {
+				condition.wait()
+			}
+		}
+		defer { sample = nil }
+		return cancelled ? nil : sample
+	}
+
+	func cancel() {
+		condition.lock()
+		cancelled = true
+		condition.signal()
+		condition.unlock()
+	}
+}
+
+/// Each input owns a separate reader. Cleanup runs once and does not require
+/// the framework to finish cancelling before an export error can be shown.
 nonisolated final class ExportReaderStop: @unchecked Sendable {
 	private let reader: AVAssetReader
-	private let queue = DispatchQueue(label: "com.marconius.trimato.stop-reader")
-	private var stopped = false
+	private let requested = OSAllocatedUnfairLock(initialState: false)
 
 	init(_ reader: AVAssetReader) { self.reader = reader }
 
-	private func stop() {
-		guard !stopped else { return }
-		stopped = true
-		if reader.status == .reading { reader.cancelReading() }
+	func request() {
+		let first = requested.withLock { requested in
+			guard !requested else { return false }
+			requested = true
+			return true
+		}
+		guard first else { return }
+		DispatchQueue.global(qos: .userInitiated).async { [self] in
+			if reader.status == .reading { reader.cancelReading() }
+		}
 	}
-
-	func request() { queue.async { self.stop() } }
-	func drain() { queue.sync { stop() } }
 }
 
 /// A blocked read must not block the other input or its own watchdog.
@@ -50,14 +118,20 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	// Capture task-local context before AVFoundation switches to its delivery queue.
 	private let report = ExportReport.current
 	private let isVideo: Bool
-	private let readerStop: ExportReaderStop
+	private var readerStop: ExportReaderStop
+	private let activeRead: OSAllocatedUnfairLock<(ExportSampleReader, ExportReaderStop)>
+	typealias Restart = (CMTime) throws -> (AVAssetReader, AVAssetReaderOutput)
+	private var restart: Restart?
+	private let readTimeout: TimeInterval
+	private let frameDuration: CMTime
+	private var nextFrame: CMTime?
 	private let readiness: WriterReadiness
 	private let queue: DispatchQueue
     private let cancellation = OSAllocatedUnfairLock(initialState: false)
-    private let reader: AVAssetReader
+	private var reader: AVAssetReader
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
-    private let output: AVAssetReaderOutput
+	private var samples: ExportSampleReader
     private let sessionStart: CMTime
     private let duration: Double
     private let progress: (@MainActor @Sendable (Double) -> Void)?
@@ -69,14 +143,22 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
     private var lastProgress = ContinuousClock.now - .seconds(1)
 
     init(reader: AVAssetReader, writer: AVAssetWriter, input: AVAssetWriterInput,
-         output: AVAssetReaderOutput, start: CMTime, duration: Double,
+		 samples: ExportSampleReader, start: CMTime, duration: Double,
          progress: (@MainActor @Sendable (Double) -> Void)? = nil,
-		 readerStop: ExportReaderStop, readiness: WriterReadiness) {
+		 readerStop: ExportReaderStop, readiness: WriterReadiness,
+		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
+		self.frameDuration = frameDuration
+		self.restart = restart
+		self.readTimeout = readTimeout
+		activeRead = OSAllocatedUnfairLock(initialState: (samples, readerStop))
 		self.readerStop = readerStop
 		isVideo = input.mediaType == .video
 		queue = DispatchQueue(label: isVideo ? "com.marconius.trimato.export-video" : "com.marconius.trimato.export-audio", qos: .userInitiated)
 		self.readiness = readiness
-        self.reader = reader; self.writer = writer; self.input = input; self.output = output
+		self.reader = reader
+		self.writer = writer
+		self.input = input
+		self.samples = samples
         self.sessionStart = start; self.duration = duration; self.progress = progress
     }
 
@@ -97,12 +179,41 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
             }
         } onCancel: {
             self.cancellation.withLock { $0 = true }
-			// A blocked sample read cannot service cancellation on its own queue.
-			self.readerStop.request()
+			let (samples, stop) = self.activeRead.withLock { $0 }
+			samples.cancel()
+			stop.request()
 			self.queue.async {
 				self.cancelled = true
 				self.finish(.failure(CancellationError()))
 			}
+		}
+	}
+
+	// Only retry a single stuck video read. Keep the same writer and audio
+	// stream, and require the replacement to begin at the exact frame boundary.
+	private func readSample() throws -> CMSampleBuffer? {
+		guard let restart, let nextFrame else { return try samples.next() }
+		do {
+			return try samples.next(timeout: readTimeout)
+		} catch ExportSampleReader.ReadError.overdue {
+			self.restart = nil
+			readerStop.request()
+			guard !cancellation.withLock({ $0 }) else { throw CancellationError() }
+			report?.event("Restarting video read at seconds=\(nextFrame.seconds)")
+			let (replacement, output) = try restart(nextFrame)
+			reader = replacement
+			readerStop = ExportReaderStop(replacement)
+			samples = ExportSampleReader(reader: replacement, output: output, startOnFirstRead: true)
+			activeRead.withLock { $0 = (samples, readerStop) }
+			guard !cancellation.withLock({ $0 }) else { throw CancellationError() }
+			let first = try samples.next()
+			guard !cancellation.withLock({ $0 }) else { throw CancellationError() }
+			guard let first, CMSampleBufferGetPresentationTimeStamp(first) == nextFrame else {
+				report?.event("Video restart could not confirm next frame")
+				throw replacement.error ?? ExportFailure.stalled
+			}
+			report?.event("Video resumed at expected frame")
+			return first
 		}
 	}
 
@@ -116,7 +227,10 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
             }
             guard !cancelled, writer.status == .writing, reader.status != .failed else { checkFailure(); return }
 			report?.input(video: isVideo, state: "reading")
-            guard let sample = output.copyNextSampleBuffer() else {
+			let result: CMSampleBuffer?
+			do { result = try readSample() }
+			catch { finish(.failure(error)); return }
+			guard let sample = result else {
 				if cancellation.withLock({ $0 }) || reader.status == .cancelled {
 					finish(.failure(CancellationError()))
 					return
@@ -132,6 +246,11 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 			report?.input(video: isVideo, state: "appending")
 			guard !cancellation.withLock({ $0 }) else { finish(.failure(CancellationError())); return }
             guard input.append(sample) else { checkFailure(force: true); return }
+			if restart != nil {
+				let interval = frameDuration
+				let end = CMSampleBufferGetPresentationTimeStamp(sample) + interval
+				nextFrame = interval.isNumeric && interval > .zero && end < reader.timeRange.end ? end : nil
+			}
 			readiness.advanced()
 			report?.input(video: isVideo, state: "waiting", seconds: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
             if let progress, lastProgress.duration(to: .now) >= .milliseconds(200) {
@@ -161,7 +280,8 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
         self.continuation = nil
         progressClosed.withLock { $0 = true }
         monitor?.cancel(); monitor = nil
-        continuation.resume(with: result)
+		if case .failure = result { readerStop.request() }
+		continuation.resume(with: result)
     }
 }
 
