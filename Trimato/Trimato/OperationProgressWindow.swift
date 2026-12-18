@@ -77,6 +77,7 @@ struct OperationProgress {
     // Clip-loading stages identify measured work without changing native status text.
     var progressStage: String? = nil
 	var offersExportReport = false
+	var presentsFailureMessage = false
 
     static func clipLoading(progress: Double?, stage: String?, cancel: @escaping () -> Void) -> Self {
         OperationProgress(title: "Preparing Clip", progress: progress, cancel: cancel,
@@ -198,6 +199,7 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
     @Published private(set) var outcome = OperationProgressOutcome.completed
 
 	let offersExportReport: Bool
+	private let presentsFailureMessage: Bool
     private var cancelAction: (() -> Void)?
     private var dismissedAction: (() -> Void)?
     private var announceCompletion: Bool
@@ -211,6 +213,7 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
     init(operation: OperationProgress, postsAnnouncements: Bool = true,
          announcementHandler: ((AttributedString) -> Void)? = nil) {
 		offersExportReport = operation.offersExportReport
+		presentsFailureMessage = operation.presentsFailureMessage
         self.announcementHandler = announcementHandler
         title = operation.title
         progress = operation.progress
@@ -263,6 +266,8 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
         dismissedAction = dismissed
         if self.outcome == .completed, progress != nil { progress = 1 }
         isFinished = true
+		// The error window owns the explanation after dismissal.
+		if presentsFailureMessage && outcome == .failed { return }
         speak(announcements.finish(
             outcome: self.outcome,
             announceCompletion: announceCompletion

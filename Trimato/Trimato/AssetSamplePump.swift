@@ -40,7 +40,7 @@ nonisolated final class WriterReadiness: Sendable {
 		}
 		if stalled {
 			ExportReport.current?.event("Media delivery deadline reached")
-			throw ProjectExporter.ExportError.encodingFailed("Media processing stopped. Try exporting to a different drive or in a different format.")
+			throw ExportFailure.stalled
 		}
 	}
 }
@@ -151,10 +151,8 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
         if cancelled || cancellation.withLock({ $0 }) || reader.status == .cancelled || writer.status == .cancelled {
             finish(.failure(CancellationError()))
         } else if force || reader.status == .failed || writer.status != .writing {
-			if let error = writer.error ?? reader.error { report?.failure(error) }
-            let detail = (writer.error ?? reader.error).map { $0.localizedDescription }
-                ?? "The media encoder stopped writing."
-            finish(.failure(ProjectExporter.ExportError.encodingFailed(detail)))
+			let error = writer.error ?? reader.error ?? (reader.status == .failed ? ExportFailure.unreadable : .cannotEncode)
+			finish(.failure(error))
         }
     }
 

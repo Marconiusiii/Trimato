@@ -185,7 +185,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     @Published private(set) var isExporting = false
-    private(set) var exportFailureTitle = "Clip Could Not Be Exported"
+    private(set) var exportFailureTitle = ExportFailureTitle(text: "Clip Could Not Be Exported")
     @Published private(set) var exportStatus: String?
     @Published private(set) var exportErrorMessage: String?
     @Published private(set) var mediaOpenErrorMessage: String?
@@ -1160,7 +1160,7 @@ final class VideoPlayerViewModel: ObservableObject {
         mediaSource = input.source
         let sourceRanges = input.ranges
         guard !sourceRanges.isEmpty else {
-            announce("The selected portion does not contain exportable media")
+            announce("Choose a section that contains audio or video, then export again")
             return
         }
 
@@ -1229,7 +1229,7 @@ final class VideoPlayerViewModel: ObservableObject {
             guard let selection else { return }
             self.runClipExport(outputURL: selection.url, status: "Exporting waveform image",
                                progressTitle: "Exporting Waveform Image", initialProgress: 0,
-							failureTitle: "Waveform Image Could Not Be Exported", returnWindow: window) { progress in
+							failureTitle: "Waveform Image Could Not Be Exported", context: .waveform, returnWindow: window) { progress in
                 try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
                     protecting: mediaSource.originalURL, format: selection.format, to: selection.url,
 					mix: mix, options: selection.options, progress: progress)
@@ -1281,6 +1281,7 @@ final class VideoPlayerViewModel: ObservableObject {
 		progressTitle: String,
 		initialProgress: Double?,
 		failureTitle: String,
+		context: ExportFailure.Context = .clip,
 		returnWindow: NSWindow?,
 		operation: @escaping (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void
 	) {
@@ -1288,8 +1289,8 @@ final class VideoPlayerViewModel: ObservableObject {
 		let presenter = exportProgressPresenter ?? OperationProgressWindowCoordinator.shared
 		let cancel: () -> Void = { [weak self] in self?.cancelExport() }
 		let progress = OperationProgress(title: progressTitle, progress: initialProgress, cancel: cancel,
-			announceCompletion: false)
-		exportFailureTitle = failureTitle
+			announceCompletion: false, presentsFailureMessage: true)
+		exportFailureTitle = ExportFailureTitle(text: failureTitle)
 		exportStatus = status
 		exportErrorMessage = nil
 		isExporting = true
@@ -1311,7 +1312,7 @@ final class VideoPlayerViewModel: ObservableObject {
 					outcome = .cancelled
 				} else {
 					outcome = .failed
-					failureMessage = ProjectExporter.userFacingMessage(for: error)
+					failureMessage = ExportFailure.message(error, context: context)
 				}
 			}
 			exportTask = nil
@@ -1332,7 +1333,7 @@ final class VideoPlayerViewModel: ObservableObject {
 				case .cancelled:
 					exportStatus = "Export canceled"
 				case .failed:
-					exportStatus = "Export failed"
+					exportStatus = nil
 					exportErrorMessage = failureMessage
 				}
 			}

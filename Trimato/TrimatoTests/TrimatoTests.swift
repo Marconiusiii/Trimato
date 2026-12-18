@@ -387,8 +387,8 @@ struct TrimatoTests {
                     outputURL, duration: 0.5, video: true, audio: true
                 )
                 Issue.record("Validation accepted a video-only export when audio was required.")
-            } catch let error as ProjectExporter.ExportError {
-                guard case .encodingFailed = error else { throw error }
+			} catch ExportFailure.incomplete {
+				#expect(ExportFailure.incomplete.localizedDescription.contains("different format"))
             }
         }
     }
@@ -590,9 +590,9 @@ struct TrimatoTests {
         let detail = ProjectExporter.failureDetail(for: error)
         let message = ProjectExporter.userFacingMessage(for: error)
 
-        #expect(detail == "The media encoder stopped before it could finish the file.")
+		#expect(detail.contains("different format"))
         #expect(!detail.contains("-12780"))
-        #expect(message == "Trimato could not create the selected file. The media encoder stopped before it could finish the file.")
+		#expect(message == detail)
         #expect(!message.contains("-12780"))
     }
 

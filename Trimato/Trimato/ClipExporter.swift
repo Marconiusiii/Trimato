@@ -1,16 +1,16 @@
 import AVFoundation
 import UniformTypeIdentifiers
 
-enum ClipExportError: LocalizedError, Equatable {
+nonisolated enum ClipExportError: LocalizedError, Equatable {
     case unavailable
     case unsupportedFileType
 
     var errorDescription: String? {
         switch self {
         case .unavailable:
-            return "This media cannot be exported without converting it."
+            return "Choose a different format instead of Same as original, then export the clip again."
         case .unsupportedFileType:
-            return "The selected output file type is not supported for this media."
+            return "This clip can't be saved in the selected format. Choose a different format in the Export window."
         }
     }
 }
@@ -190,7 +190,8 @@ struct ClipExporter {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw ProjectExporter.ExportError.encodingFailed(ProjectExporter.failureDetail(for: error))
+			try Task.checkCancellation()
+			throw error
         }
         try Task.checkCancellation()
         try await ExportOutputValidator.validate(temporaryURL, duration: exportRange.duration.seconds,

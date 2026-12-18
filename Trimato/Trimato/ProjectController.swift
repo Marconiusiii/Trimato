@@ -18,6 +18,11 @@ struct ProjectPresentedError: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+	var initialFocus = ApplicationMessageInitialFocus.button
+
+	static func export(title: String, message: String) -> Self {
+		Self(title: title, message: message, initialFocus: .message)
+	}
 }
 
 struct CaptionFinalizationReport: Identifiable, Equatable {
@@ -388,7 +393,7 @@ final class ProjectController: ObservableObject {
                 let data = try format.captionFileFormat.map { try CaptionFileCodec.encode(cues, format: $0) }
                     ?? CaptionFileCodec.encodePlainText(cues, projectTitle: project.name)
                 try data.write(to: url, options: .atomic)
-            } catch { presentedError = ProjectPresentedError(title: "Description Export", message: error.localizedDescription) }
+            } catch { presentedError = .export(title: "Description Transcript Could Not Be Exported", message: ExportFailure.message(error, context: .transcript)) }
         }
     }
 
@@ -838,7 +843,7 @@ final class ProjectController: ObservableObject {
         let range = player.exportRange
         guard time >= .zero, time < project.duration,
               !web || range.map({ time >= $0.start && time < $0.end }) ?? true else {
-            presentedError = ProjectPresentedError(title: "Choose a Frame", message: "Move the playhead inside the export range, then export again.")
+            presentedError = .export(title: "Choose a Frame", message: "Move the playhead inside the export range, then export again.")
             return
         }
         pictureExportRequest = PictureExportRequest(time: time, range: range, web: web, project: project)
@@ -854,7 +859,7 @@ final class ProjectController: ObservableObject {
         pendingPictureExport = nil
         guard let window = NSApp.keyWindow else { return }
         if captions && request.project.captionTrack?.captionCues.contains(where: \.isDraft) == true {
-            presentedError = ProjectPresentedError(title: "Finalize Captions Before Exporting", message: "Choose Timeline > Finalize Captions, then export again.")
+            presentedError = .export(title: "Finalize Captions Before Exporting", message: "Choose Timeline > Captions > Finalize Captions, then export again.")
             return
         }
         isPresentingExportPanel = true
@@ -892,7 +897,7 @@ final class ProjectController: ObservableObject {
                 ? try ChapterFileCodec.encode(markers: request.project.markerTrack?.markers ?? [],
                                               duration: request.project.duration, within: request.range) : nil
         } catch {
-            presentedError = ProjectPresentedError(title: "Chapters Could Not Be Exported", message: error.localizedDescription)
+            presentedError = .export(title: "Chapters Could Not Be Exported", message: ExportFailure.message(error, context: .project))
             return
         }
 		let report = request.web ? ExportReport(project: request.project, format: .h264MP4, audio: .highQualityStereo,
@@ -961,7 +966,8 @@ final class ProjectController: ObservableObject {
             } catch {
 				report?.failure(error)
 				report?.finish(.failed)
-                presentedError = ProjectPresentedError(title: "Export Failed", message: error.localizedDescription)
+				presentedError = .export(title: request.web ? "Web Video Could Not Be Exported" : "Frame Could Not Be Exported",
+					message: ExportFailure.message(error, context: request.web ? .web : .frame, report: report))
             }
         }
     }
@@ -971,14 +977,10 @@ final class ProjectController: ObservableObject {
         let exportRange = projectPlayer?.exportRange
         let urls = resolvedMediaURLs()
         let requiredIDs = Set(project.tracks.flatMap(\.clips).map(\.assetID) + project.primaryTimeline.map(\.assetID) + project.cutaways.map(\.assetID))
-        guard requiredIDs.allSatisfy({ urls[$0] != nil }) else {
-            presentedError = ProjectPresentedError(
-                title: "Media Is Offline",
-                message: "Relink offline media before exporting the project."
-            )
-            announce("Relink offline media before exporting")
-            return
-        }
+		if let missing = requiredIDs.first(where: { urls[$0] == nil }) {
+			presentedError = .export(title: "Media Is Offline", message: ExportFailure.offline(project.asset(id: missing)?.name))
+			return
+		}
 
         guard let parentWindow = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         isPresentingExportPanel = true
@@ -995,12 +997,12 @@ final class ProjectController: ObservableObject {
                 }
                 if hasSpatial {
                     do { _ = try await SpatialAudioPlan.project(self.project, urls: urls) }
-                    catch { spatialReason = error.localizedDescription }
+                    catch { spatialReason = "Trimato couldn't prepare spatial audio for this edit. Choose High-quality Stereo." }
                 }
                 policy = try await VideoColorPolicy.resolve(project: self.project, urls: urls,
                                                            preserveHDR: AppPreferences.preserveHDR())
             } catch {
-                self.presentedError = ProjectPresentedError(title: "Export Could Not Be Prepared", message: error.localizedDescription)
+                self.presentedError = .export(title: "Export Could Not Be Prepared", message: ExportFailure.message(error, context: .project))
                 return
             }
             let formats = ExportFormat.projectFormats.filter { format in
@@ -1025,7 +1027,8 @@ final class ProjectController: ObservableObject {
                 mediaURLs: urls,
                 captionDelivery: selection.captionDelivery,
                 exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode,
-                exportChapters: selection.exportChapters
+				exportChapters: selection.exportChapters,
+				retryFormat: selection.format == .compactMP4 && formats.contains(.h264MP4) ? .h264MP4 : nil
             )
         }
     }
@@ -1038,14 +1041,15 @@ final class ProjectController: ObservableObject {
         captionDelivery: CaptionDelivery,
         exportDescriptions: Bool,
         audioMode: ExportAudioMode,
-        exportChapters: Bool = false
+		exportChapters: Bool = false,
+		retryFormat: ExportFormat? = nil
     ) {
         if captionDelivery != .none,
            project.captionTrack?.captionCues.contains(where: \.isDraft) == true {
             outputURL.stopAccessingSecurityScopedResource()
-            presentedError = ProjectPresentedError(
+            presentedError = .export(
                 title: "Finalize Captions Before Exporting",
-                message: "Choose Timeline > Finalize Captions, then export the project."
+                message: "Choose Timeline > Captions > Finalize Captions, then export the project."
             )
             return
         }
@@ -1066,7 +1070,7 @@ final class ProjectController: ObservableObject {
                                               duration: project.duration, within: exportRange) : nil
         } catch {
             outputURL.stopAccessingSecurityScopedResource()
-            presentedError = ProjectPresentedError(title: "Chapters Could Not Be Exported", message: error.localizedDescription)
+            presentedError = .export(title: "Chapters Could Not Be Exported", message: ExportFailure.message(error, context: .project))
             return
         }
 		let report = ExportReport(project: project, format: format, audio: audioMode, range: exportRange,
@@ -1078,18 +1082,19 @@ final class ProjectController: ObservableObject {
         exportTask = Task { @MainActor in
             defer { outputURL.stopAccessingSecurityScopedResource() }
             var mediaWasSaved = false
+			var remaining: [ExportFailure.Companion] = []
             do {
-                var companionFiles: [(URL, Data)] = []
+                var companionFiles: [(ExportFailure.Companion, URL, Data)] = []
                 if let chapterData {
-                    companionFiles.append((outputURL.deletingPathExtension().appendingPathExtension("chapters.txt"), chapterData))
+                    companionFiles.append((.chapters, outputURL.deletingPathExtension().appendingPathExtension("chapters.txt"), chapterData))
                 }
                 if let sidecarFormat = captionDelivery.sidecarFormat {
                     let data = try CaptionFileCodec.encode(sidecarCues, format: sidecarFormat)
-                    companionFiles.append((outputURL.deletingPathExtension().appendingPathExtension(sidecarFormat.fileExtension), data))
+                    companionFiles.append((.captions, outputURL.deletingPathExtension().appendingPathExtension(sidecarFormat.fileExtension), data))
                 }
                 if exportDescriptions {
                     let cues = CaptionFileCodec.cues(projectSnapshot.descriptionTranscriptTrack?.captionCues ?? [], within: exportRange)
-                    companionFiles.append((outputURL.deletingPathExtension().appendingPathExtension("descriptions.vtt"),
+                    companionFiles.append((.descriptions, outputURL.deletingPathExtension().appendingPathExtension("descriptions.vtt"),
                                            try CaptionFileCodec.encode(cues, format: .webVTT)))
                 }
 				try await ExportReport.$current.withValue(report) { [weak self] in
@@ -1108,8 +1113,11 @@ final class ProjectController: ObservableObject {
 				}
 				report.stage("Writing companion files")
                 mediaWasSaved = true
-                for (url, data) in companionFiles {
-                    try RelatedExportFileWriter.write(data, to: url, relatedTo: outputURL)
+				remaining = companionFiles.map { $0.0 }
+				for (kind, url, data) in companionFiles {
+					report.event("Saving " + kind.rawValue)
+					try RelatedExportFileWriter.write(data, to: url, relatedTo: outputURL)
+					remaining.removeFirst()
                 }
 				report.finish(.completed)
                 isExporting = false
@@ -1121,24 +1129,22 @@ final class ProjectController: ObservableObject {
 				report.finish(.cancelled)
                 isExporting = false
                 exportProgress = nil
-                if mediaWasSaved {
-                    presentedError = ProjectPresentedError(title: "Export Partly Completed",
-                        message: "The media file \(outputURL.lastPathComponent) was saved. Export was cancelled before all companion files were saved. Export again to save the remaining files.")
-                    announce("Export partly completed")
-                } else { announce("Export canceled") }
-            } catch {
+				if mediaWasSaved && !remaining.isEmpty {
+					presentedError = .export(title: "Export Partly Completed",
+						message: ExportFailure.partial(filename: outputURL.lastPathComponent, remaining: remaining, error: CancellationError()))
+				} else { announce("Export canceled") }
+			} catch {
 				report.failure(error)
 				report.finish(.failed)
-                isExporting = false
-                exportProgress = nil
-                presentedError = ProjectPresentedError(
-                    title: mediaWasSaved ? "Export Partly Completed" : "Export Failed",
-                    message: mediaWasSaved
-                        ? "The media file \(outputURL.lastPathComponent) was saved, but a companion file could not be saved. \(error.localizedDescription)"
-                        : error.localizedDescription
-                )
-                announce(mediaWasSaved ? "Export partly completed" : "Export failed")
-            }
+				isExporting = false
+				exportProgress = nil
+				presentedError = .export(
+					title: mediaWasSaved ? "Export Partly Completed" : "Export Failed",
+					message: mediaWasSaved
+						? ExportFailure.partial(filename: outputURL.lastPathComponent, remaining: remaining, error: error)
+						: ExportFailure.message(error, context: .project, report: report, retryFormat: retryFormat)
+				)
+			}
 			activeReport = nil
             exportTask = nil
         }
@@ -1156,9 +1162,9 @@ final class ProjectController: ObservableObject {
               NSApp.modalWindow == nil,
               let parentWindow = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         guard !cues.contains(where: \.isDraft) else {
-            presentedError = ProjectPresentedError(
+            presentedError = .export(
                 title: "Finalize Captions Before Exporting",
-                message: "Choose Timeline > Finalize Captions, then export the caption track."
+                message: "Choose Timeline > Captions > Finalize Captions, then export the caption track."
             )
             return
         }
@@ -1178,9 +1184,9 @@ final class ProjectController: ObservableObject {
                 try data.write(to: url, options: .atomic)
                 self.announce("Captions exported")
             } catch {
-                self.presentedError = ProjectPresentedError(
+                self.presentedError = .export(
                     title: "Captions Could Not Be Exported",
-                    message: error.localizedDescription
+                    message: ExportFailure.message(error, context: .captions)
                 )
             }
         }

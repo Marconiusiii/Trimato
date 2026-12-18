@@ -13,6 +13,16 @@ nonisolated struct ApplicationMessageDescriptor: Equatable, Sendable {
     var initialFocus = ApplicationMessageInitialFocus.button
 }
 
+nonisolated struct ExportFailureTitle {
+	let text: String
+}
+
+nonisolated extension ApplicationMessageDescriptor {
+	init(title: ExportFailureTitle, message: String) {
+		self.init(title: title.text, message: message, initialFocus: .message)
+	}
+}
+
 @MainActor
 final class ApplicationMessageSession: ObservableObject, Identifiable {
     let id = UUID()

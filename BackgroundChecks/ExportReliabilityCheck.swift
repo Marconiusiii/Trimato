@@ -29,7 +29,7 @@ import AVFoundation
 		do {
 			try wait.check(now: now + .seconds(8))
 			throw Failure.unexpected
-		} catch ProjectExporter.ExportError.encodingFailed {}
+		} catch ExportFailure.stalled {}
 		let fail: @Sendable () async throws -> Void = { throw Failure.injected }
 		let blocked: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(10)) }
 		for videoFails in [true, false] {
@@ -43,7 +43,7 @@ import AVFoundation
 		do {
 			try await AssetSamplePump.deliver(blocked, audio: blocked, readiness: WriterReadiness(limit: .milliseconds(50)))
 			throw Failure.unexpected
-		} catch ProjectExporter.ExportError.encodingFailed {}
+		} catch ExportFailure.stalled {}
 		print("PASS: independent watchdog interrupted stalled media tasks")
 		print("PASS: first failure cancels either peer, readiness deadline resets with activity")
 		let pipe = root.appendingPathComponent("stalled.mov")
@@ -55,8 +55,8 @@ import AVFoundation
 		do {
 			_ = try await ExportOutputValidator.inspect(pipe, limit: .milliseconds(500))
 			throw Failure.unexpected
-		} catch ProjectExporter.ExportError.encodingFailed(let detail) {
-			guard detail.contains("too long") else { throw Failure.unexpected }
+		} catch ExportFailure.verificationTimeout {
+			guard ExportFailure.verificationTimeout.localizedDescription.contains("too long") else { throw Failure.unexpected }
 		}
 		guard ContinuousClock.now - start < .seconds(6) else { throw Failure.unexpected }
 		print("PASS: deadline cancelled an actual blocked media inspection")
@@ -167,17 +167,23 @@ import AVFoundation
 			}
 			print("PASS: spatial and stereo sample comparison \(name)")
 		}
+		let format: ExportFormat = CommandLine.arguments.contains("--broad") ? .h264MP4 : .compactMP4
 		for attempt in 1...3 {
-			print("Rendering 14-minute project, pass \(attempt)")
+			print("Rendering 14-minute project, \(format.rawValue) pass \(attempt)")
 			let file = root.appendingPathComponent("long.txt")
-			let report = ExportReport(project: long, format: .compactMP4, audio: .highQualityStereo, range: nil,
+			let report = ExportReport(project: long, format: format, audio: .highQualityStereo, range: nil,
 				destination: existing, captions: .none, descriptions: false, chapters: false, file: file)
 			try await ExportReport.$current.withValue(report) {
-				try await ProjectExporter.export(project: long, mediaURLs: urls, format: .compactMP4, to: existing, audioMode: .highQualityStereo, progress: { report.progress($0) }, preserveHDR: false)
+				try await ProjectExporter.export(project: long, mediaURLs: urls, format: format, to: existing, audioMode: .highQualityStereo, progress: { report.progress($0) }, preserveHDR: false)
 			}
 			report.finish(.completed)
 			let summary = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
-			guard summary.contains("Result: Completed"), summary.contains("audio=finished"), summary.contains("video=finished") else { throw Failure.unexpected }
+			guard summary.contains("Result: Completed") else { throw Failure.unexpected }
+			if format == .compactMP4 {
+				guard summary.contains("audio=finished"), summary.contains("video=finished") else { throw Failure.unexpected }
+			} else {
+				guard summary.contains("Encoding with AVAssetExportSession") else { throw Failure.unexpected }
+			}
 			try await ExportOutputValidator.validate(existing, duration: 840, video: true, audio: true)
 			print("PASS: 14-minute four-track export")
 		}

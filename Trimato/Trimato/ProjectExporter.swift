@@ -3,7 +3,7 @@ import VideoToolbox
 import Foundation
 
 enum ProjectExporter {
-    enum ExportError: LocalizedError {
+    nonisolated enum ExportError: LocalizedError {
         case incompatibleFormat(String)
         case noAudio
         case encodingFailed(String)
@@ -20,7 +20,7 @@ enum ProjectExporter {
         }
     }
 
-    enum ExportRangeError: LocalizedError, Equatable {
+    nonisolated enum ExportRangeError: LocalizedError, Equatable {
         case invalidRange
 
         var errorDescription: String? {
@@ -36,8 +36,7 @@ enum ProjectExporter {
               range.start >= .zero, range.duration > .zero else { throw ExportRangeError.invalidRange }
         let valid = try await composition.isValid(for: asset, timeRange: range, validationDelegate: nil)
         guard valid else {
-            throw ExportError.encodingFailed(failureDetail(for: NSError(
-                domain: AVFoundationErrorDomain, code: AVError.Code.invalidVideoComposition.rawValue)))
+			throw NSError(domain: AVFoundationErrorDomain, code: AVError.Code.invalidVideoComposition.rawValue)
         }
     }
 
@@ -177,8 +176,7 @@ enum ProjectExporter {
             throw CancellationError()
         } catch {
 			try Task.checkCancellation()
-			ExportReport.current?.failure(error)
-            throw ExportError.encodingFailed(Self.failureDetail(for: error))
+			throw error
         }
 		progressTask.cancel()
         try Task.checkCancellation()
@@ -233,53 +231,13 @@ enum ProjectExporter {
 		}
 	}
 
-    nonisolated static func failureDetail(for error: Error) -> String {
-        let nsError = error as NSError
-        if nsError.domain == AVFoundationErrorDomain,
-           nsError.code == AVError.Code.invalidVideoComposition.rawValue {
-            return "The video timeline could not be prepared for export. Your project and original media have not been changed.\n\nTechnical details: AVFoundationErrorDomain -11841 (invalid video composition)."
-        }
-        if let reason = nsError.localizedFailureReason, isUsefulFailureDetail(reason) {
-            return reason
-        }
-        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
-            if let reason = underlying.localizedFailureReason, isUsefulFailureDetail(reason) {
-                return reason
-            }
-            if isUsefulFailureDetail(underlying.localizedDescription) {
-                return underlying.localizedDescription
-            }
-        }
-        if isUsefulFailureDetail(nsError.localizedDescription) {
-            return nsError.localizedDescription
-        }
-        return "The media encoder stopped before it could finish the file."
-    }
+	nonisolated static func failureDetail(for error: Error) -> String {
+		ExportFailure.message(error, context: .clip)
+	}
 
-    nonisolated static func userFacingMessage(for error: Error) -> String {
-        if error is ExportError || error is ClipExportError {
-            return error.localizedDescription
-        }
-        let detail: String
-        if error is FFmpegCommandError {
-            detail = "The media encoder stopped before it could finish the file."
-        } else {
-            detail = failureDetail(for: error)
-        }
-        return ExportError.encodingFailed(detail).localizedDescription
-    }
-
-    private nonisolated static func isUsefulFailureDetail(_ detail: String) -> Bool {
-        let normalized = detail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return false }
-        return !normalized.contains("operation couldn’t be completed")
-            && !normalized.contains("operation couldn't be completed")
-            && !normalized.contains("operation could not be completed")
-            && !normalized.contains("unknown error occurred")
-            && !normalized.contains("osstatus error")
-            && !normalized.contains("error code")
-            && !normalized.contains("code=")
-    }
+	nonisolated static func userFacingMessage(for error: Error) -> String {
+		failureDetail(for: error)
+	}
 
     nonisolated static func validatedTimeRange(
         _ timeRange: ProjectTimeRange?,
@@ -435,11 +393,7 @@ nonisolated enum CustomMovieExporter {
 		ExportReport.current?.stage("Starting AVAssetWriter")
         guard writer.startWriting(), reader.startReading() else {
             let underlying = writer.error ?? reader.error
-			if let underlying { ExportReport.current?.failure(underlying) }
-            throw ProjectExporter.ExportError.encodingFailed(
-                underlying.map(ProjectExporter.failureDetail(for:))
-                    ?? "The movie encoder could not start."
-            )
+			throw underlying ?? ExportFailure.cannotEncode
         }
         let sessionStart = timeRange?.start ?? .zero
         writer.startSession(atSourceTime: sessionStart)
@@ -463,19 +417,12 @@ nonisolated enum CustomMovieExporter {
 		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
         try Task.checkCancellation()
         if reader.status == .failed {
-            throw ProjectExporter.ExportError.encodingFailed(
-                reader.error.map(ProjectExporter.failureDetail(for:))
-                    ?? "The project media could not be read."
-            )
+			throw reader.error ?? ExportFailure.unreadable
         }
 		ExportReport.current?.stage("Finishing AVAssetWriter")
 		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else {
-			if let error = writer.error { ExportReport.current?.failure(error) }
-            throw ProjectExporter.ExportError.encodingFailed(
-                writer.error.map(ProjectExporter.failureDetail(for:))
-                    ?? "The movie file could not be completed."
-            )
+			throw writer.error ?? ExportFailure.cannotEncode
         }
         await progress(0.99)
         try Task.checkCancellation()
@@ -587,11 +534,7 @@ nonisolated enum AudioOnlyExporter {
 		ExportReport.current?.stage("Starting AVAssetWriter")
         guard writer.startWriting(), reader.startReading() else {
             let underlyingError = writer.error ?? reader.error
-			if let underlyingError { ExportReport.current?.failure(underlyingError) }
-            throw ProjectExporter.ExportError.encodingFailed(
-                underlyingError.map(ProjectExporter.failureDetail(for:))
-                    ?? "The audio encoder could not start."
-            )
+			throw underlyingError ?? ExportFailure.cannotEncode
         }
         writer.startSession(atSourceTime: timeRange?.start ?? .zero)
 
@@ -611,11 +554,7 @@ nonisolated enum AudioOnlyExporter {
 		ExportReport.current?.stage("Finishing AVAssetWriter")
 		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else {
-			if let error = writer.error { ExportReport.current?.failure(error) }
-            throw ProjectExporter.ExportError.encodingFailed(
-                writer.error.map(ProjectExporter.failureDetail(for:))
-                    ?? "The audio file could not be completed."
-            )
+			throw writer.error ?? ExportFailure.cannotEncode
         }
         await progress(0.99)
         try Task.checkCancellation()

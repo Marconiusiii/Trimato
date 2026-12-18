@@ -160,7 +160,7 @@ struct FFmpegClipExporter {
             if format == .compactMP4 {
                 guard let video = report.videoStream, let width = video.width, let height = video.height,
                       width > 0, height > 0 else {
-                    throw ProjectExporter.ExportError.encodingFailed("The video dimensions could not be read. Choose another source file.")
+                    throw ExportFailure.unreadable
                 }
                 compactBitRate = ExportFormat.compactVideoBitRate(width: Double(width), height: Double(height), frameRate: report.frameRate ?? 30)
             }
@@ -196,8 +196,8 @@ struct FFmpegClipExporter {
                 expectedDuration: duration
             )
         } catch let error as FFmpegCommandError where error.isVideoToolboxUnavailable {
-            throw ProjectExporter.ExportError.encodingFailed(
-                "The selected video encoder is unavailable. Try another export format. Trimato has not substituted a different codec.")
+			ExportReport.current?.failure(error)
+			throw ExportFailure.cannotEncode
         }
         try Task.checkCancellation()
 

@@ -7,6 +7,9 @@ import os
 /// serialize a project, a URL, a localized error or an encoder command line.
 nonisolated final class ExportReport: @unchecked Sendable {
 	@TaskLocal static var current: ExportReport?
+	private static let latestID = OSAllocatedUnfairLock(initialState: Optional<UUID>.none)
+	private let id = UUID()
+	var isLatest: Bool { Self.latestID.withLock { $0 == id } }
 	private static let queue = DispatchQueue(label: "com.marconius.trimato.export-report", qos: .utility)
 	// Confined to queue. An older export must not overwrite a newer report.
 	private nonisolated(unsafe) static var latest: ExportReport?
@@ -71,7 +74,9 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		Sources=\(sources.count) with audio=\(sources.filter(\.hasAudio).count) with picture=\(sources.filter(\.hasVideo).count) images=\(sources.filter { $0.image != nil }.count) generators=\(sources.filter { $0.generator != nil }.count)
 		Format=\(format.rawValue) audio=\(audio.rawValue) web=\(web) captions=\(captions.rawValue) descriptions=\(descriptions) chapters=\(chapters)
 		"""
+		Self.latestID.withLock { $0 = id }
 		Self.queue.async { [self] in
+			guard isLatest else { return }
 			Self.latest?.timer?.cancel()
 			Self.latest = self
 			let timer = DispatchSource.makeTimerSource(queue: Self.queue)
@@ -169,6 +174,12 @@ nonisolated final class ExportReport: @unchecked Sendable {
 	}
 
 	func failure(_ error: Error) {
+		if let command = error as? FFmpegCommandError {
+			event("Media tool \(command.tool.rawValue) exit=\(command.status)")
+		}
+		if let spatial = error as? SpatialAudioError, case .processingFailure(let step) = spatial {
+			event("Spatial processing failed at step \(step)")
+		}
 		var next: NSError? = error as NSError
 		for _ in 0..<4 {
 			guard let e = next else { break }

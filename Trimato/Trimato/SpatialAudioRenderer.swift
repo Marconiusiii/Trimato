@@ -285,7 +285,7 @@ nonisolated struct SpatialAudioRenderPlan: Sendable {
                     }
                 }
                 guard samples.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else {
-                    throw SpatialAudioError.unsupported("The audio is too loud to export without distortion. Lower Volume or Master Volume and try again.")
+                    throw ExportFailure.tooLoud
                 }
                 var block: CMBlockBuffer?
                 let bytes = samples.count * 4

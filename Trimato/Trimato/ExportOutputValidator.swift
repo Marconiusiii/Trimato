@@ -9,7 +9,7 @@ nonisolated enum ExportOutputValidator {
 			group.addTask {
 				try await Task.sleep(for: limit, clock: .suspending)
 				ExportReport.current?.event("Final media inspection deadline reached")
-				throw ProjectExporter.ExportError.encodingFailed("Checking the exported file took too long. Export to a folder on your Mac and try again.")
+				throw ExportFailure.verificationTimeout
 			}
 			defer { group.cancelAll() }
 			guard let result = try await group.next() else { throw CancellationError() }
@@ -19,7 +19,15 @@ nonisolated enum ExportOutputValidator {
 
     static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool) async throws {
         try Task.checkCancellation()
-		let report = try await inspect(url)
+		let report: FFmpegMediaProbe.Report
+		do {
+			report = try await inspect(url)
+		} catch {
+			try Task.checkCancellation()
+			if error is CancellationError || error is ExportFailure || ExportFailure.storageMessage(error) != nil { throw error }
+			ExportReport.current?.failure(error)
+			throw ExportFailure.verification
+		}
 		ExportReport.current?.event("Validated metadata seconds=\(report.duration) expected=\(duration) audio=\(report.hasAudio) video=\(report.videoStream != nil)")
         // Permit container rounding and encoder padding, but not a missing end.
         let tolerance = max(0.15, 2 / max(report.frameRate ?? 30, 1))
@@ -28,8 +36,7 @@ nonisolated enum ExportOutputValidator {
               !video || report.videoStream != nil,
               !audio || report.hasAudio,
               report.videoStream != nil || report.hasAudio else {
-            throw ProjectExporter.ExportError.encodingFailed(
-                "The completed media did not contain the expected duration or tracks. The destination has not been replaced.")
+			throw ExportFailure.incomplete
         }
         try Task.checkCancellation()
     }

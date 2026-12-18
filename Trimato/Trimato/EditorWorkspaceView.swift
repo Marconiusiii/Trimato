@@ -220,7 +220,7 @@ struct EditorWorkspaceView: View {
                 }, dismiss: { projectPlayer.dismissPreviewFailure() })
             }
             .applicationMessage(controller.presentedError.map {
-                ApplicationMessageDescriptor(title: $0.title, message: $0.message)
+                ApplicationMessageDescriptor(title: $0.title, message: $0.message, initialFocus: $0.initialFocus)
             }) {
                 controller.presentedError = nil
             }
@@ -319,7 +319,7 @@ struct EditorWorkspaceView: View {
     private var exportOperation: OperationProgress? {
         guard controller.isExporting else { return nil }
         return OperationProgress(title: "Exporting Project", progress: controller.exportProgress,
-                                 cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil)
+                                 cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil, presentsFailureMessage: true)
     }
 
     private var importOperation: OperationProgress? {
