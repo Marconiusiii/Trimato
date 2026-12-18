@@ -317,13 +317,25 @@ nonisolated struct SpatialAudioPlan: Sendable {
             while !Task.isCancelled { progress(min(Double(session.progress), 0.99)); try? await Task.sleep(for: .milliseconds(200)) }
         }
         defer { reporter.cancel() }
-        try await session.export(to: temporary, as: .mov)
+		ExportReport.current?.stage("Spatial audio passthrough")
+		let observation = ExportReport.current?.observe(session)
+		defer { observation?.cancel() }
+		try Task.checkCancellation()
+		do {
+			try await session.export(to: temporary, as: .mov)
+		} catch {
+			try Task.checkCancellation()
+			throw error
+		}
+		reporter.cancel()
+		observation?.cancel()
         try Task.checkCancellation()
+		ExportReport.current?.stage("Validating spatial output")
         try await validatePreservedAudio(in: AVURLAsset(url: temporary))
         try await ExportOutputValidator.validate(temporary, duration: session.timeRange.duration.seconds,
             video: !(try await movie.loadTracks(withMediaType: .video)).isEmpty, audio: true)
+		ExportReport.current?.stage("Saving spatial output")
         try ExportFileCommit.commit(temporary, to: output)
-        reporter.cancel()
         await progress(1)
     }
 }

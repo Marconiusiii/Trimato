@@ -211,6 +211,7 @@ nonisolated struct SpatialAudioRenderPlan: Sendable {
 
     @concurrent
     func render() async throws -> URL {
+		ExportReport.current?.stage("Rendering spatial audio")
         let directory = (try TemporaryMediaSession.directory(named: "Processing")).appendingPathComponent("TrimatoSpatial-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -247,10 +248,18 @@ nonisolated struct SpatialAudioRenderPlan: Sendable {
         for (url, files) in sources { handles[url] = try files.map { try FileHandle(forReadingFrom: $0.url) } }
         let rate = decoded[0].rate
         let total = Int((duration * rate).rounded())
-        for start in stride(from: 0, to: total, by: 4096) {
-            try Task.checkCancellation()
-            let count = min(4096, total - start)
-            for index in decoded.indices {
+		guard total > 0 else { throw SpatialAudioError.invalidMovie }
+		// Feed whichever input is ready. A fixed order can leave a ready
+		// alternate track waiting behind a blocked spatial track or vice versa.
+		var positions = Array(repeating: 0, count: inputs.count)
+		let readiness = WriterReadiness()
+		while positions.contains(where: { $0 < total }) {
+			try Task.checkCancellation()
+			guard writer.status == .writing else { throw writer.error ?? SpatialAudioError.processingFailure(#line) }
+			var advanced = false
+			for index in decoded.indices where positions[index] < total && inputs[index].isReadyForMoreMediaData {
+				let start = positions[index]
+				let count = min(4096, total - start)
                 let pcm = decoded[index]
                 var samples = [Float](repeating: 0, count: count * pcm.channels)
                 for region in regions {
@@ -295,11 +304,21 @@ nonisolated struct SpatialAudioRenderPlan: Sendable {
                     guard writer.status == .writing else { throw writer.error ?? SpatialAudioError.processingFailure(#line) }
                     try await Task.sleep(for: .milliseconds(2))
                 }
-                guard inputs[index].append(buffer) else { throw writer.error ?? SpatialAudioError.processingFailure(#line) }
-            }
-        }
-        for input in inputs { input.markAsFinished() }
-        await writer.finishWriting()
+				guard inputs[index].append(buffer) else { throw writer.error ?? SpatialAudioError.processingFailure(#line) }
+				positions[index] += count
+				if positions[index] == total { inputs[index].markAsFinished() }
+				advanced = true
+			}
+			if advanced {
+				readiness.advanced()
+				ExportReport.current?.input(video: false, state: "spatial", seconds: Double(positions.min() ?? 0) / rate)
+			} else {
+				try readiness.check()
+				try await Task.sleep(for: .milliseconds(5))
+			}
+		}
+		ExportReport.current?.stage("Finishing spatial audio")
+		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else { throw writer.error ?? SpatialAudioError.processingFailure(#line) }
         // Establish alternate playback tracks without retaining stale recording-analysis metadata.
         let movie = AVMutableMovie(url: raw, options: nil)

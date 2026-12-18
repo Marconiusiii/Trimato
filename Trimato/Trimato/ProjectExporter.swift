@@ -53,10 +53,12 @@ enum ProjectExporter {
         webOptimized: Bool = false
     ) async throws {
         try ExportFileCommit.protectSources(Array(mediaURLs.values), destination: outputURL)
+		ExportReport.current?.stage("Building project composition")
         let result = try await ProjectCompositionBuilder.build(
             project: project,
             mediaURLs: mediaURLs,
             purpose: .finalExport,
+			progress: { [report = ExportReport.current] value in report?.preparation(value) },
             preserveHDR: preserveHDR && format != .compactMP4,
             audioMode: audioMode
         )
@@ -67,6 +69,7 @@ enum ProjectExporter {
         let fullRange = CMTimeRange(start: .zero, duration: project.duration.cmTime)
         let exportRange = validatedRange?.cmTimeRange ?? fullRange
 
+		ExportReport.current?.event("Preserve HDR=\(preserveHDR) spatial audio=\(result.spatialAudio != nil)")
         if let spatial = result.spatialAudio {
             try spatial.validate(format: format)
             // Render only picture. The original encoded audio is attached afterwards.
@@ -83,12 +86,16 @@ enum ProjectExporter {
                 try await validateVideoExport(asset: result.composition, composition: video, range: fullRange)
                 session.videoComposition = video
                 session.timeRange = fullRange
+				ExportReport.current?.stage("Rendering picture with AVAssetExportSession")
+				let observation = ExportReport.current?.observe(session)
+				defer { observation?.cancel() }
                 try await session.export(to: temporary, as: .mov)
             } else {
                 try await CustomMovieExporter.export(asset: result.composition, videoComposition: result.videoComposition,
                     audioMix: nil, timeRange: fullRange, format: format, to: temporary, progress: { progress($0 * 0.9) })
             }
             try Task.checkCancellation()
+			ExportReport.current?.stage("Attaching spatial audio")
             try await spatial.export(video: AVURLAsset(url: temporary), range: exportRange,
                                      to: outputURL, progress: { progress(0.9 + $0 * 0.1) })
             return
@@ -98,10 +105,12 @@ enum ProjectExporter {
         try colorPolicy.validate(format: format)
 
         if format.isAudioOnly {
+			let tail = try await includeTrailingSilence(in: result.composition, range: exportRange)
+			defer { if let tail { try? FileManager.default.removeItem(at: tail) } }
             try await AudioOnlyExporter.export(
                 asset: result.composition,
                 audioMix: result.audioMix,
-                timeRange: validatedRange?.cmTimeRange,
+				timeRange: exportRange,
                 format: format,
                 to: outputURL,
                 progress: progress
@@ -160,19 +169,69 @@ enum ProjectExporter {
         }
         defer { progressTask.cancel() }
         do {
+			ExportReport.current?.stage("Encoding with AVAssetExportSession")
+			let observation = ExportReport.current?.observe(session)
+			defer { observation?.cancel() }
             try await session.export(to: temporaryURL, as: fileType)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+			try Task.checkCancellation()
+			ExportReport.current?.failure(error)
             throw ExportError.encodingFailed(Self.failureDetail(for: error))
         }
+		progressTask.cancel()
         try Task.checkCancellation()
+		ExportReport.current?.stage("Validating output")
         try await ExportOutputValidator.validate(temporaryURL, duration: exportRange.duration.seconds,
             video: true, audio: !result.composition.tracks(withMediaType: .audio).isEmpty)
+		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
-        progressTask.cancel()
         progress(1)
     }
+
+	// AVAssetReaderAudioMixOutput omits empty edits after the last sound.
+	// A short silent block at the end anchors the gap without rendering a
+	// potentially hours-long temporary track or changing the saved project.
+	@concurrent
+	private static func includeTrailingSilence(in composition: AVMutableComposition, range: CMTimeRange) async throws -> URL? {
+		let tracks = try await AudioProcessingFormat.exportTracks(in: composition)
+		guard !tracks.isEmpty else { return nil }
+		var lastSound = range.start
+		for track in tracks {
+			for segment in try await track.load(.segments) where !segment.isEmpty {
+				let interval = segment.timeMapping.target
+				if interval.start < range.end { lastSound = max(lastSound, interval.end) }
+			}
+		}
+		guard lastSound < range.end else { return nil }
+		let audio = try await AudioProcessingFormat.inspect(tracks: tracks, stereoMix: false)
+		let rate = CMTimeScale(audio.sampleRate.rounded())
+		let gap = CMTimeConvertScale(range.end - lastSound, timescale: rate, method: .roundTowardZero)
+		guard gap.value > 0 else { return nil }
+		let frames = AVAudioFrameCount(min(4096, gap.value))
+		guard let format = AVAudioFormat(standardFormatWithSampleRate: audio.sampleRate, channels: AVAudioChannelCount(audio.channels)),
+			  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+			  let channels = buffer.floatChannelData else { throw AudioProcessingError.unsupportedFormat }
+		buffer.frameLength = frames
+		for channel in 0..<audio.channels { channels[channel].update(repeating: 0, count: Int(frames)) }
+		let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+		do {
+			var settings = format.settings
+			settings[AVLinearPCMIsNonInterleaved] = false
+			try AVAudioFile(forWriting: url, settings: settings).write(from: buffer)
+			let source = AVURLAsset(url: url)
+			guard let sound = try await source.loadTracks(withMediaType: .audio).first,
+				  let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+			else { throw AudioProcessingError.unsupportedFormat }
+			let duration = CMTime(value: Int64(frames), timescale: rate)
+			try track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: sound, at: range.end - duration)
+			return url
+		} catch {
+			try? FileManager.default.removeItem(at: url)
+			throw error
+		}
+	}
 
     nonisolated static func failureDetail(for error: Error) -> String {
         let nsError = error as NSError
@@ -274,6 +333,7 @@ nonisolated enum CustomMovieExporter {
         try await ProjectExporter.validateVideoExport(asset: asset, composition: effectiveComposition, range: exportRange)
         let audioTracks = try await AudioProcessingFormat.exportTracks(in: asset)
         let renderSize = effectiveComposition.renderSize
+		ExportReport.current?.event("AVAssetWriter video=\(videoCodec.rawValue) dimensions=\(renderSize) audio tracks=\(audioTracks.count)")
 
         let fileManager = FileManager.default
         let replacementDirectory = try fileManager.url(
@@ -367,12 +427,15 @@ nonisolated enum CustomMovieExporter {
             audioInput = nil
         }
 
+		let readerStop = ExportReaderStop(reader)
         defer {
-            if reader.status == .reading { reader.cancelReading() }
+			readerStop.drain()
             if writer.status == .writing { writer.cancelWriting() }
         }
+		ExportReport.current?.stage("Starting AVAssetWriter")
         guard writer.startWriting(), reader.startReading() else {
             let underlying = writer.error ?? reader.error
+			if let underlying { ExportReport.current?.failure(underlying) }
             throw ProjectExporter.ExportError.encodingFailed(
                 underlying.map(ProjectExporter.failureDetail(for:))
                     ?? "The movie encoder could not start."
@@ -387,19 +450,17 @@ nonisolated enum CustomMovieExporter {
             exportDuration = try await asset.load(.duration)
         }
         let duration = max(CMTimeGetSeconds(exportDuration), 0.001)
-        // Serialize delivery and cancellation across inputs; AVFoundation performs encoding concurrently.
-        let deliveryQueue = DispatchQueue(label: "com.marconius.trimato.movie-delivery", qos: .userInitiated)
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
-                output: videoOutput, start: sessionStart, duration: duration, progress: progress, queue: deliveryQueue)
-            group.addTask { try await videoPump.run() }
-            if let audioInput, let audioOutput {
-                let audioPump = AssetSamplePump(reader: reader, writer: writer, input: audioInput,
-                    output: audioOutput, start: sessionStart, duration: duration, queue: deliveryQueue)
-                group.addTask { try await audioPump.run() }
-            }
-            try await group.waitForAll()
-        }
+		let readiness = WriterReadiness()
+		ExportReport.current?.stage("Delivering movie samples")
+		let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
+			output: videoOutput, start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
+		var audioDelivery: (@Sendable () async throws -> Void)?
+		if let audioInput, let audioOutput {
+			let audioPump = AssetSamplePump(reader: reader, writer: writer, input: audioInput,
+				output: audioOutput, start: sessionStart, duration: duration, readerStop: readerStop, readiness: readiness)
+			audioDelivery = { try await audioPump.run() }
+		}
+		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
         try Task.checkCancellation()
         if reader.status == .failed {
             throw ProjectExporter.ExportError.encodingFailed(
@@ -407,8 +468,10 @@ nonisolated enum CustomMovieExporter {
                     ?? "The project media could not be read."
             )
         }
-        await writer.finishWriting()
+		ExportReport.current?.stage("Finishing AVAssetWriter")
+		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else {
+			if let error = writer.error { ExportReport.current?.failure(error) }
             throw ProjectExporter.ExportError.encodingFailed(
                 writer.error.map(ProjectExporter.failureDetail(for:))
                     ?? "The movie file could not be completed."
@@ -416,7 +479,9 @@ nonisolated enum CustomMovieExporter {
         }
         await progress(0.99)
         try Task.checkCancellation()
+		ExportReport.current?.stage("Validating output")
         try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil)
+		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)
     }
@@ -514,12 +579,15 @@ nonisolated enum AudioOnlyExporter {
         }
         writer.add(writerInput)
 
+		let readerStop = ExportReaderStop(reader)
         defer {
-            if reader.status == .reading { reader.cancelReading() }
+			readerStop.drain()
             if writer.status == .writing { writer.cancelWriting() }
         }
+		ExportReport.current?.stage("Starting AVAssetWriter")
         guard writer.startWriting(), reader.startReading() else {
             let underlyingError = writer.error ?? reader.error
+			if let underlyingError { ExportReport.current?.failure(underlyingError) }
             throw ProjectExporter.ExportError.encodingFailed(
                 underlyingError.map(ProjectExporter.failureDetail(for:))
                     ?? "The audio encoder could not start."
@@ -534,12 +602,16 @@ nonisolated enum AudioOnlyExporter {
             exportDuration = try await asset.load(.duration)
         }
         let duration = max(CMTimeGetSeconds(exportDuration), 0.001)
+		let readiness = WriterReadiness()
         let pump = AssetSamplePump(reader: reader, writer: writer, input: writerInput,
-            output: readerOutput, start: timeRange?.start ?? .zero, duration: duration, progress: progress)
-        try await pump.run()
+            output: readerOutput, start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
+		ExportReport.current?.stage("Delivering audio samples")
+		try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
         try Task.checkCancellation()
-        await writer.finishWriting()
+		ExportReport.current?.stage("Finishing AVAssetWriter")
+		try await WriterFinalization(writer).finish()
         guard writer.status == .completed else {
+			if let error = writer.error { ExportReport.current?.failure(error) }
             throw ProjectExporter.ExportError.encodingFailed(
                 writer.error.map(ProjectExporter.failureDetail(for:))
                     ?? "The audio file could not be completed."
@@ -547,7 +619,9 @@ nonisolated enum AudioOnlyExporter {
         }
         await progress(0.99)
         try Task.checkCancellation()
+		ExportReport.current?.stage("Validating output")
         try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: false, audio: true)
+		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)
     }
@@ -574,6 +648,7 @@ nonisolated enum AudioOnlyExporter {
         )
         let renderedAsset = AVURLAsset(url: temporaryWAV)
         let renderedDuration = try await renderedAsset.load(.duration)
+		ExportReport.current?.stage("Converting FLAC with FFmpeg")
         try await FFmpegClipExporter.export(
             sourceURL: temporaryWAV,
             sourceRanges: [CMTimeRange(start: .zero, duration: renderedDuration)],

@@ -319,7 +319,7 @@ struct EditorWorkspaceView: View {
     private var exportOperation: OperationProgress? {
         guard controller.isExporting else { return nil }
         return OperationProgress(title: "Exporting Project", progress: controller.exportProgress,
-                                 cancel: { controller.cancelExport() })
+                                 cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil)
     }
 
     private var importOperation: OperationProgress? {

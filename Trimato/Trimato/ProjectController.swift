@@ -170,6 +170,7 @@ final class ProjectController: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var accessedURLs: [URL] = []
+	private(set) var activeReport: ExportReport?
     private var exportTask: Task<Void, Never>?
     private(set) weak var projectSaveCoordinator: ProjectWindowSaveCoordinator?
     private weak var projectUndoManager: UndoManager?
@@ -894,6 +895,11 @@ final class ProjectController: ObservableObject {
             presentedError = ProjectPresentedError(title: "Chapters Could Not Be Exported", message: error.localizedDescription)
             return
         }
+		let report = request.web ? ExportReport(project: request.project, format: .h264MP4, audio: .highQualityStereo,
+			range: request.range, destination: destination, captions: captions ? .webVTT : .none,
+			descriptions: false, chapters: chapters, web: true) : nil
+		activeReport = report
+		report?.stage("Rendering web poster")
         isExporting = true
         exportProgress = nil
         exportTask = Task { @MainActor in
@@ -903,6 +909,7 @@ final class ProjectController: ObservableObject {
                 isExporting = false
                 exportProgress = nil
                 exportTask = nil
+				activeReport = nil
             }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             do {
@@ -916,9 +923,15 @@ final class ProjectController: ObservableObject {
                     if let chapterData { try chapterData.write(to: package.appendingPathComponent("chapters.txt")) }
                     var movie = request.project
                     for index in movie.tracks.indices where movie.tracks[index].kind == .captions { movie.tracks[index].captionCues = [] }
-                    try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: request.range,
-                        format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo,
-                        progress: { [weak self] in self?.exportProgress = $0 }, preserveHDR: false, webOptimized: true)
+					try await ExportReport.$current.withValue(report) { [weak self] in
+						try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: request.range,
+							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo,
+							progress: { [weak self] value in
+								report?.progress(value)
+								self?.exportProgress = value
+							}, preserveHDR: false, webOptimized: true)
+					}
+					report?.stage("Writing web files")
                     if captions {
                         let cues = CaptionFileCodec.cues(request.project.captionTrack?.captionCues ?? [], within: request.range)
                         try CaptionFileCodec.encode(cues, format: .webVTT).write(to: package.appendingPathComponent("captions.vtt"))
@@ -940,10 +953,14 @@ final class ProjectController: ObservableObject {
                     try png.write(to: staged)
                     try ExportFileCommit.commit(staged, to: destination)
                 }
+				report?.finish(.completed)
                 InterfaceSounds.shared.exportCompleted()
                 ExportNotificationCenter.postExportCompleted(filename: request.web ? "Web Video" : destination.lastPathComponent)
             } catch is CancellationError {
+				report?.finish(.cancelled)
             } catch {
+				report?.failure(error)
+				report?.finish(.failed)
                 presentedError = ProjectPresentedError(title: "Export Failed", message: error.localizedDescription)
             }
         }
@@ -1052,6 +1069,9 @@ final class ProjectController: ObservableObject {
             presentedError = ProjectPresentedError(title: "Chapters Could Not Be Exported", message: error.localizedDescription)
             return
         }
+		let report = ExportReport(project: project, format: format, audio: audioMode, range: exportRange,
+			destination: outputURL, captions: captionDelivery, descriptions: exportDescriptions, chapters: exportChapters)
+		activeReport = report
         isExporting = true
         exportProgress = 0
         announce("Export started")
@@ -1072,27 +1092,33 @@ final class ProjectController: ObservableObject {
                     companionFiles.append((outputURL.deletingPathExtension().appendingPathExtension("descriptions.vtt"),
                                            try CaptionFileCodec.encode(cues, format: .webVTT)))
                 }
-                try await ProjectExporter.export(
-                    project: projectSnapshot,
-                    mediaURLs: mediaURLs,
-                    timeRange: exportRange,
-                    format: format,
-                    to: outputURL, audioMode: audioMode
-                ) { [weak self] progress in
-                    guard let self else { return }
-                    let value = min(progress, 0.99)
-                    if self.exportProgress != value { self.exportProgress = value }
-                }
+				try await ExportReport.$current.withValue(report) { [weak self] in
+					try await ProjectExporter.export(
+						project: projectSnapshot,
+						mediaURLs: mediaURLs,
+						timeRange: exportRange,
+						format: format,
+						to: outputURL, audioMode: audioMode
+					) { [weak self] progress in
+						report.progress(progress)
+						guard let self else { return }
+						let value = min(progress, 0.99)
+						if self.exportProgress != value { self.exportProgress = value }
+					}
+				}
+				report.stage("Writing companion files")
                 mediaWasSaved = true
                 for (url, data) in companionFiles {
                     try RelatedExportFileWriter.write(data, to: url, relatedTo: outputURL)
                 }
+				report.finish(.completed)
                 isExporting = false
                 exportProgress = nil
                 InterfaceSounds.shared.exportCompleted()
                 ExportNotificationCenter.postExportCompleted(filename: outputURL.lastPathComponent)
                 announce("Export complete")
             } catch is CancellationError {
+				report.finish(.cancelled)
                 isExporting = false
                 exportProgress = nil
                 if mediaWasSaved {
@@ -1101,6 +1127,8 @@ final class ProjectController: ObservableObject {
                     announce("Export partly completed")
                 } else { announce("Export canceled") }
             } catch {
+				report.failure(error)
+				report.finish(.failed)
                 isExporting = false
                 exportProgress = nil
                 presentedError = ProjectPresentedError(
@@ -1111,12 +1139,14 @@ final class ProjectController: ObservableObject {
                 )
                 announce(mediaWasSaved ? "Export partly completed" : "Export failed")
             }
+			activeReport = nil
             exportTask = nil
         }
     }
 
     func cancelExport() {
         guard isExporting else { return }
+		activeReport?.event("Cancellation requested")
         exportTask?.cancel()
         announce("Canceling export")
     }

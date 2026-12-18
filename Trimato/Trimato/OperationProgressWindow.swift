@@ -76,6 +76,7 @@ struct OperationProgress {
     var announcesUpdates = true
     // Clip-loading stages identify measured work without changing native status text.
     var progressStage: String? = nil
+	var offersExportReport = false
 
     static func clipLoading(progress: Double?, stage: String?, cancel: @escaping () -> Void) -> Self {
         OperationProgress(title: "Preparing Clip", progress: progress, cancel: cancel,
@@ -196,6 +197,7 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
     @Published private(set) var isFinished = false
     @Published private(set) var outcome = OperationProgressOutcome.completed
 
+	let offersExportReport: Bool
     private var cancelAction: (() -> Void)?
     private var dismissedAction: (() -> Void)?
     private var announceCompletion: Bool
@@ -208,6 +210,7 @@ final class OperationProgressWindowSession: ObservableObject, Identifiable {
 
     init(operation: OperationProgress, postsAnnouncements: Bool = true,
          announcementHandler: ((AttributedString) -> Void)? = nil) {
+		offersExportReport = operation.offersExportReport
         self.announcementHandler = announcementHandler
         title = operation.title
         progress = operation.progress
@@ -388,6 +391,9 @@ private struct OperationProgressContent: View {
                     .accessibilityFocused($progressVoiceOverFocused)
             }
 
+			if session.offersExportReport {
+				Button("Save Export Report…", action: ExportReportSave.save)
+			}
             if session.canCancel {
                 Button("Cancel", action: session.cancel)
                     .keyboardShortcut(.cancelAction)

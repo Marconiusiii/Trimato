@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import UniformTypeIdentifiers
 import SwiftUI
 
 nonisolated enum ProjectCommandContext {
@@ -647,6 +648,8 @@ private struct HelpContentsCommands: Commands {
             Button("Trimato Help", action: openContents)
                 .keyboardShortcut("?", modifiers: .command)
             Button("Trimato QuickStart", action: openQuickStart)
+			Divider()
+			Button("Save Export Report…", action: ExportReportSave.save)
         }
     }
 
@@ -703,4 +706,43 @@ private struct SupportCommands: Commands {
             Button("Support Trimato…") { openWindow(id: "support-trimato") }
         }
     }
+}
+
+@MainActor
+enum ExportReportSave {
+	static func save() {
+		Task {
+			guard let data = await ExportReport.snapshot() else {
+				showError("Export a project before saving an export report.")
+				return
+			}
+			let panel = NSSavePanel()
+			panel.title = "Save Export Report"
+			panel.nameFieldStringValue = "Trimato Export Report.txt"
+			panel.allowedContentTypes = [.plainText]
+			let response: NSApplication.ModalResponse
+			if let parent = NSApp.modalWindow ?? NSApp.keyWindow, parent.attachedSheet == nil {
+				response = await panel.beginSheetModal(for: parent)
+			} else {
+				response = await panel.begin()
+			}
+			guard response == .OK, let url = panel.url else { return }
+			let access = url.startAccessingSecurityScopedResource()
+			defer { if access { url.stopAccessingSecurityScopedResource() } }
+			do {
+				try await Task.detached(priority: .utility) {
+					try data.write(to: url, options: .atomic)
+				}.value
+			} catch {
+				showError("Choose a different folder with available space and save the report again.")
+			}
+		}
+	}
+
+	private static func showError(_ message: String) {
+		ApplicationMessageWindowCoordinator.shared.present(
+			ApplicationMessageDescriptor(title: "Export Report Could Not Be Saved", message: message),
+			dismissed: {}
+		)
+	}
 }
