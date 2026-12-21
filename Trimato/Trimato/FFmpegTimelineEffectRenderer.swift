@@ -16,9 +16,12 @@ nonisolated enum FFmpegTimelineEffectRenderer {
         let outputURL = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
         let usable = segments.filter { $0.duration.isPositive }
         guard !usable.isEmpty else { throw ProjectTimelineError.emptyIncomingClip }
-        var chains: [String] = usable.enumerated().map { index, segment in
-            "[0:a:0]atrim=start=\(number(segment.sourceRange.start.seconds)):end=\(number(segment.sourceRange.end.seconds)),asetpts=PTS-STARTPTS[s\(index)]"
-        }
+		let report = try await FFmpegMediaProbe.inspect(url: sourceURL)
+		guard let rate = Int(report.audioStream?.sampleRate ?? ""), rate > 0 else { throw AudioProcessingError.unsupportedFormat }
+		var chains: [String] = usable.enumerated().map { index, segment in
+			let window = AudioProcessingFormat.window(start: segment.sourceRange.start.seconds, length: segment.duration.seconds, rate: rate)
+			return "[0:a:\(report.editingAudioIndex)]\(AudioProcessingFormat.alignedInput),\(window)[s\(index)]"
+		}
         let inputs = usable.indices.map { "[s\($0)]" }.joined()
         var final = "\(inputs)concat=n=\(usable.count):v=0:a=1"
         final += ",aformat=sample_fmts=fltp"
@@ -206,6 +209,9 @@ nonisolated enum FFmpegTimelineEffectRenderer {
                 graph = graph.replacingOccurrences(of: "[\(index):a:0]", with: "[\(index):a:0]pan=stereo|c0=c0|c1=c0,")
             }
         }
+		for (index, report) in [leadingReport, trailingReport].enumerated() {
+			graph = graph.replacingOccurrences(of: "[\(index):a:0]", with: "[\(index):a:\(report.editingAudioIndex)]")
+		}
         if muteLeading { graph = graph.replacingOccurrences(of: "[a0];", with: ",volume=0[a0];") }
         if muteTrailing { graph = graph.replacingOccurrences(of: "[a1];", with: ",volume=0[a1];") }
         let directory = try TemporaryMediaSession.directory(named: "TrimatoTimelineEffects")
@@ -377,11 +383,11 @@ nonisolated enum FFmpegTimelineEffectRenderer {
         let half = duration / 2
         let leadingEffects = audioFilter(for: leadingSettings).map { ",\($0)" } ?? ""
         let trailingEffects = audioFilter(for: trailingSettings).map { ",\($0)" } ?? ""
-        return "[0:a:0]atrim=start=\(number(leadingStart)):duration=\(number(half))," +
-            "asetpts=PTS-STARTPTS\(format.filterSuffix)" +
+		let first = audioTransitionWindow(start: leadingStart, duration: half, format: format)
+		let second = audioTransitionWindow(start: trailingStart, duration: half, format: format)
+		return "[0:a:0]\(first)" +
             "\(leadingEffects),afade=t=out:st=0:d=\(number(half))[a0];" +
-            "[1:a:0]atrim=start=\(number(trailingStart)):duration=\(number(half))," +
-            "asetpts=PTS-STARTPTS\(format.filterSuffix)" +
+			"[1:a:0]\(second)" +
             "\(trailingEffects),afade=t=in:st=0:d=\(number(half))[a1];" +
             "[a0][a1]concat=n=2:v=0:a=1,atrim=duration=\(number(duration))," +
             "asetpts=PTS-STARTPTS[outa]"
@@ -464,7 +470,7 @@ nonisolated enum FFmpegTimelineEffectRenderer {
         let startSample = sampleCount(seconds: start, sampleRate: sampleRate)
         let durationSamples = max(sampleCount(seconds: duration, sampleRate: sampleRate), 1)
         let endSample = startSample + durationSamples
-        return "aresample=\(sampleRate):async=1:first_pts=0" +
+        return "aresample=\(sampleRate):" + AudioProcessingFormat.alignment +
             format.constraintsSuffix +
             ",atrim=start_sample=\(startSample):end_sample=\(endSample)," +
             "asetpts=PTS-STARTPTS,apad=whole_len=\(durationSamples)," +

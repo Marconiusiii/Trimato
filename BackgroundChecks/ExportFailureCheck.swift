@@ -45,12 +45,12 @@ import AVFoundation
 			(ProjectRenderMediaError.insufficientDiskSpace, "Free up space"),
 			(MediaCacheError.insufficientDiskSpace, "Free up space"),
 			(ExportFailure.verificationTimeout, "different folder"),
-			(ProjectExporter.ExportError.encodingFailed("PRIVATE -11841"), "different format"),
+			(ProjectExporter.ExportError.encodingFailed("PRIVATE -11841"), "shorter section"),
 			(full, "Free up space"), (denied, "Choose a folder"), (disconnected, "drive is connected"),
 			(invalid, "shorter section"), (ProjectCompositionError.missingMedia("Interview"), "Relink Media"),
 			(ProjectCompositionError.audioProcessingFailed(clip: "Intro", track: "Music", detail: "PRIVATE"), "Intro"),
 			(SpatialAudioError.invalidMovie, "High-quality Stereo"), (ExportFailure.tooLoud, "Lower"),
-			(ExportFailure.incomplete, "different format"), (ExportFailure.stalled, "Save Export Report"),
+			(ExportFailure.incomplete, "shorter section"), (ExportFailure.stalled, "Save Export Report"),
 			(ProjectExporter.ExportError.noAudio, "contains audio"), (ClipExportError.unsupportedFileType, "different format"),
 			(ExportFailure.verification, "different folder"), (unknown, "Save Export Report")
 		]

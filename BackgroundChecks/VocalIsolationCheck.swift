@@ -36,7 +36,7 @@ import AVFoundation
             var bad = filter; bad.values["mix"] = mix
             do { try bad.validate(); fatalError("Invalid mix accepted") } catch { }
         }
-        for rate in [44100, 48000, 96000] {
+        for rate in [32000, 44100, 48000, 96000] {
             for channels in [1, 2] {
                 let source = directory.appendingPathComponent("noise-\(rate)-\(channels).wav")
                 let channelGraph = channels == 2 ? "pan=stereo|c0=c0|c1=0*c0" : "anull"

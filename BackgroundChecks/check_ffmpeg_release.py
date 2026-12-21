@@ -40,7 +40,7 @@ def main():
     audio = {
         'equalizer': 'bass=g=3,treble=g=-2,equalizer=f=1000:t=q:w=1:g=2,highpass=f=80,lowpass=f=16000',
         'background noise': 'afftdn=nr=12',
-        'even volume': 'acompressor=threshold=0.1258925:ratio=3:attack=20:release=250,alimiter=limit=0.891251:level=false',
+        'even volume': 'acompressor=threshold=0.1258925:ratio=3:attack=20:release=250,alimiter=limit=0.891251:level=false:latency=true',
         'loudness': 'loudnorm=I=-16:TP=-1:LRA=11',
         'echo': 'aecho=1:1:250:0.3',
         'deesser': 'deesser=i=0.5:m=0.8:f=0.5',

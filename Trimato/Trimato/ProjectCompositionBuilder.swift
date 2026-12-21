@@ -351,8 +351,13 @@ nonisolated enum ProjectCompositionBuilder {
         let audioIDs = Set(project.tracks.filter { $0.kind == .audio }.flatMap(\.clips).map(\.assetID))
         for id in audioIDs {
             guard let url = mediaURLs[id] else { continue }
-            if let track = try await AudioProcessingFormat.selectedTrack(in: AVURLAsset(url: url)) {
-                sourceFormats.append(try await AudioProcessingFormat.inspect(tracks: [track], stereoMix: false))
+			let asset = AVURLAsset(url: url)
+			if let track = try await AudioProcessingFormat.selectedTrack(in: asset) {
+				let format = try await AudioProcessingFormat.inspect(tracks: [track], stereoMix: false)
+				sourceFormats.append(format)
+				if let report = ExportReport.current, sourceFormats.count <= 12 {
+					await report.source(asset, track: track, format: format)
+				}
                 continue
             }
             let report = try await FFmpegMediaProbe.inspect(url: url)
@@ -501,10 +506,16 @@ nonisolated enum ProjectCompositionBuilder {
                     if let appearance = clip.imageAppearance, appearance.blend != .normal {
                         imageBlends[compositionTrack.trackID, default: []].append((CMTimeRange(start: clip.visibleTimelineStart.cmTime, duration: clip.visibleDuration.cmTime), appearance.blend))
                     }
+					let availableVideo = try await source.load(.timeRange)
                     var destination = clip.visibleTimelineStart
                     for segment in clip.visibleSegments {
-                        try compositionTrack.insertTimeRange(segment.sourceRange.cmTimeRange, of: source, at: destination.cmTime)
-                        transforms.append((ProjectTimeRange(start: destination, duration: segment.duration), transform))
+						let requested = segment.sourceRange.cmTimeRange
+						let part = CMTimeRangeGetIntersection(requested, otherRange: availableVideo)
+						if part.isValid, part.duration > .zero {
+							let start = destination.cmTime + (part.start - requested.start)
+							try compositionTrack.insertTimeRange(part, of: source, at: start)
+							transforms.append((ProjectTimeRange(CMTimeRange(start: start, duration: part.duration)), transform))
+						}
                         destination = destination + segment.duration
                     }
                 }

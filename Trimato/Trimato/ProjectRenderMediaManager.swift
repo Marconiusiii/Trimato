@@ -16,17 +16,17 @@ nonisolated enum ProjectRenderMediaManager {
         sourceURL: URL,
         outputURL: URL,
         hasVideo: Bool = true,
-        hasAudio: Bool
+		hasAudio: Bool, audioIndex: Int = 0
     ) -> [String] {
         var result = [
             "-hide_banner", "-nostdin", "-y",
             "-i", sourceURL.path
         ]
         if hasVideo { result += ["-map", "0:v:0"] }
-        if hasAudio { result += ["-map", "0:a:0?"] }
+        if hasAudio { result += ["-map", "0:a:\(audioIndex)?"] }
         result += ["-sn", "-dn"]
         if hasVideo {
-            result += ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
+            result += ["-fps_mode", "passthrough", "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
         } else {
             result += ["-vn"]
         }
@@ -64,7 +64,7 @@ nonisolated enum ProjectRenderMediaManager {
                     sourceURL: sourceURL,
                     outputURL: outputURL,
                     hasVideo: hasVideo,
-                    hasAudio: hasAudio
+					hasAudio: hasAudio, audioIndex: report.editingAudioIndex
                 ),
                 expectedDuration: duration
             )

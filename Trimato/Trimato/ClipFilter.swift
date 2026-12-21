@@ -129,7 +129,7 @@ nonisolated struct ClipFilter: Codable, Hashable, Identifiable, Sendable {
         case .backgroundNoise: "afftdn=nr=\(value("amount")):nf=\(value("noiseFloor")):gs=5"
         // The renderer resolves and validates the bundled model before building this graph.
         case .vocalIsolation: "anull"
-        case .evenVolume: "acompressor=threshold=\(pow(10, value("threshold") / 20)):ratio=\(value("ratio")):attack=20:release=250,alimiter=limit=0.891251:level=false"
+        case .evenVolume: "acompressor=threshold=\(pow(10, value("threshold") / 20)):ratio=\(value("ratio")):attack=20:release=250,alimiter=limit=0.891251:level=false:latency=true"
         case .matchLoudness: "loudnorm=I=\(value("target")):TP=\(value("peak")):LRA=11"
         case .reverb: reverbGraph(sampleRate: sampleRate)
         case .plateReverb: PlateReverb.graph(filter: self)

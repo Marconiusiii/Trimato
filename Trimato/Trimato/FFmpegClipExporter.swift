@@ -20,7 +20,9 @@ struct FFmpegClipExporter {
         sourceRanges: [CMTimeRange],
         hasAudio: Bool,
         outputURL: URL,
-        format: ExportFormat = .h264MP4
+		format: ExportFormat = .h264MP4,
+		audioIndex: Int = 0,
+		audioRate: Int = 48000
     ) -> [String] {
         guard sourceRanges.count != 1 else {
             let timeRange = sourceRanges[0]
@@ -33,7 +35,7 @@ struct FFmpegClipExporter {
                 "-t", String(format: "%.6f", duration)
             ]
             if !format.isAudioOnly { result += ["-map", "0:v:0"] }
-            if hasAudio { result += ["-map", "0:a:0?"] }
+            if hasAudio { result += ["-map", "0:a:\(audioIndex)?", "-af", AudioProcessingFormat.alignedInput] }
             result += ["-sn", "-dn"]
             result += encodingArguments(format: format, hasAudio: hasAudio)
             if format.supportsFastStart { result += ["-movflags", "+faststart"] }
@@ -42,28 +44,33 @@ struct FFmpegClipExporter {
         }
 
         var filters: [String] = []
-        var concatInputs = ""
-        for (index, range) in sourceRanges.enumerated() {
-            let start = max(CMTimeGetSeconds(range.start), 0)
-            let duration = max(CMTimeGetSeconds(range.duration), 0)
-            if !format.isAudioOnly {
-                filters.append(
-                    "[0:v:0]trim=start=\(self.format(start)):duration=\(self.format(duration))," +
-                    "setpts=PTS-STARTPTS[v\(index)]"
-                )
-                concatInputs += "[v\(index)]"
-            }
-            if hasAudio {
-                filters.append(
-                    "[0:a:0]atrim=start=\(self.format(start)):duration=\(self.format(duration))," +
-                    "asetpts=PTS-STARTPTS[a\(index)]"
-                )
-                concatInputs += "[a\(index)]"
-            }
-        }
-        let hasVideo = !format.isAudioOnly
-        filters.append("\(concatInputs)concat=n=\(sourceRanges.count):v=\(hasVideo ? 1 : 0):a=\(hasAudio ? 1 : 0)" +
-            (hasVideo ? "[v]" : "") + (hasAudio ? "[a]" : ""))
+		let hasVideo = !format.isAudioOnly
+		var cursor = CMTime.zero
+		var videoInputs = ""
+		var audioInputs = ""
+		for (index, range) in sourceRanges.enumerated() {
+			let start = max(range.start.seconds, 0)
+			let duration = max(range.duration.seconds, 0)
+			if hasVideo {
+				// Keep the source frame's distance from the cut. The first
+				// frame after a fractional cut need not be exactly on it.
+				let offset = ((cursor - range.start).seconds * 1_000_000).rounded()
+				let timing = hasAudio ? "settb=AVTB,setpts=PTS+(\(Int64(offset)))" : "setpts=PTS-STARTPTS"
+				filters.append("[0:v:0]trim=start=\(self.format(start)):duration=\(self.format(duration)),\(timing)[v\(index)]")
+				videoInputs += "[v\(index)]"
+			}
+			if hasAudio {
+				let window = AudioProcessingFormat.window(start: start, length: duration, rate: audioRate)
+				filters.append("[0:a:\(audioIndex)]\(AudioProcessingFormat.alignedInput),\(window)[a\(index)]")
+				audioInputs += "[a\(index)]"
+			}
+			cursor = cursor + range.duration
+		}
+		if hasVideo {
+			let join = hasAudio ? "interleave=n=\(sourceRanges.count):duration=longest" : "concat=n=\(sourceRanges.count):v=1:a=0"
+			filters.append(videoInputs + join + "[v]")
+		}
+		if hasAudio { filters.append(audioInputs + "concat=n=\(sourceRanges.count):v=0:a=1[a]") }
 
         var result = [
             "-hide_banner", "-nostdin", "-y",
@@ -72,6 +79,7 @@ struct FFmpegClipExporter {
         ]
         if hasVideo { result += ["-map", "[v]"] }
         if hasAudio { result += ["-map", "[a]"] }
+		if hasVideo && hasAudio { result += ["-fps_mode", "passthrough", "-enc_time_base:v", "filter"] }
         result += ["-sn", "-dn"]
         result += encodingArguments(format: format, hasAudio: hasAudio)
         if format.supportsFastStart { result += ["-movflags", "+faststart"] }
@@ -155,8 +163,8 @@ struct FFmpegClipExporter {
             return
         }
         var compactBitRate: Int?
-        if !format.isAudioOnly {
-            let report = try await FFmpegMediaProbe.inspect(url: sourceURL)
+		let report = try await FFmpegMediaProbe.inspect(url: sourceURL)
+		if !format.isAudioOnly {
             if format == .compactMP4 {
                 guard let video = report.videoStream, let width = video.width, let height = video.height,
                       width > 0, height > 0 else {
@@ -184,7 +192,8 @@ struct FFmpegClipExporter {
         let duration = sourceRanges.reduce(0) { $0 + max(CMTimeGetSeconds($1.duration), 0) }
 
         var exportArguments = arguments(sourceURL: sourceURL, sourceRanges: sourceRanges,
-            hasAudio: hasAudio, outputURL: temporaryURL, format: format)
+            hasAudio: hasAudio, outputURL: temporaryURL, format: format,
+			audioIndex: report.editingAudioIndex, audioRate: Int(report.audioStream?.sampleRate ?? "") ?? 48000)
         if let compactBitRate {
             exportArguments.insert(contentsOf: ["-b:v", String(compactBitRate)], at: exportArguments.count - 1)
         }

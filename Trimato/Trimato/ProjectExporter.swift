@@ -177,7 +177,8 @@ enum ProjectExporter {
             session.videoComposition = video
         }
         session.audioMix = result.audioMix
-        session.shouldOptimizeForNetworkUse = format == .h264MP4
+		// Local exports can write directly to staging. Web delivery uses the web writer.
+		session.shouldOptimizeForNetworkUse = false
         session.timeRange = exportRange
 
         let temporaryDirectory = try FileManager.default.url(
@@ -426,8 +427,10 @@ nonisolated enum CustomMovieExporter {
 		}
 		let (reader, videoOutput) = try makeVideoReader(exportRange.start)
 
-        let audioFormat = try await AudioProcessingFormat.inspect(tracks: audioTracks, stereoMix: audioMix != nil)
-        let audioSettings: [String: Any] = (videoCodec == .hevc || videoCodec == .h264)
+		let sourceAudio = try await AudioProcessingFormat.inspect(tracks: audioTracks, stereoMix: audioMix != nil)
+		let usesAAC = videoCodec == .hevc || videoCodec == .h264
+		let audioFormat = usesAAC && !audioTracks.isEmpty ? try sourceAudio.forAAC() : sourceAudio
+		let audioSettings: [String: Any] = usesAAC
             ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: audioFormat.sampleRate,
                AVNumberOfChannelsKey: audioFormat.channels, AVEncoderBitRateKey: format == .compactMP4 ? min(audioFormat.aacBitRate, 160_000) : audioFormat.aacBitRate]
             : audioFormat.pcmSettings(bitDepth: 24)
@@ -488,7 +491,8 @@ nonisolated enum CustomMovieExporter {
 
         let audioInput: AVAssetWriterInput?
         if audioOutput != nil {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+			guard writer.canApply(outputSettings: audioSettings, forMediaType: .audio) else { throw ExportFailure.cannotEncode }
+			let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             guard writer.canAdd(input) else {
                 throw ProjectExporter.ExportError.incompatibleFormat(format.title)
             }
@@ -594,7 +598,7 @@ nonisolated enum AudioOnlyExporter {
         let reader = try AVAssetReader(asset: asset)
         if let timeRange { reader.timeRange = timeRange }
         let sourceFormat = try await AudioProcessingFormat.inspect(tracks: tracks, stereoMix: audioMix != nil)
-        let audioFormat = sourceFormat
+		let audioFormat = format == .m4a ? try sourceFormat.forAAC() : sourceFormat
         let pcmSettings = audioFormat.pcmSettings(bitDepth: format == .wav ? 16 : 24)
         let readerOutput = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: audioFormat.floatPCMSettings)
         readerOutput.alwaysCopiesSampleData = false
@@ -636,7 +640,8 @@ nonisolated enum AudioOnlyExporter {
         }
 
         let writer = try AVAssetWriter(outputURL: temporaryURL, fileType: writerFileType)
-        let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: writerSettings)
+		guard writer.canApply(outputSettings: writerSettings, forMediaType: .audio) else { throw ExportFailure.cannotEncode }
+		let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: writerSettings)
         guard writer.canAdd(writerInput) else {
             throw ProjectExporter.ExportError.incompatibleFormat(format.title)
         }

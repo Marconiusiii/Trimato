@@ -31,6 +31,9 @@ nonisolated enum ExportFailure: LocalizedError {
 		let support = "Choose Save Export Report from the Help menu and send the report to support."
 		let followUp = canReport ? " If this happens again, choose Save Export Report from the Help menu and send the report to support." : ""
 		let retry = context == .web ? "Try Export Project and choose a different video format." : "Choose a different format in the Export window and try again."
+		let checkSection = project
+			? (canReport ? "Choose Save Export Report from the Help menu before starting another export. " : "") + "Export a shorter section to narrow down where the problem occurs."
+			: retry
 		let read = project
 			? "Trimato couldn't read the source media. Check that the drive containing your files is connected and that the original files open on your Mac."
 			: "Trimato couldn't read the original file. Check that it opens on your Mac, then reopen it in Trimato."
@@ -48,19 +51,19 @@ nonisolated enum ExportFailure: LocalizedError {
 				return "Trimato tried twice to export the video, but both attempts stopped making progress. " + save + "Try exporting a shorter section to find where the export stops."
 			case .stalled:
 				let save = canReport ? "Before you retry, choose Save Export Report from the Help menu. " : ""
-				let next = retryFormat.map { "Try exporting again with \($0.title)." } ?? retry
+				let next = retryFormat.map { "Try exporting again with \($0.title)." } ?? (project ? "Export a shorter section to narrow down where the problem occurs." : retry)
 				return "Trimato stopped processing the media. " + save + next
-			case .incomplete: return "Part of the export was missing. " + retry + followUp
-			case .missingPicture: return "The exported movie has no video. " + retry + followUp
-			case .missingSound: return "The exported file has no audio. " + retry + followUp
-			case .shortPicture: return "The video ended too soon. " + retry + followUp
-			case .shortSound: return "The audio ended too soon. " + retry + followUp
-			case .tooLong: return "The exported file was longer than expected. " + retry + followUp
+			case .incomplete: return "Part of the export was missing. " + checkSection
+			case .missingPicture: return "The exported movie has no video. " + checkSection
+			case .missingSound: return "The exported file has no audio. " + checkSection
+			case .shortPicture: return "The video ended too soon. " + checkSection
+			case .shortSound: return "The audio ended too soon. " + checkSection
+			case .tooLong: return "The exported file was longer than expected. " + checkSection
 			case .verificationTimeout: return "Checking the exported file took too long. Try exporting to a different folder on your Mac." + followUp
 			case .verification: return "Trimato couldn't check the exported file. Try exporting to a different folder on your Mac." + followUp
 			case .invalidTimeline: return "The video timeline could not be prepared. Try exporting a shorter section to find the problem clip." + followUp
 			case .unreadable: return read
-			case .cannotEncode: return "Trimato couldn't create the file in this format. " + retry + followUp
+			case .cannotEncode: return "Trimato couldn't finish creating the file. " + checkSection
 			case .tooLoud: return "The audio is too loud to export without distortion. Lower the clip or master volume and try again."
 			}
 		}
@@ -89,7 +92,7 @@ nonisolated enum ExportFailure: LocalizedError {
 			case .incompatibleFormat(let format): return "Trimato can't export this media as \(format). " + retry
 			case .noAudio: return "The selection has no audio. Choose a section that contains audio and try again."
 			case .encodingFailed:
-				return "Trimato couldn't use the original video at full quality. " + retry + followUp
+				return "Trimato couldn't finish encoding the video. " + checkSection
 			}
 		}
 		if error is ProjectExporter.ExportRangeError || error is ChapterFileCodec.ValidationError || error is ClipExportError {

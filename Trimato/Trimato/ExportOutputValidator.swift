@@ -52,6 +52,13 @@ nonisolated enum ExportOutputValidator {
 			throw ExportFailure.verification
 		}
 		try Task.checkCancellation()
+		if let log = ExportReport.current {
+			func start(_ stream: FFmpegMediaProbe.Report.Stream?) -> String {
+				guard let value = Double(stream?.startTime ?? ""), value.isFinite else { return "unknown" }
+				return String(value)
+			}
+			log.event("Output video start=\(start(report.videoStream)) audio start=\(start(report.audioStream)) rate=\(Int(report.audioStream?.sampleRate ?? "") ?? 0) channels=\(report.audioStream?.channels ?? 0)")
+		}
 		try verify(report, duration: duration, video: video, audio: audio, ends: ends)
 	}
 

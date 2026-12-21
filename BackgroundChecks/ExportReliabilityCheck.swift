@@ -259,7 +259,8 @@ import AVFoundation
 			if format == .compactMP4 {
 				guard summary.contains("audio=finished"), summary.contains("video=finished") else { throw Failure.unexpected }
 			} else {
-				guard summary.contains("Encoding with AVAssetExportSession"), summary.contains("state=exporting"),
+				guard summary.contains("Native network optimization=false"), summary.contains("Source audio rate="),
+					summary.contains("Output video start="), summary.contains("Encoding with AVAssetExportSession"), summary.contains("state=exporting"),
 					summary.contains("staged bytes="), summary.contains("scratch bytes="),
 					!summary.contains(root.path), !summary.contains("Retrying") else { throw Failure.unexpected }
 			}
@@ -374,6 +375,9 @@ import AVFoundation
 		}
 		project.tracks = [TimelineTrack(name: "Picture", kind: .video, role: .primaryVideo, clips: clips()),
 			TimelineTrack(name: "Audio", kind: .audio, role: .primaryAudio, clips: clips())]
+		if CommandLine.arguments.contains("--isolation") {
+			try project.setTrackEffects(trackID: project.tracks[1].id, filters: [ClipFilter(kind: .vocalIsolation)], applying: [.vocalIsolation])
+		}
 		if CommandLine.arguments.contains("--duration-4k") {
 			guard abs(project.duration.seconds - 806.09007) < 0.000001 else { throw Failure.unexpected }
 			for format in [ExportFormat.compactMP4, .h264MP4] {

@@ -67,12 +67,15 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		}
 		let dimensions = project.format
 		let sources = project.media
+		let effects = project.tracks.filter { $0.kind == .audio }.flatMap(\.clips).flatMap(\.filters)
+			.filter { $0.enabled && $0.kind.isAudio }.map { $0.kind.rawValue }
 		header = """
 		Trimato \(version) (\(build)) project export
 		\(info.operatingSystemVersionString), \(Self.model()), CPUs=\(info.processorCount), RAM MiB=\(info.physicalMemory >> 20)
 		Project seconds=\(project.duration.seconds) range start=\(range?.start.seconds ?? 0) duration=\(range?.duration.seconds ?? project.duration.seconds)
 		Canvas=\(dimensions.width ?? 0)x\(dimensions.height ?? 0) fps=\(dimensions.frameRate ?? 0) transitions=\(project.transitions.count)
 		\(tracks.joined(separator: "\n"))
+		Audio effects=\(Set(effects).sorted().joined(separator: ",")) instances=\(effects.count)
 		Sources=\(sources.count) with audio=\(sources.filter(\.hasAudio).count) with picture=\(sources.filter(\.hasVideo).count) images=\(sources.filter { $0.image != nil }.count) generators=\(sources.filter { $0.generator != nil }.count)
 		Format=\(format.rawValue) audio=\(audio.rawValue) web=\(web) captions=\(captions.rawValue) descriptions=\(descriptions) chapters=\(chapters)
 		"""
@@ -194,6 +197,29 @@ nonisolated final class ExportReport: @unchecked Sendable {
 				metrics.changed = .now
 			}
 		}
+	}
+
+	// Use numeric media subtypes. Source names and metadata strings are private.
+	func source(_ asset: AVURLAsset, track: AVAssetTrack, format: AudioProcessingFormat) async {
+		var details = "Source audio rate=\(format.sampleRate) channels=\(format.channels)"
+		if let tracks = try? await asset.loadTracks(withMediaType: .audio) {
+			details += " streams=\(tracks.count)"
+		}
+		if let description = try? await track.load(.formatDescriptions).first {
+			details += " audio subtype=\(CMFormatDescriptionGetMediaSubType(description))"
+		}
+		if let range = try? await track.load(.timeRange) {
+			details += " start=\(range.start.seconds) duration=\(range.duration.seconds)"
+		}
+		if let video = try? await asset.loadTracks(withMediaType: .video).first,
+			let range = try? await video.load(.timeRange) {
+			details += " video start=\(range.start.seconds) duration=\(range.duration.seconds)"
+			if let description = try? await video.load(.formatDescriptions).first {
+				details += " video subtype=\(CMFormatDescriptionGetMediaSubType(description))"
+			}
+			if let fps = try? await video.load(.nominalFrameRate) { details += " fps=\(fps)" }
+		}
+		event(details)
 	}
 
 	func verification(container: Double, expected: Double, picture: Double?, sound: Double?,

@@ -185,7 +185,12 @@ nonisolated struct FFmpegMediaProbe {
         let format: Format?
 
         var videoStream: Stream? { streams.first { $0.codecType == "video" } }
-        var audioStream: Stream? { streams.first { $0.codecType == "audio" } }
+		var audioStreams: [Stream] { streams.filter { $0.codecType == "audio" } }
+		var editingAudioIndex: Int { AudioProcessingFormat.editingIndex(in: audioStreams) }
+		var audioStream: Stream? {
+			let tracks = audioStreams
+			return tracks.isEmpty ? nil : tracks[AudioProcessingFormat.editingIndex(in: tracks)]
+		}
         var hasAudio: Bool { streams.contains { $0.codecType == "audio" } }
         var duration: Double { Double(format?.duration ?? "") ?? 0 }
 

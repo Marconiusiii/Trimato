@@ -33,7 +33,8 @@ nonisolated enum ProxyMediaManager {
         sourceURL: URL,
         outputURL: URL,
         hasVideo: Bool = true,
-        useVideoToolbox: Bool = true
+		useVideoToolbox: Bool = true,
+		audioIndex: Int = 0
     ) -> [String] {
         var result = [
             "-hide_banner", "-nostdin", "-y",
@@ -41,7 +42,7 @@ nonisolated enum ProxyMediaManager {
         ]
         if hasVideo {
             result += [
-                "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                "-map", "0:v:0", "-map", "0:a:\(audioIndex)?", "-sn", "-dn",
                 "-vf", "scale='min(1280,iw)':-2",
                 "-fps_mode", "passthrough",
             ]
@@ -52,7 +53,7 @@ nonisolated enum ProxyMediaManager {
             }
             result += ["-c:a", "aac"]
         } else {
-            result += ["-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "aac"]
+            result += ["-map", "0:a:\(audioIndex)", "-vn", "-sn", "-dn", "-c:a", "aac"]
         }
         result += [
             "-movflags", "+faststart",
@@ -104,11 +105,12 @@ nonisolated enum ProxyMediaManager {
         outputURL: URL,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws -> URL {
+		let audioIndex = try await FFmpegMediaProbe.inspect(url: sourceURL).editingAudioIndex
         do {
             do {
                 _ = try await FFmpegRunner.run(
                     tool: .ffmpeg,
-                    arguments: arguments(sourceURL: sourceURL, outputURL: outputURL, hasVideo: hasVideo),
+                    arguments: arguments(sourceURL: sourceURL, outputURL: outputURL, hasVideo: hasVideo, audioIndex: audioIndex),
                     progress: progress,
                     expectedDuration: duration
                 )
@@ -120,7 +122,7 @@ nonisolated enum ProxyMediaManager {
                         sourceURL: sourceURL,
                         outputURL: outputURL,
                         hasVideo: hasVideo,
-                        useVideoToolbox: false
+                        useVideoToolbox: false, audioIndex: audioIndex
                     ),
                     progress: progress,
                     expectedDuration: duration

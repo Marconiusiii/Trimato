@@ -34,7 +34,8 @@ nonisolated struct VoiceAdjustment: Codable, Hashable, Sendable {
 nonisolated enum VoiceAudioProcessor {
     @concurrent
     static func measure(_ url: URL, segments: [SourceSegment]? = nil) async throws -> Double {
-        let selection = try selectionGraph(segments)
+		let report = try await FFmpegMediaProbe.inspect(url: url)
+		let selection = try selectionGraph(segments, audioIndex: report.editingAudioIndex, rate: Int(report.audioStream?.sampleRate ?? ""))
         let graph = selection + "loudnorm=I=-23:TP=-1:dual_mono=true:print_format=json[out]"
         let result = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
             "-hide_banner", "-nostdin", "-i", url.path, "-filter_complex", graph,
@@ -55,15 +56,22 @@ nonisolated enum VoiceAudioProcessor {
         return value
     }
 
-    static func selectionGraph(_ segments: [SourceSegment]?) throws -> String {
-        guard let segments else { return "[0:a:0]" }
+    static func selectionGraph(_ segments: [SourceSegment]?, audioIndex: Int = 0, rate: Int? = nil) throws -> String {
+		let input = "[0:a:\(audioIndex)]"
+		let aligned = rate == nil ? "" : AudioProcessingFormat.alignedInput + ","
+		guard let segments else { return input + aligned }
         guard !segments.isEmpty, segments.allSatisfy({
             $0.sourceRange.start.seconds.isFinite && $0.sourceRange.start.seconds >= 0 &&
             $0.duration.seconds.isFinite && $0.duration.seconds > 0
         }) else { throw AudioCaptureError.message("Choose a nonempty audio range.") }
         let splits = segments.indices.map { "[v\($0)]" }.joined()
-        var graph = "[0:a:0]asplit=\(segments.count)\(splits);"
+        var graph = input + aligned + "asplit=\(segments.count)\(splits);"
         for (index, segment) in segments.enumerated() {
+			if let rate {
+				let window = AudioProcessingFormat.window(start: segment.sourceRange.start.seconds, length: segment.duration.seconds, rate: rate)
+				graph += "[v\(index)]\(window)[s\(index)];"
+				continue
+			}
             graph += "[v\(index)]atrim=start=\(segment.sourceRange.start.seconds):end=\(segment.sourceRange.end.seconds),asetpts=PTS-STARTPTS[s\(index)];"
         }
         return graph + segments.indices.map { "[s\($0)]" }.joined() + "concat=n=\(segments.count):v=0:a=1,"
@@ -79,7 +87,7 @@ nonisolated enum VoiceAudioProcessor {
             let originalLevel = try await measure(source, segments: segments)
             let preparationGain = -23 - originalLevel
             let ratio = 1 + effectiveRatio(settings.effectiveSmoothingAmount)
-            input = try await process(source: source, graph: "[0:a:0]volume=\(preparationGain)dB,acompressor=threshold=0.063096:ratio=\(ratio):attack=20:release=250:makeup=1,volume=\(-preparationGain)dB[out]")
+            input = try await process(source: source, graph: "volume=\(preparationGain)dB,acompressor=threshold=0.063096:ratio=\(ratio):attack=20:release=250:makeup=1,volume=\(-preparationGain)dB[out]")
             intermediate = input
         }
         var gain = settings.level
@@ -91,24 +99,27 @@ nonisolated enum VoiceAudioProcessor {
             }
             gain += correction
         }
-        let tracks = try await AVURLAsset(url: input).loadTracks(withMediaType: .audio)
-        let rate = Int(try await AudioProcessingFormat.inspect(tracks: tracks, stereoMix: false).sampleRate)
+		let probe = try await FFmpegMediaProbe.inspect(url: input)
+		guard let rate = Int(probe.audioStream?.sampleRate ?? ""), rate > 0 else { throw AudioProcessingError.unsupportedFormat }
         // Oversample the limiter and compensate its lookahead so timing stays intact.
-        let graph = "[0:a:0]volume=\(gain)dB,aresample=\(max(rate, 192_000)),alimiter=limit=0.891251:level=false:latency=true,aresample=\(rate)[out]"
+        let graph = "volume=\(gain)dB,aresample=\(max(rate, 192_000)),alimiter=limit=0.891251:level=false:latency=true,aresample=\(rate)[out]"
         let output = try await process(source: input, graph: graph)
         guard trimOutput, let segments else { return output }
         defer { try? FileManager.default.removeItem(at: output) }
-        return try await process(source: output, graph: selectionGraph(segments) + "anull[out]")
+        return try await process(source: output, graph: "anull[out]", segments: segments)
     }
 
     static func effectiveRatio(_ amount: Double) -> Double { min(max(amount, 0), 100) * 0.04 }
 
     @concurrent
-    private static func process(source: URL, graph: String) async throws -> URL {
-        let output = (try TemporaryMediaSession.directory(named: "Processing")).appendingPathComponent("trimato-voice-\(UUID()).wav")
+    private static func process(source: URL, graph: String, segments: [SourceSegment]? = nil) async throws -> URL {
+		let report = try await FFmpegMediaProbe.inspect(url: source)
+		guard let rate = Int(report.audioStream?.sampleRate ?? ""), rate > 0 else { throw AudioProcessingError.unsupportedFormat }
+		let selected = try selectionGraph(segments, audioIndex: report.editingAudioIndex, rate: rate) + graph
+		let output = (try TemporaryMediaSession.directory(named: "Processing")).appendingPathComponent("trimato-voice-\(UUID()).wav")
         do {
             _ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
-                "-hide_banner", "-nostdin", "-y", "-i", source.path, "-filter_complex", graph,
+                "-hide_banner", "-nostdin", "-y", "-i", source.path, "-filter_complex", selected,
                 "-map", "[out]", "-c:a", "pcm_f32le", output.path
             ])
             try Task.checkCancellation()
@@ -143,7 +154,7 @@ nonisolated enum VoiceReferenceAudio {
         }
         let result = try await ProjectCompositionBuilder.build(project: showOnly(project), mediaURLs: urls)
         defer { for url in result.temporaryMediaURLs { try? FileManager.default.removeItem(at: url) } }
-        let output = (try TemporaryMediaSession.directory(named: "Processing")).appendingPathComponent("trimato-reference-\(UUID()).wav")
+		let output = (try TemporaryMediaSession.directory(named: "Processing")).appendingPathComponent("trimato-reference-\(UUID()).wav")
         do {
             try await AudioOnlyExporter.export(asset: result.composition, audioMix: result.audioMix,
                 timeRange: CMTimeRange(start: ProjectTime(seconds: start).cmTime, duration: ProjectTime(seconds: end - start).cmTime),

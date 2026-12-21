@@ -20,6 +20,7 @@ nonisolated enum ClipFilterRenderer {
                        progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         for filter in filters { try filter.validate() }
         struct Recipe: Encodable {
+			let audioTimingRevision: Int?
             let noiseReductionRevision = 1
             let vocalIsolationModel: String?
             let filters: [ClipFilter]
@@ -33,6 +34,7 @@ nonisolated enum ClipFilterRenderer {
         encoder.outputFormatting = [.sortedKeys]
         let stableID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         let recipe = try encoder.encode(Recipe(
+			audioTimingRevision: audio ? 2 : nil,
             vocalIsolationModel: filters.contains { $0.kind == .vocalIsolation && $0.enabled } ? VocalIsolation.cacheIdentity : nil,
             filters: filters.map { value in
             var filter = value; filter.id = stableID; return filter
@@ -171,6 +173,14 @@ nonisolated enum ClipFilterRenderer {
         let directory = try TemporaryMediaSession.directory(named: "TrimatoClipFilters")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let report = try await FFmpegMediaProbe.inspect(url: source)
+		if audio, report.editingAudioIndex != 0,
+			active.contains(where: { $0.kind == .backgroundNoise || $0.kind == .matchLoudness }) {
+			// Both analysis passes expect one stream. Give them the same PCM used for rendering.
+			let selected = try await renderProcessed(source: source, filters: [], audio: true, duration: duration)
+			defer { try? FileManager.default.removeItem(at: selected) }
+			return try await renderProcessed(source: selected, filters: filters, audio: true, duration: duration,
+				segments: segments, audioSettings: audioSettings, voiceSegments: voiceSegments, progress: progress)
+		}
         if !audio, report.isHDR, !active.isEmpty {
             return try await HDRVideoRenderer.render(source: source, filters: active, timeRange: segments?.first?.sourceRange.cmTimeRange, progress: progress)
         }
@@ -189,7 +199,7 @@ nonisolated enum ClipFilterRenderer {
             plateResponse = response
             try PlateReverb.writeResponse(filter: plate, sampleRate: sampleRate, to: response)
         }
-        var effects: [String] = []
+		var effects = audio ? [AudioProcessingFormat.alignedInput, "aformat=sample_fmts=fltp"] : []
         for filter in active {
             if filter.kind == .matchLoudness {
                 effects.append(try await ClipLoudnessNormalizer.graph(source: source, preceding: effects,
@@ -200,8 +210,7 @@ nonisolated enum ClipFilterRenderer {
                 effects.append(try VocalIsolation.graph(filter: filter, sampleRate: sampleRate))
             } else { effects.append(filter.graph(sampleRate: sampleRate)) }
         }
-        let graph = (audio ? ["aformat=sample_fmts=fltp"] : []) + effects
-        var graphText = graph.joined(separator: ",")
+		var graphText = effects.joined(separator: ",")
         if audio, let settings = audioSettings, let gain = FFmpegTimelineEffectRenderer.audioFilter(for: settings) {
             graphText = [graphText, gain].filter { !$0.isEmpty }.joined(separator: ",")
         }
@@ -219,17 +228,20 @@ nonisolated enum ClipFilterRenderer {
         if let plateResponse { arguments += ["-i", plateResponse.path] }
         if let segments, videoExcerpt == nil {
             let prefix = audio ? "a" : "v"
-            let trim = audio ? "atrim" : "trim"
-            let pts = audio ? "asetpts" : "setpts"
-            var chains = segments.enumerated().map { index, segment in
-                "[0:\(prefix):0]\(trim)=start=\(segment.sourceRange.start.seconds):end=\(segment.sourceRange.end.seconds),\(pts)=PTS-STARTPTS[s\(index)]"
-            }
+			var chains = segments.enumerated().map { index, segment in
+				let range = segment.sourceRange
+				if audio {
+					let window = AudioProcessingFormat.window(start: range.start.seconds, length: range.duration.seconds, rate: sampleRate)
+					return "[0:a:\(report.editingAudioIndex)]\(AudioProcessingFormat.alignedInput),\(window)[s\(index)]"
+				}
+				return "[0:\(prefix):0]trim=start=\(range.start.seconds):end=\(range.end.seconds),setpts=PTS-STARTPTS[s\(index)]"
+			}
             let inputs = segments.indices.map { "[s\($0)]" }.joined()
             let effects = graphText.isEmpty ? (audio ? "anull" : "null") : graphText
             chains.append("\(inputs)concat=n=\(segments.count):v=\(audio ? 0 : 1):a=\(audio ? 1 : 0),\(effects)[out]")
             arguments += ["-filter_complex", chains.joined(separator: ";"), "-map", "[out]"]
         } else if audio, plateResponse != nil {
-            arguments += ["-filter_complex", "[0:a:0]\(graphText)[out]", "-map", "[out]"]
+            arguments += ["-filter_complex", "[0:a:\(report.editingAudioIndex)]\(graphText)[out]", "-map", "[out]"]
         } else if !audio, report.hasAlpha, !active.isEmpty {
             // Color filters may negotiate a format without alpha. Keep the original mask
             // on a separate branch, applying the same geometry before joining it again.
@@ -238,7 +250,7 @@ nonisolated enum ClipFilterRenderer {
             let chains = "[0:v:0]format=yuva444p:alpha_modes=straight,split[picture][mask];[picture]format=yuv444p,\(graphText)[color];[mask]\(mask)[alpha];[color][alpha]alphamerge[out]"
             arguments += ["-filter_complex", chains, "-map", "[out]"]
         } else {
-            arguments += ["-map", audio ? "0:a:0" : "0:v:0", audio ? "-af" : "-vf", graphText.isEmpty ? (audio ? "anull" : "null") : graphText]
+            arguments += ["-map", audio ? "0:a:\(report.editingAudioIndex)" : "0:v:0", audio ? "-af" : "-vf", graphText.isEmpty ? (audio ? "anull" : "null") : graphText]
         }
         if audio { arguments += ["-vn", "-c:a", "pcm_f32le", "-ar", String(sampleRate)] }
         else { arguments += ["-an", "-c:v", "prores_ks", "-profile:v", report.hasAlpha ? "4" : report.isHDR ? "3" : "1",
