@@ -222,6 +222,11 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		event(details)
 	}
 
+	func audioCoverage(_ coverage: ExportOutputValidator.AudioCoverage, status: AVAssetReader.Status) {
+		let expected = coverage.expectedEnd.map { String($0.seconds) } ?? "empty"
+		event("PCM reader status=\(status.rawValue) frames=\(coverage.frames) through=\(coverage.through.seconds) expected end=\(expected)")
+	}
+
 	func verification(container: Double, expected: Double, picture: Double?, sound: Double?,
 					  expectedPicture: Double?, expectedSound: Double?) {
 		func timing(_ value: Double?) -> String { value.map { String($0) } ?? "unknown" }

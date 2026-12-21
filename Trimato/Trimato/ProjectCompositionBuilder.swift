@@ -123,30 +123,34 @@ struct ProjectTransitionRenderError: LocalizedError {
 
 @MainActor
 private final class ProjectCompositionProgressReporter {
-    private let jobCount: Int
+	private var jobCount: Int
     private let progress: @MainActor @Sendable (Double) -> Void
     private var completedJobs = 0
     private var lastProgress = 0.0
 
     init(jobCount: Int, progress: @escaping @MainActor @Sendable (Double) -> Void) {
-        self.jobCount = max(jobCount, 1)
+        self.jobCount = jobCount
         self.progress = progress
         progress(0)
     }
+
+	func includeAdditionalAudioJobs(_ count: Int) {
+		jobCount += count
+	}
 
     func beginJob() -> @MainActor @Sendable (Double) -> Void {
         let completedAtStart = completedJobs
         return { [weak self] value in
             guard let self else { return }
             let bounded = min(max(value, 0), 1)
-            let aggregate = ((Double(completedAtStart) + bounded) / Double(self.jobCount)) * 0.9
+            let aggregate = ((Double(completedAtStart) + bounded) / Double(max(self.jobCount, 1))) * 0.9
             self.report(aggregate)
         }
     }
 
     func completeJob() {
         completedJobs = min(completedJobs + 1, jobCount)
-        report((Double(completedJobs) / Double(jobCount)) * 0.9)
+        report((Double(completedJobs) / Double(max(jobCount, 1))) * 0.9)
     }
 
     func finishComposition() {
@@ -534,25 +538,43 @@ nonisolated enum ProjectCompositionBuilder {
                     withMediaType: .audio,
                     preferredTrackID: kCMPersistentTrackID_Invalid
                 ) else { throw ProjectCompositionError.cannotCreateTrack }
-                for clip in timelineTrack.sortedClips {
-                    guard clip.visibleDuration.isPositive else { continue }
-                    let record = try requireAsset(clip.assetID, in: project)
-                    let asset = try await preparedAsset(
-                        record, urls: mediaURLs, purpose: purpose, cache: &assets,
-                        temporaryMediaURLs: &temporaryMediaURLs
-                    )
-                    var source = try await sourceTrack(
-                        for: record.id,
-                        mediaType: .audio,
-                        asset: asset,
-                        cache: &audioSourceTracks
-                    )
-                    var renderedAudioAsset: AVURLAsset?
-                    var usesRenderedAudio = false
-                    let descriptions = try await source?.load(.formatDescriptions) ?? []
-                    let channels = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame } ?? 2
-                    let sampleRate = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate } ?? 0
-                    if !clip.audioSettings.isNeutral || channels != 2 || sampleRate != projectAudioFormat.sampleRate, let sourceURL = mediaURLs[clip.assetID] {
+				// Inspect the entire logical track before inserting the first edit.
+				// A later effect can require conversion of an earlier camera clip.
+				var inputs: [(clip: TimelineClip, track: AVAssetTrack?, channels: Int, render: Bool, needsPCMConversion: Bool)] = []
+				var layouts = Set<AudioProcessingFormat.PCMLayout>()
+				for clip in timelineTrack.sortedClips where clip.visibleDuration.isPositive {
+					try Task.checkCancellation()
+					let record = try requireAsset(clip.assetID, in: project)
+					let asset = try await preparedAsset(record, urls: mediaURLs, purpose: purpose,
+						cache: &assets, temporaryMediaURLs: &temporaryMediaURLs)
+					let track = try await sourceTrack(for: record.id, mediaType: .audio, asset: asset, cache: &audioSourceTracks)
+					let descriptions = try await track?.load(.formatDescriptions) ?? []
+					let format = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+					let channels = Int(format?.mChannelsPerFrame ?? 2)
+					let render = !clip.audioSettings.isNeutral || channels != 2 || format?.mSampleRate != projectAudioFormat.sampleRate
+					let pcm = descriptions.compactMap(AudioProcessingFormat.PCMLayout.init)
+					if render { layouts.insert(.rendered) }
+					else { layouts.formUnion(pcm) }
+					inputs.append((clip, track, channels, render, pcm.contains { $0 != .rendered }))
+				}
+				let matchPCM = layouts.count > 1
+				let extraJobs = inputs.filter { $0.clip.audioSettings.isNeutral && ($0.render || (matchPCM && $0.needsPCMConversion)) }.count
+				if extraJobs > 0 { await progressReporter?.includeAdditionalAudioJobs(extraJobs) }
+				if matchPCM {
+					let converted = inputs.filter { !$0.render && $0.needsPCMConversion }
+					if let first = converted.first {
+						ExportReport.current?.event("Matching PCM clips=\(converted.count) first timeline seconds=\(first.clip.visibleTimelineStart.seconds)")
+					}
+				}
+				for input in inputs {
+					try Task.checkCancellation()
+					let clip = input.clip
+					let channels = input.channels
+					var source = input.track
+					var renderedAudioAsset: AVURLAsset?
+					var usesRenderedAudio = false
+					if input.render || (matchPCM && input.needsPCMConversion) {
+						guard let sourceURL = mediaURLs[clip.assetID] else { throw ProjectCompositionError.missingMedia(clip.displayName) }
                         let renderedURL: URL
                         do {
                             renderedURL = try await FFmpegTimelineEffectRenderer.renderAudio(

@@ -69,6 +69,8 @@ import AVFoundation
 		print("PASS: deadline cancelled an actual blocked media inspection")
 		let source = root.appendingPathComponent("fixture.mp4")
 		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-nostdin","-f","lavfi","-i","color=c=blue:s=320x180:r=24:d=12","-f","lavfi","-i","sine=frequency=220:sample_rate=48000:duration=12","-c:v","h264_videotoolbox","-allow_sw","1","-c:a","aac","-ac","2",source.path])
+		try await interruptedAudio(source: source, root: root, gap: false)
+		try await interruptedAudio(source: source, root: root, gap: true)
 		try await resumeVideo(source: source, root: root, skipFrame: false)
 		try await resumeVideo(source: source, root: root, skipFrame: true)
 		if CommandLine.arguments.contains("--resume") { return }
@@ -526,6 +528,40 @@ import AVFoundation
 
 	// Hold a read past cancellation with a real writer callback, rather than
 	// relying on a cooperative sleep that exits as soon as its task is cancelled.
+	// Make a reader finish successfully after one second of a twelve-second
+	// selection, or start one second late. Neither should reach finalization.
+	static func interruptedAudio(source: URL, root: URL, gap: Bool) async throws {
+		let asset = AVURLAsset(url: source)
+		let tracks = try await asset.loadTracks(withMediaType: .audio)
+		let range = CMTimeRange(start: .zero, duration: CMTime(value: 12, timescale: 1))
+		let coverage = try await ExportOutputValidator.AudioCoverage(tracks: tracks, range: range, rate: 48000)
+		let reader = try AVAssetReader(asset: asset)
+		let one = CMTime(value: 1, timescale: 1)
+		reader.timeRange = gap ? CMTimeRange(start: one, end: range.end) : CMTimeRange(start: .zero, duration: one)
+		let format = AudioProcessingFormat(sampleRate: 48000, channels: 2)
+		let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: format.floatPCMSettings)
+		reader.add(output)
+		let url = root.appendingPathComponent(UUID().uuidString + ".wav")
+		let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+		let input = AVAssetWriterInput(mediaType: .audio, outputSettings: format.pcmSettings(bitDepth: 16))
+		writer.add(input)
+		let stop = ExportReaderStop(reader)
+		defer {
+			stop.request()
+			if writer.status == .writing { writer.cancelWriting() }
+		}
+		guard writer.startWriting(), reader.startReading() else { throw Failure.unexpected }
+		writer.startSession(atSourceTime: .zero)
+		let pump = AssetSamplePump(reader: reader, writer: writer, input: input,
+			samples: ExportSampleReader(reader: reader, output: output), start: .zero, duration: 12,
+			readerStop: stop, readiness: WriterReadiness(), audioCoverage: coverage)
+		do {
+			try await pump.run()
+			throw Failure.unexpected
+		} catch ExportFailure.shortSound {}
+		print("PASS: rejected \(gap ? "missing first second" : "early audio completion") before writer finalization")
+	}
+
 	static func blockedRead(source: URL, root: URL, timeout: Bool) async throws {
 		let asset = AVURLAsset(url: source)
 		guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw Failure.unexpected }

@@ -125,6 +125,7 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	private let readTimeout: TimeInterval
 	private let frameDuration: CMTime
 	private let movieEnd: CMTime?
+	private var audioCoverage: ExportOutputValidator.AudioCoverage?
 	private var nextFrame: CMTime?
 	private let readiness: WriterReadiness
 	private let queue: DispatchQueue
@@ -147,8 +148,10 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 		 samples: ExportSampleReader, start: CMTime, duration: Double,
          progress: (@MainActor @Sendable (Double) -> Void)? = nil,
 		 readerStop: ExportReaderStop, readiness: WriterReadiness,
-		 movieEnd: CMTime? = nil, readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
+		 movieEnd: CMTime? = nil, audioCoverage: ExportOutputValidator.AudioCoverage? = nil,
+		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
 		self.movieEnd = movieEnd
+		self.audioCoverage = audioCoverage
 		self.frameDuration = frameDuration
 		self.restart = restart
 		self.readTimeout = readTimeout
@@ -274,6 +277,11 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 					return
 				}
 				if reader.status == .failed || writer.status != .writing { checkFailure(); return }
+				if let coverage = audioCoverage {
+					report?.audioCoverage(coverage, status: reader.status)
+					do { try audioCoverage?.finish() }
+					catch { finish(.failure(error)); return }
+				}
 				readiness.advanced()
 				report?.input(video: isVideo, state: "finishing")
                 input.markAsFinished()
@@ -283,6 +291,12 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
             }
 			report?.input(video: isVideo, state: "appending")
 			guard !cancellation.withLock({ $0 }) else { finish(.failure(CancellationError())); return }
+			do { try audioCoverage?.accept(sample) }
+			catch {
+				if let coverage = audioCoverage { report?.audioCoverage(coverage, status: reader.status) }
+				finish(.failure(error))
+				return
+			}
             guard input.append(sample) else { checkFailure(force: true); return }
 			if restart != nil {
 				let interval = frameDuration

@@ -18,6 +18,70 @@ nonisolated enum ExportOutputValidator {
 		}
 	}
 
+	// Compare decoded PCM with the occupied timeline intervals, not the container
+	// duration. Empty edits and intentional trailing silence do not require samples.
+	struct AudioCoverage: Sendable {
+		private let occupied: [CMTimeRange]
+		private let tolerance: CMTime
+		private var next = 0
+		private(set) var through: CMTime
+		private(set) var frames: Int64 = 0
+		var expectedEnd: CMTime? { occupied.last?.end }
+
+		init(tracks: [AVAssetTrack], range: CMTimeRange, rate: Double) async throws {
+			guard rate.isFinite, rate >= 1, rate <= Double(Int32.max) else { throw ExportFailure.verification }
+			var edits: [CMTimeRange] = []
+			for track in tracks {
+				let segments = try await track.load(.segments)
+				if segments.isEmpty, !(track is AVCompositionTrack) {
+					edits.append(try await track.load(.timeRange))
+				}
+				for segment in segments where !segment.isEmpty { edits.append(segment.timeMapping.target) }
+			}
+			var merged: [CMTimeRange] = []
+			for edit in edits.sorted(by: { $0.start < $1.start }) {
+				let part = CMTimeRangeGetIntersection(edit, otherRange: range)
+				guard part.isValid, part.duration > .zero else { continue }
+				if let last = merged.last, part.start <= last.end {
+					merged[merged.count - 1] = CMTimeRange(start: last.start, end: max(last.end, part.end))
+				} else { merged.append(part) }
+			}
+			occupied = merged
+			through = range.start
+			tolerance = CMTime(value: 1, timescale: CMTimeScale(rate.rounded()))
+		}
+
+		private mutating func checkGap(to position: CMTime) throws {
+			guard position > through + tolerance else { return }
+			while next < occupied.count, occupied[next].end <= through + tolerance { next += 1 }
+			if next < occupied.count, occupied[next].start + tolerance < position {
+				throw ExportFailure.shortSound
+			}
+		}
+
+		mutating func accept(_ buffer: CMSampleBuffer) throws {
+			let start = CMSampleBufferGetPresentationTimeStamp(buffer)
+			let count = CMSampleBufferGetNumSamples(buffer)
+			guard start.isNumeric, count > 0, let description = CMSampleBufferGetFormatDescription(buffer),
+				let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+				pcm.mFormatID == kAudioFormatLinearPCM, pcm.mSampleRate > 0, pcm.mSampleRate <= Double(Int32.max)
+				else { throw ExportFailure.verification }
+			try checkGap(to: start)
+			through = max(through, start + CMTime(value: Int64(count), timescale: CMTimeScale(pcm.mSampleRate.rounded())))
+			frames += Int64(count)
+		}
+
+		mutating func finish() throws {
+			guard let expectedEnd else { return }
+			// The 96 to 48 kHz converter can round the last decoded block
+			// short by eight frames. Permit sub-millisecond rounding only at
+			// the endpoint, never for an empty read or a gap between buffers.
+			guard frames > 0 else { throw ExportFailure.shortSound }
+			if expectedEnd - through < CMTime(value: 1, timescale: 1000) { return }
+			try checkGap(to: expectedEnd)
+		}
+	}
+
 	// Track endings can differ intentionally, for example when sound continues
 	// after the last picture. Compare each stream with its own timeline edits.
 	struct Ends {

@@ -15,6 +15,26 @@ nonisolated struct AudioProcessingFormat: Equatable, Sendable {
                     channels: stereoMix ? 2 : sources.map(\.channels).max() ?? 2)
     }
 
+	// Equal rates and channel counts do not guarantee compatible PCM.
+	// A camera's big-endian integer samples and the effect renderer's float
+	// samples can cause a single composition track to stop at their join.
+	enum PCMLayout: Hashable {
+		case rendered
+		case other(bits: UInt32, flags: UInt32)
+
+		init?(_ description: CMFormatDescription) {
+			guard let value = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+				value.mFormatID == kAudioFormatLinearPCM else { return nil }
+			let flags = value.mFormatFlags
+			if value.mBitsPerChannel == 32, flags & kAudioFormatFlagIsFloat != 0,
+				flags & (kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0 {
+				self = .rendered
+			} else {
+				self = .other(bits: value.mBitsPerChannel, flags: flags)
+			}
+		}
+	}
+
     static func inspect(tracks: [AVAssetTrack], stereoMix: Bool) async throws -> Self {
         var formats: [Self] = []
         for track in tracks {

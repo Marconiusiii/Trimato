@@ -430,6 +430,7 @@ nonisolated enum CustomMovieExporter {
 		let sourceAudio = try await AudioProcessingFormat.inspect(tracks: audioTracks, stereoMix: audioMix != nil)
 		let usesAAC = videoCodec == .hevc || videoCodec == .h264
 		let audioFormat = usesAAC && !audioTracks.isEmpty ? try sourceAudio.forAAC() : sourceAudio
+		let coverage = try await ExportOutputValidator.AudioCoverage(tracks: audioTracks, range: exportRange, rate: audioFormat.sampleRate)
 		let audioSettings: [String: Any] = usesAAC
             ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: audioFormat.sampleRate,
                AVNumberOfChannelsKey: audioFormat.channels, AVEncoderBitRateKey: format == .compactMP4 ? min(audioFormat.aacBitRate, 160_000) : audioFormat.aacBitRate]
@@ -530,7 +531,7 @@ nonisolated enum CustomMovieExporter {
 		if let audioInput, let audioOutput, let audioReader, let audioStop {
 			let audioPump = AssetSamplePump(reader: audioReader, writer: writer, input: audioInput,
 				samples: ExportSampleReader(reader: audioReader, output: audioOutput),
-				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness, movieEnd: exportRange.end)
+				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness, movieEnd: exportRange.end, audioCoverage: coverage)
 			audioDelivery = { try await audioPump.run() }
 		}
 		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
@@ -667,9 +668,11 @@ nonisolated enum AudioOnlyExporter {
         }
         let duration = max(CMTimeGetSeconds(exportDuration), 0.001)
 		let readiness = WriterReadiness()
+		let coverage = try await ExportOutputValidator.AudioCoverage(tracks: tracks,
+			range: timeRange ?? CMTimeRange(start: .zero, duration: exportDuration), rate: audioFormat.sampleRate)
         let pump = AssetSamplePump(reader: reader, writer: writer, input: writerInput,
 			samples: ExportSampleReader(reader: reader, output: readerOutput),
-			start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness)
+			start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness, audioCoverage: coverage)
 		ExportReport.current?.stage("Delivering audio samples")
 		try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
         try Task.checkCancellation()
