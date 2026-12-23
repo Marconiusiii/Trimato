@@ -847,11 +847,25 @@ final class ProjectController: ObservableObject {
             presentedError = .export(title: "Choose a Frame", message: "Move the playhead inside the export range, then export again.")
             return
         }
-        pictureExportRequest = PictureExportRequest(time: time, range: range, web: web, project: project)
+		var request = PictureExportRequest(time: time, range: range, web: web, project: project)
+		guard web, project.hasTimelineAudio else {
+			pictureExportRequest = request
+			return
+		}
+		isPresentingExportPanel = true
+		let urls = resolvedMediaURLs()
+		Task { @MainActor [weak self] in
+			request.context = await AudioExportContext.project(request.project, urls: urls, range: range)
+			guard let self else { return }
+			self.isPresentingExportPanel = false
+			self.pictureExportRequest = request
+		}
     }
 
-    func confirmPictureExport(_ request: PictureExportRequest, captions: Bool, language: String, chapters: Bool = false) {
-        pendingPictureExport = (request, captions, language, chapters)
+	func confirmPictureExport(_ request: PictureExportRequest, captions: Bool, language: String, chapters: Bool = false, settings: AudioExportSettings = .automatic) {
+		var request = request
+		request.settings = settings
+		pendingPictureExport = (request, captions, language, chapters)
         pictureExportRequest = nil
     }
 
@@ -931,7 +945,7 @@ final class ProjectController: ObservableObject {
                     for index in movie.tracks.indices where movie.tracks[index].kind == .captions { movie.tracks[index].captionCues = [] }
 					try await ExportReport.$current.withValue(report) { [weak self] in
 						try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: request.range,
-							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo,
+							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo, settings: request.settings,
 							progress: { [weak self] value in
 								report?.progress(value)
 								self?.exportProgress = value
@@ -1013,12 +1027,13 @@ final class ProjectController: ObservableObject {
             let summary = self.project.hasTimelineVideo
                 ? "\(policy == .hlg ? "HDR video" : "SDR video")"
                 : nil
-            let savePanel = ExportSavePanel(
+			let context = await AudioExportContext.project(self.project, urls: urls, range: exportRange)
+			let savePanel = ExportSavePanel(
                 title: "Export Project", baseName: self.project.name, formats: formats,
                 hasCaptions: self.project.captionTrack?.captionCues.isEmpty == false,
                 hasDescriptions: self.project.descriptionTranscriptTrack?.captionCues.isEmpty == false,
                 hasChapters: self.project.markerTrack?.markers.contains(where: { $0.type == .chapter }) == true,
-                outputSummary: summary, offersAudioChoice: hasSpatial, spatialUnavailableReason: spatialReason)
+				outputSummary: summary, offersAudioChoice: hasSpatial, spatialUnavailableReason: spatialReason, audioContext: context)
             let selection = await savePanel.selection(parentWindow: parentWindow)
             guard let selection else { return }
             self.startProjectExport(
@@ -1027,7 +1042,7 @@ final class ProjectController: ObservableObject {
                 exportRange: exportRange,
                 mediaURLs: urls,
                 captionDelivery: selection.captionDelivery,
-                exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode,
+				exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode, settings: selection.settings,
 				exportChapters: selection.exportChapters,
 				retryFormat: selection.format == .compactMP4 && formats.contains(.h264MP4) ? .h264MP4 : nil
             )
@@ -1042,6 +1057,7 @@ final class ProjectController: ObservableObject {
         captionDelivery: CaptionDelivery,
         exportDescriptions: Bool,
         audioMode: ExportAudioMode,
+		settings: AudioExportSettings,
 		exportChapters: Bool = false,
 		retryFormat: ExportFormat? = nil
     ) {
@@ -1104,7 +1120,7 @@ final class ProjectController: ObservableObject {
 						mediaURLs: mediaURLs,
 						timeRange: exportRange,
 						format: format,
-						to: outputURL, audioMode: audioMode,
+						to: outputURL, audioMode: audioMode, settings: settings,
 						onRetry: { [weak self] in self?.isRetryingExport = true }
 					) { [weak self] progress in
 						report.progress(progress)

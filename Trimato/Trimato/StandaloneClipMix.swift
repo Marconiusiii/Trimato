@@ -31,11 +31,11 @@ nonisolated struct StandaloneClipMix: Codable, Equatable, Sendable {
     }
 
     @concurrent
-    func exportAudio(asset: AVAsset, range: CMTimeRange, format: ExportFormat, to output: URL,
+	func exportAudio(asset: AVAsset, range: CMTimeRange, format: ExportFormat, to output: URL, settings: AudioExportSettings = .automatic,
                      progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
         let mix = try await audioMix(for: asset)
         try await AudioOnlyExporter.export(asset: asset, audioMix: mix, timeRange: range,
-                                           format: format, to: output, progress: progress)
+											format: format, to: output, settings: settings, progress: progress)
     }
 
     /// Prepare a stereo base once, so moving a control during playback only

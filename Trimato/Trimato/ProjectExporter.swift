@@ -48,6 +48,7 @@ enum ProjectExporter {
         format: ExportFormat = .h264MP4,
         to outputURL: URL,
 		audioMode: ExportAudioMode = .preserveSpatial,
+		settings: AudioExportSettings = .automatic,
 		onRetry: (@MainActor @Sendable () -> Void)? = nil,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveHDR: Bool = AppPreferences.preserveHDR(),
@@ -56,9 +57,9 @@ enum ProjectExporter {
 	) async throws {
 		do {
 			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
-				format: format, to: outputURL, audioMode: audioMode, progress: progress,
+				format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), progress: progress,
 				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit)
-		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized {
+		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized && settings == .automatic {
 			try Task.checkCancellation()
 			// Rebuild from the originals so the audio processors and video
 			// compositor start cleanly after requesting cancellation.
@@ -67,7 +68,7 @@ enum ProjectExporter {
 			onRetry?()
 			do {
 				try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
-					format: format, to: outputURL, audioMode: audioMode, progress: progress,
+					format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), progress: progress,
 					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit)
 				ExportReport.current?.event("Broad compatibility MP4 retry completed")
 			} catch ExportFailure.stalled {
@@ -79,7 +80,7 @@ enum ProjectExporter {
 
 	private static func exportAttempt(
 		project: TrimatoProject, mediaURLs: [UUID: URL], timeRange: ProjectTimeRange?,
-		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode,
+		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode, settings: AudioExportSettings,
 		progress: @escaping @MainActor @Sendable (Double) -> Void,
 		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration
 	) async throws {
@@ -94,6 +95,9 @@ enum ProjectExporter {
             preserveHDR: preserveHDR && format != .compactMP4,
             audioMode: audioMode
         )
+		if settings != .automatic {
+			ExportReport.current?.event("Audio choice=\(settings.quality.rawValue) channels=\(settings.channels.rawValue) sample rate=\(settings.sampleRate) kbps=\(settings.kbps)")
+		}
 		let inputs = ExportTemporaryFiles(result.temporaryMediaURLs)
 		defer { withExtendedLifetime(inputs) {} }
         let validatedRange = try validatedTimeRange(timeRange, projectDuration: project.duration)
@@ -142,7 +146,7 @@ enum ProjectExporter {
                 audioMix: result.audioMix,
 				timeRange: exportRange,
                 format: format,
-                to: outputURL,
+				to: outputURL, settings: settings,
                 progress: progress
             )
             return
@@ -152,14 +156,14 @@ enum ProjectExporter {
             throw ExportError.incompatibleFormat(format.title)
         }
 
-        if (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+		if settings != .automatic || (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: result.composition,
                 videoComposition: result.videoComposition,
                 audioMix: result.audioMix,
                 timeRange: exportRange,
                 format: format,
-                to: outputURL,
+				to: outputURL, settings: settings,
                 progress: progress
             )
             return
@@ -366,12 +370,13 @@ nonisolated enum CustomMovieExporter {
         timeRange: CMTimeRange?,
         format: ExportFormat,
         to outputURL: URL,
+		settings: AudioExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveAlpha: Bool = false
     ) async throws {
         var videoCodec: AVVideoCodecType
         switch format {
-        case .h264MP4, .compactMP4: videoCodec = .h264
+		case .h264MP4, .compactMP4, .h264QuickTime: videoCodec = .h264
         case .proRes422: videoCodec = .proRes422
         case .hevcMP4, .hevcMovie: videoCodec = .hevc
         case .proRes422LT: videoCodec = .proRes422LT
@@ -429,11 +434,16 @@ nonisolated enum CustomMovieExporter {
 
 		let sourceAudio = try await AudioProcessingFormat.inspect(tracks: audioTracks, stereoMix: audioMix != nil)
 		let usesAAC = videoCodec == .hevc || videoCodec == .h264
-		let audioFormat = usesAAC && !audioTracks.isEmpty ? try sourceAudio.forAAC() : sourceAudio
+		let custom = settings.applicable(to: format)
+		let audioFormat = try custom == .automatic || audioTracks.isEmpty
+			? (usesAAC && !audioTracks.isEmpty ? sourceAudio.forAAC() : sourceAudio)
+			: custom.resolve(sourceAudio, format: format)
+		let readerFormat = AudioProcessingFormat(sampleRate: audioFormat.sampleRate, channels: sourceAudio.channels)
+		let conversion = AudioExportConverter(inputChannels: sourceAudio.channels, output: audioFormat)
 		let coverage = try await ExportOutputValidator.AudioCoverage(tracks: audioTracks, range: exportRange, rate: audioFormat.sampleRate)
 		let audioSettings: [String: Any] = usesAAC
             ? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: audioFormat.sampleRate,
-               AVNumberOfChannelsKey: audioFormat.channels, AVEncoderBitRateKey: format == .compactMP4 ? min(audioFormat.aacBitRate, 160_000) : audioFormat.aacBitRate]
+				AVNumberOfChannelsKey: audioFormat.channels, AVEncoderBitRateKey: custom == .automatic ? (format == .compactMP4 ? min(audioFormat.aacBitRate, 160_000) : audioFormat.aacBitRate) : custom.kbps * 1000]
             : audioFormat.pcmSettings(bitDepth: 24)
 		// Audio can run several seconds ahead of the picture. Separate readers
 		// keep the picture decoder independent of audio writer backpressure.
@@ -446,7 +456,7 @@ nonisolated enum CustomMovieExporter {
 			let sound = try AVAssetReader(asset: asset)
 			sound.timeRange = exportRange
 			audioReader = sound
-            let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: audioFormat.floatPCMSettings)
+			let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: readerFormat.floatPCMSettings)
             output.alwaysCopiesSampleData = false
             output.audioMix = audioMix
 			guard sound.canAdd(output) else {
@@ -531,7 +541,7 @@ nonisolated enum CustomMovieExporter {
 		if let audioInput, let audioOutput, let audioReader, let audioStop {
 			let audioPump = AssetSamplePump(reader: audioReader, writer: writer, input: audioInput,
 				samples: ExportSampleReader(reader: audioReader, output: audioOutput),
-				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness, movieEnd: exportRange.end, audioCoverage: coverage)
+				start: sessionStart, duration: duration, readerStop: audioStop, readiness: readiness, movieEnd: exportRange.end, audioCoverage: coverage, conversion: conversion)
 			audioDelivery = { try await audioPump.run() }
 		}
 		try await AssetSamplePump.deliver({ try await videoPump.run() }, audio: audioDelivery, readiness: readiness)
@@ -548,7 +558,7 @@ nonisolated enum CustomMovieExporter {
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
 		let ends = videoCodec == .h264 ? try await ExportOutputValidator.Ends.expected(in: asset, range: exportRange) : nil
-		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends)
+		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends, configuration: custom == .automatic ? nil : audioFormat, format: format)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)
@@ -563,6 +573,7 @@ nonisolated enum AudioOnlyExporter {
         timeRange: CMTimeRange?,
         format: ExportFormat,
         to outputURL: URL,
+		settings: AudioExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
         if let source = asset as? AVURLAsset {
@@ -573,7 +584,7 @@ nonisolated enum AudioOnlyExporter {
         }
         if format == .flac {
             try await exportFLAC(
-                asset: asset,
+				settings: settings.applicable(to: format), asset: asset,
                 audioMix: audioMix,
                 timeRange: timeRange,
                 to: outputURL,
@@ -599,9 +610,14 @@ nonisolated enum AudioOnlyExporter {
         let reader = try AVAssetReader(asset: asset)
         if let timeRange { reader.timeRange = timeRange }
         let sourceFormat = try await AudioProcessingFormat.inspect(tracks: tracks, stereoMix: audioMix != nil)
-		let audioFormat = format == .m4a ? try sourceFormat.forAAC() : sourceFormat
+		let custom = settings.applicable(to: format)
+		let audioFormat = try custom == .automatic
+			? (format == .m4a ? sourceFormat.forAAC() : sourceFormat)
+			: custom.resolve(sourceFormat, format: format)
+		let readerFormat = AudioProcessingFormat(sampleRate: audioFormat.sampleRate, channels: sourceFormat.channels)
+		let conversion = AudioExportConverter(inputChannels: sourceFormat.channels, output: audioFormat)
         let pcmSettings = audioFormat.pcmSettings(bitDepth: format == .wav ? 16 : 24)
-        let readerOutput = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: audioFormat.floatPCMSettings)
+		let readerOutput = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: readerFormat.floatPCMSettings)
         readerOutput.alwaysCopiesSampleData = false
         readerOutput.audioMix = audioMix
         guard reader.canAdd(readerOutput) else {
@@ -619,15 +635,17 @@ nonisolated enum AudioOnlyExporter {
             writerFileType = .wav
             writerSettings = pcmSettings
         case .m4a:
-            writerFileType = .m4a
+			// Use the MPEG-4 edit list for explicit settings so readers
+			// can remove priming and trailing padding from the audio timeline.
+			writerFileType = custom == .automatic ? .m4a : .mp4
             writerSettings = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: audioFormat.sampleRate,
                 AVNumberOfChannelsKey: audioFormat.channels,
-                AVEncoderBitRateKey: audioFormat.aacBitRate,
+				AVEncoderBitRateKey: custom == .automatic ? audioFormat.aacBitRate : custom.kbps * 1000,
             ]
         case .m4aAppleLossless:
-            writerFileType = .m4a
+			writerFileType = custom == .automatic ? .m4a : .mp4
             writerSettings = [
                 AVFormatIDKey: kAudioFormatAppleLossless,
                 AVSampleRateKey: audioFormat.sampleRate,
@@ -672,9 +690,12 @@ nonisolated enum AudioOnlyExporter {
 			range: timeRange ?? CMTimeRange(start: .zero, duration: exportDuration), rate: audioFormat.sampleRate)
         let pump = AssetSamplePump(reader: reader, writer: writer, input: writerInput,
 			samples: ExportSampleReader(reader: reader, output: readerOutput),
-			start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness, audioCoverage: coverage)
+			start: timeRange?.start ?? .zero, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness, audioCoverage: coverage, conversion: conversion)
 		ExportReport.current?.stage("Delivering audio samples")
 		try await AssetSamplePump.deliver({ try await pump.run() }, audio: nil, readiness: readiness)
+		if custom != .automatic && writerFileType == .mp4 {
+			writer.endSession(atSourceTime: (timeRange?.start ?? .zero) + exportDuration)
+		}
         try Task.checkCancellation()
 		ExportReport.current?.stage("Finishing AVAssetWriter")
 		try await WriterFinalization(writer).finish()
@@ -684,14 +705,14 @@ nonisolated enum AudioOnlyExporter {
         await progress(0.99)
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
-        try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: false, audio: true)
+		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: false, audio: true, configuration: custom == .automatic ? nil : audioFormat, format: format)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)
     }
 
     private static func exportFLAC(
-        asset: AVAsset,
+		settings: AudioExportSettings, asset: AVAsset,
         audioMix: AVAudioMix?,
         timeRange: CMTimeRange?,
         to outputURL: URL,
@@ -707,7 +728,7 @@ nonisolated enum AudioOnlyExporter {
             audioMix: audioMix,
             timeRange: timeRange,
             format: .wav24,
-            to: temporaryWAV,
+			to: temporaryWAV, settings: settings,
             progress: { progress($0 * 0.7) }
         )
         let renderedAsset = AVURLAsset(url: temporaryWAV)
@@ -719,7 +740,8 @@ nonisolated enum AudioOnlyExporter {
             hasAudio: true,
             format: .flac,
             to: outputURL,
-            progress: { progress(0.7 + ($0 * 0.3)) }
+			settings: settings,
+			progress: { progress(0.7 + ($0 * 0.3)) }
         )
     }
 }

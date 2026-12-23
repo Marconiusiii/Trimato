@@ -141,8 +141,8 @@ struct EditorWorkspaceView: View {
                 }
             }
             .sheet(item: $controller.pictureExportRequest, onDismiss: controller.pictureExportSheetDismissed) { request in
-                PictureExportSheet(request: request, cancel: { controller.pictureExportRequest = nil }) { captions, language, chapters in
-                    controller.confirmPictureExport(request, captions: captions, language: language, chapters: chapters)
+				PictureExportSheet(request: request, cancel: { controller.pictureExportRequest = nil }) { captions, language, chapters, settings in
+					controller.confirmPictureExport(request, captions: captions, language: language, chapters: chapters, settings: settings)
                 }
             }
             .sheet(item: $controller.editingMarker) { marker in

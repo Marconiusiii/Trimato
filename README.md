@@ -48,6 +48,8 @@ Deleting material from inside a clip creates a numbered edit point at the join. 
 
 Generated images and silence can supply the additional media needed for adjoining transitions while keeping the timeline length unchanged.
 
+For a smaller workshop recording, choose Audio only, Compressed audio (M4A AAC), then Speech, standard. Review the estimated size for the selected range. Expand Audio settings to choose channels, sample rate, and an available AAC bitrate. Default keeps the usual export behavior. [Compare audio export options in the Manual.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/saving-and-exporting.html#audio-quality)
+
 If a project export stalls, choose Save Export Report in the export window or Help > Save Export Report after reopening Trimato. Save the report before starting another project export. Trimato keeps the latest report locally and sends nothing automatically.
 
 For editing instructions and keyboard shortcuts, open the Trimato Manual from the app's Help menu. Help buttons open the topic for the current tool or Settings page.

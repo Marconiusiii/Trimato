@@ -145,6 +145,12 @@ import AVFoundation
 		// A nonzero start must be applied to both readers. The last part of the
 		// range crosses an audio gap and then resumes on the next clip.
 		let range = ProjectTimeRange(start: ProjectTime(seconds: 8.25), duration: ProjectTime(seconds: 5.5))
+		let spoken = root.appendingPathComponent("spoken.m4a")
+		try await ProjectExporter.export(project: project(2, audioTail: false), mediaURLs: urls, timeRange: range,
+			format: .m4a, to: spoken, audioMode: .highQualityStereo,
+			settings: .preset(.standardSpeech, sourceRate: 48000), progress: { _ in })
+		let selected = try await ExportOutputValidator.inspect(spoken)
+		guard abs(selected.duration - 5.5) < 0.01, selected.audioStream?.channels == 1 else { throw Failure.unexpected }
 		for includeAudio in [true, false] {
 			var movie = project(2, audioTail: false)
 			if !includeAudio { movie.tracks.removeAll { $0.kind == .audio } }

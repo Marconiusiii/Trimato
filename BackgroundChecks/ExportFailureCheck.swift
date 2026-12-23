@@ -22,6 +22,8 @@ import AVFoundation
 		let denied = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
 		let disconnected = NSError(domain: NSPOSIXErrorDomain, code: Int(ENODEV))
 		let original = begin()
+		let explanation = ExportFailure.message(ExportFailure.audioConfiguration, context: .project)
+		precondition(explanation.contains("sample rate"))
 		// Reject a real missing destination without exposing a filesystem path.
 		let staged = root.appendingPathComponent("staged.mov")
 		try Data([1,2,3]).write(to: staged)

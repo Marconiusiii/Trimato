@@ -22,9 +22,23 @@ struct FFmpegClipExporter {
         outputURL: URL,
 		format: ExportFormat = .h264MP4,
 		audioIndex: Int = 0,
-		audioRate: Int = 48000
+		audioRate: Int = 48000,
+		configuration: AudioProcessingFormat? = nil, sourceChannels: Int = 2, kbps: Int = 0
     ) -> [String] {
-        guard sourceRanges.count != 1 else {
+		var conversion = ""
+		var encoding = encodingArguments(format: format, hasAudio: hasAudio)
+		if let configuration {
+			if configuration.channels != sourceChannels {
+				conversion = ",aformat=sample_fmts=fltp," + (configuration.channels == 1
+					? "pan=mono|c0=0.5*c0+0.5*c1" : "pan=stereo|c0=c0|c1=c0")
+			}
+			encoding += ["-ar", String(Int(configuration.sampleRate)), "-ac", String(configuration.channels)]
+			if let index = encoding.firstIndex(of: "-b:a") { encoding[index + 1] = "\(kbps)k" }
+		}
+		let aligned = configuration == nil ? AudioProcessingFormat.alignedInput
+			: "aresample=\(audioRate):" + AudioProcessingFormat.alignment
+		if let configuration { conversion += ",aresample=\(Int(configuration.sampleRate))" }
+		guard sourceRanges.count != 1 else {
             let timeRange = sourceRanges[0]
             let start = max(CMTimeGetSeconds(timeRange.start), 0)
             let duration = max(CMTimeGetSeconds(timeRange.duration), 0)
@@ -35,9 +49,9 @@ struct FFmpegClipExporter {
                 "-t", String(format: "%.6f", duration)
             ]
             if !format.isAudioOnly { result += ["-map", "0:v:0"] }
-            if hasAudio { result += ["-map", "0:a:\(audioIndex)?", "-af", AudioProcessingFormat.alignedInput] }
+			if hasAudio { result += ["-map", "0:a:\(audioIndex)?", "-af", aligned + conversion] }
             result += ["-sn", "-dn"]
-            result += encodingArguments(format: format, hasAudio: hasAudio)
+			result += encoding
             if format.supportsFastStart { result += ["-movflags", "+faststart"] }
             result += ["-progress", "pipe:1", "-nostats", outputURL.path]
             return result
@@ -61,7 +75,7 @@ struct FFmpegClipExporter {
 			}
 			if hasAudio {
 				let window = AudioProcessingFormat.window(start: start, length: duration, rate: audioRate)
-				filters.append("[0:a:\(audioIndex)]\(AudioProcessingFormat.alignedInput),\(window)[a\(index)]")
+				filters.append("[0:a:\(audioIndex)]\(aligned),\(window)[a\(index)]")
 				audioInputs += "[a\(index)]"
 			}
 			cursor = cursor + range.duration
@@ -70,7 +84,7 @@ struct FFmpegClipExporter {
 			let join = hasAudio ? "interleave=n=\(sourceRanges.count):duration=longest" : "concat=n=\(sourceRanges.count):v=1:a=0"
 			filters.append(videoInputs + join + "[v]")
 		}
-		if hasAudio { filters.append(audioInputs + "concat=n=\(sourceRanges.count):v=0:a=1[a]") }
+		if hasAudio { filters.append(audioInputs + "concat=n=\(sourceRanges.count):v=0:a=1\(conversion)[a]") }
 
         var result = [
             "-hide_banner", "-nostdin", "-y",
@@ -81,7 +95,7 @@ struct FFmpegClipExporter {
         if hasAudio { result += ["-map", "[a]"] }
 		if hasVideo && hasAudio { result += ["-fps_mode", "passthrough", "-enc_time_base:v", "filter"] }
         result += ["-sn", "-dn"]
-        result += encodingArguments(format: format, hasAudio: hasAudio)
+		result += encoding
         if format.supportsFastStart { result += ["-movflags", "+faststart"] }
         result += ["-progress", "pipe:1", "-nostats", outputURL.path]
         return result
@@ -152,6 +166,7 @@ struct FFmpegClipExporter {
         format: ExportFormat = .h264MP4,
         to outputURL: URL,
         audioMode: ExportAudioMode = .preserveSpatial,
+		settings: AudioExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
         if format.isAudioOnly && !hasAudio {
@@ -159,7 +174,7 @@ struct FFmpegClipExporter {
         }
         if try await SpatialAudioPlan.detect(in: AVURLAsset(url: sourceURL)) {
             try await ClipExporter.export(asset: AVURLAsset(url: sourceURL), sourceRanges: sourceRanges,
-                sourceContentType: nil, format: format, to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, progress: progress)
+				sourceContentType: nil, format: format, to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, progress: progress)
             return
         }
         var compactBitRate: Int?
@@ -174,7 +189,7 @@ struct FFmpegClipExporter {
             }
             if report.isHDR {
                 try await ClipExporter.export(asset: AVURLAsset(url: sourceURL), sourceRanges: sourceRanges,
-                    sourceContentType: nil, format: format, to: outputURL, progress: progress)
+					sourceContentType: nil, format: format, to: outputURL, settings: settings, progress: progress)
                 return
             }
         }
@@ -191,9 +206,17 @@ struct FFmpegClipExporter {
             .appendingPathExtension(format.fileExtension)
         let duration = sourceRanges.reduce(0) { $0 + max(CMTimeGetSeconds($1.duration), 0) }
 
-        var exportArguments = arguments(sourceURL: sourceURL, sourceRanges: sourceRanges,
+		let choice = settings.applicable(to: format)
+		let channels = report.audioStream?.channels ?? 0
+		var configuration: AudioProcessingFormat?
+		if choice != .automatic && hasAudio {
+			guard let rate = Double(report.audioStream?.sampleRate ?? "") else { throw ExportFailure.audioConfiguration }
+			configuration = try choice.resolve(.init(sampleRate: rate, channels: channels), format: format)
+		}
+		var exportArguments = arguments(sourceURL: sourceURL, sourceRanges: sourceRanges,
             hasAudio: hasAudio, outputURL: temporaryURL, format: format,
-			audioIndex: report.editingAudioIndex, audioRate: Int(report.audioStream?.sampleRate ?? "") ?? 48000)
+			audioIndex: report.editingAudioIndex, audioRate: Int(report.audioStream?.sampleRate ?? "") ?? 48000,
+			configuration: configuration, sourceChannels: channels, kbps: choice.kbps)
         if let compactBitRate {
             exportArguments.insert(contentsOf: ["-b:v", String(compactBitRate)], at: exportArguments.count - 1)
         }
@@ -211,7 +234,7 @@ struct FFmpegClipExporter {
         try Task.checkCancellation()
 
         try await ExportOutputValidator.validate(temporaryURL, duration: duration,
-            video: !format.isAudioOnly, audio: hasAudio || format.isAudioOnly)
+			video: !format.isAudioOnly, audio: hasAudio || format.isAudioOnly, configuration: configuration, format: format)
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         progress(1)
     }

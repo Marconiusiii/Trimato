@@ -125,6 +125,7 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	private let readTimeout: TimeInterval
 	private let frameDuration: CMTime
 	private let movieEnd: CMTime?
+	private let conversion: AudioExportConverter?
 	private var audioCoverage: ExportOutputValidator.AudioCoverage?
 	private var nextFrame: CMTime?
 	private let readiness: WriterReadiness
@@ -148,10 +149,11 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 		 samples: ExportSampleReader, start: CMTime, duration: Double,
          progress: (@MainActor @Sendable (Double) -> Void)? = nil,
 		 readerStop: ExportReaderStop, readiness: WriterReadiness,
-		 movieEnd: CMTime? = nil, audioCoverage: ExportOutputValidator.AudioCoverage? = nil,
+		 movieEnd: CMTime? = nil, audioCoverage: ExportOutputValidator.AudioCoverage? = nil, conversion: AudioExportConverter? = nil,
 		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
 		self.movieEnd = movieEnd
 		self.audioCoverage = audioCoverage
+		self.conversion = conversion
 		self.frameDuration = frameDuration
 		self.restart = restart
 		self.readTimeout = readTimeout
@@ -258,7 +260,8 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 			report?.input(video: isVideo, state: "reading")
 			let result: CMSampleBuffer?
 			do {
-				if let raw = try readSample() {
+				if let original = try readSample() {
+					let raw = try conversion?.convert(original) ?? original
 					if let movieEnd, !isVideo {
 						result = try Self.boundedAudio(raw, end: movieEnd)
 						if CMSampleBufferGetNumSamples(raw) != (result.map(CMSampleBufferGetNumSamples) ?? 0) {

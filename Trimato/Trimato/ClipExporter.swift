@@ -86,6 +86,7 @@ struct ClipExporter {
         format: ExportFormat,
         to outputURL: URL,
         preserveSpatialAudio: Bool = true,
+		settings: AudioExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
         if let source = asset as? AVURLAsset {
@@ -130,7 +131,7 @@ struct ClipExporter {
                 audioMix: nil,
                 timeRange: nil,
                 format: format,
-                to: outputURL,
+				to: outputURL, settings: settings,
                 progress: progress
             )
             return
@@ -143,14 +144,14 @@ struct ClipExporter {
         try colorPolicy.validate(format: format)
         let exportRange = CMTimeRange(start: .zero, duration: sourceRanges.reduce(.zero) { $0 + $1.duration })
         let videoComposition = try await VideoColorPolicy.composition(for: composition, policy: colorPolicy)
-        if format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+		if settings.applicable(to: format) != .automatic || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: composition,
                 videoComposition: videoComposition,
                 audioMix: nil,
                 timeRange: exportRange,
                 format: format,
-                to: outputURL,
+				to: outputURL, settings: settings,
                 progress: progress
             )
             return

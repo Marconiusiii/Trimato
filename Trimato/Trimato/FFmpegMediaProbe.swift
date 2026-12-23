@@ -69,6 +69,7 @@ nonisolated struct FFmpegMediaProbe {
 			}
             let averageFrameRate: String?
             let sampleRate: String?
+			let bitRate: String?
             let sampleFormat: String?
             let channels: Int?
             let channelLayout: String?
@@ -98,6 +99,7 @@ nonisolated struct FFmpegMediaProbe {
 				duration: String? = nil,
                 averageFrameRate: String? = nil,
                 sampleRate: String? = nil,
+				bitRate: String? = nil,
                 sampleFormat: String? = nil,
                 channels: Int? = nil,
                 channelLayout: String? = nil
@@ -117,6 +119,7 @@ nonisolated struct FFmpegMediaProbe {
 				self.duration = duration
                 self.averageFrameRate = averageFrameRate
                 self.sampleRate = sampleRate
+				self.bitRate = bitRate
                 self.sampleFormat = sampleFormat
                 self.channels = channels
                 self.channelLayout = channelLayout
@@ -138,6 +141,7 @@ nonisolated struct FFmpegMediaProbe {
 				case duration
                 case averageFrameRate = "avg_frame_rate"
                 case sampleRate = "sample_rate"
+				case bitRate = "bit_rate"
                 case sampleFormat = "sample_fmt"
                 case channels
                 case channelLayout = "channel_layout"

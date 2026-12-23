@@ -1156,7 +1156,8 @@ final class VideoPlayerViewModel: ObservableObject {
             announce("Set both In and Out, with In earlier than Out, or clear both markers")
             return
         }
-        let input = clipExportInput(source: mediaSource, timeline: editTimeline, range: editedExportRange)
+		let originalURL = mediaSource.originalURL
+		let input = clipExportInput(source: mediaSource, timeline: editTimeline, range: editedExportRange)
         mediaSource = input.source
         let sourceRanges = input.ranges
         guard !sourceRanges.isEmpty else {
@@ -1180,17 +1181,25 @@ final class VideoPlayerViewModel: ObservableObject {
             formats.insert(.original, at: 0)
         }
         guard let parentWindow = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        let savePanel = ExportSavePanel(
-            title: "Export Clip",
-            baseName: baseName,
-            formats: formats,
-            offersAudioChoice: hasSpatialAudio && mixedAudio == nil,
-            originalExtension: mediaSource.originalURL.pathExtension,
-            originalContentType: mediaSource.contentType
-        )
-        isPresentingExportPanel = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+		isPresentingExportPanel = true
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			var context: AudioExportContext?
+			if mediaSource.hasAudio, var source = await AudioExportContext.inspect(originalURL) {
+				if let mixedAudio, mixedAudio.mix != .neutral {
+					source = .init(sampleRate: source.sampleRate, channels: 2)
+				}
+				context = AudioExportContext(duration: mixedAudio?.range.duration.seconds ?? sourceRanges.reduce(0) { $0 + $1.duration.seconds },
+					source: source, ffmpeg: mediaSource.mode != .nativePassthrough && mixedAudio == nil, mixed: mixedAudio != nil)
+			}
+			guard self.mediaSource?.originalURL == originalURL, parentWindow.isVisible else {
+				self.isPresentingExportPanel = false
+				return
+			}
+			let savePanel = ExportSavePanel(title: "Export Clip", baseName: baseName, formats: formats,
+				offersAudioChoice: self.hasSpatialAudio && mixedAudio == nil,
+				originalExtension: mediaSource.originalURL.pathExtension,
+				originalContentType: mediaSource.contentType, audioContext: context)
             let selection = await savePanel.selection(parentWindow: parentWindow)
             self.isPresentingExportPanel = false
             guard let selection else { return }
@@ -1198,7 +1207,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 mediaSource: mediaSource,
                 sourceRanges: sourceRanges,
                 format: selection.format,
-				outputURL: selection.url, audioMode: selection.audioMode, mixedAudio: mixedAudio, returnWindow: parentWindow
+				outputURL: selection.url, audioMode: selection.audioMode, settings: selection.settings, mixedAudio: mixedAudio, returnWindow: parentWindow
             )
         }
     }
@@ -1243,6 +1252,7 @@ final class VideoPlayerViewModel: ObservableObject {
         format: ExportFormat,
         outputURL: URL,
         audioMode: ExportAudioMode,
+		settings: AudioExportSettings,
 		mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?,
 		returnWindow: NSWindow
     ) {
@@ -1255,7 +1265,7 @@ final class VideoPlayerViewModel: ObservableObject {
             }
             if let mixedAudio, format.isAudioOnly {
                 try await mixedAudio.mix.exportAudio(asset: mixedAudio.asset, range: mixedAudio.range,
-                                                    format: format, to: outputURL, progress: progress)
+													format: format, to: outputURL, settings: settings, progress: progress)
                 return
             }
             switch mediaSource.mode {
@@ -1263,13 +1273,13 @@ final class VideoPlayerViewModel: ObservableObject {
                 try await ClipExporter.export(
                     asset: mediaSource.originalAsset, sourceRanges: sourceRanges,
                     sourceContentType: mediaSource.contentType, format: format,
-                    to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, progress: progress
+					to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, progress: progress
                 )
             case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
                 try await FFmpegClipExporter.export(
                     sourceURL: mediaSource.originalURL, sourceRanges: sourceRanges,
                     hasAudio: mediaSource.hasAudio, format: format,
-                    to: outputURL, audioMode: audioMode, progress: progress
+					to: outputURL, audioMode: audioMode, settings: settings, progress: progress
                 )
             }
         }

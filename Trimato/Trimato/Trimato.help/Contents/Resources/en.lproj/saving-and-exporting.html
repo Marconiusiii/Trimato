@@ -51,19 +51,42 @@
 <p>For standard dynamic range, or SDR, turn Preserve HDR off. MP4 for smaller files (H.264) converts automatically for both projects and clips. Other H.264 exports from a standalone Cutting Board also convert automatically.</p>
 <p>Same as original keeps the source format for supported standalone clips. Picture quality also depends on source quality, filters, project dimensions, and the chosen codec.</p>
 <h2 id="audio-quality">Choose audio quality</h2>
+<p>Sharing a workshop or interview? Try Speech, standard. An 89-minute recording takes about 43 MB. If the music or the position of voices matters, try Standard to keep the left and right sides separate.</p>
+<ol>
+	<li>Set In and Out to export part of a recording, or clear both to export the whole thing.</li>
+	<li>Press Command-E. If Export type appears, choose Audio only. Choose Compressed audio (M4A AAC) for Format.</li>
+	<li>Choose Audio quality and check Estimated file size. Choose Export.</li>
+</ol>
+<p>Default uses Trimato’s usual export settings. Your choice applies to this export. The next export starts with Default. Your mix includes track levels, fades, master volume, and any lowering of background sound during descriptions.</p>
+<h3>Pick a starting point</h3>
+<p>Bitrate is the amount of space used for each second of sound. It’s measured in kilobits per second, or kbps. A higher number generally keeps more detail and makes a larger file. Try exporting a minute that includes both quiet and loud parts before sharing a long recording.</p>
 <table>
-<caption>Audio export formats</caption>
-<thead><tr><th scope="col">Format</th><th scope="col">Use</th></tr></thead>
+<caption>Audio quality for compressed audio</caption>
+<thead><tr><th scope="col">Audio quality</th><th scope="col">When to use it</th><th scope="col">Bitrate and channels</th></tr></thead>
 <tbody>
-<tr><th scope="row">Apple Lossless or FLAC</th><td>Lossless compression of the rendered audio.</td></tr>
-<tr><th scope="row">WAV, 24-bit</th><td>Uncompressed audio for further editing.</td></tr>
-<tr><th scope="row">WAV, 16-bit</th><td>Uncompressed audio for delivery requiring 16-bit samples.</td></tr>
-<tr><th scope="row">ProRes</th><td>Video with uncompressed 24-bit audio.</td></tr>
-<tr><th scope="row">M4A AAC, H.264, or HEVC</th><td>Compressed AAC audio for delivery.</td></tr>
+	<tr><th scope="row">Speech, compact</th><td>Long lectures when download size matters most</td><td>48 kbps, mono</td></tr>
+	<tr><th scope="row">Speech, standard</th><td>Classes, meetings, and spoken interviews</td><td>64 kbps, mono</td></tr>
+	<tr><th scope="row">Podcast</th><td>Spoken shows with a little more detail</td><td>96 kbps, mono</td></tr>
+	<tr><th scope="row">Standard</th><td>Conversation with music or speakers on different sides</td><td>128 kbps, stereo</td></tr>
+	<tr><th scope="row">High</th><td>Music and live performances</td><td>192 kbps, stereo</td></tr>
+	<tr><th scope="row">Very high</th><td>Detailed mixes when a larger download is fine</td><td>256 kbps, stereo</td></tr>
+	<tr><th scope="row">Maximum</th><td>The highest preset for compressed audio</td><td>320 kbps, stereo</td></tr>
 </tbody>
 </table>
-<p>Clip processing retains the source sample rate. A project mixes at the highest sample rate among its audio sources. Mixed project exports are stereo; standalone mono clips can remain mono.</p>
-<p>For an audio mix, press Command-E, choose Audio only from Export type, then select an audio format. The mix includes track levels, fades, master volume, and description ducking.</p>
+<p>The estimate uses the length of your selection. The finished size varies with the recording and the space used to store playback information. For H.264 and HEVC movies, including web video, Estimated audio size covers only the sound. The picture adds to the total. Some automatic video settings leave the size up to the encoder.</p>
+<h3>Choose your own settings</h3>
+<p>Choose Custom or expand Audio settings to adjust a preset. For example, if a podcast host asks for 128 kbps stereo at 44,100 Hz, choose Stereo, then 44,100 Hz, then 128 kbps. Changing the channels or sample rate can change which bitrates are available, so check bitRate last.</p>
+<ul>
+	<li>Channels. Match source follows the clip or the finished mix. A project mix is stereo. Mono combines left and right so both speakers play the same sound. Stereo keeps the two sides separate. Choosing Stereo for a mono recording puts the same sound on both sides.</li>
+	<li>Sample rate. Leave Match source selected unless you have a delivery requirement. A project generally uses the highest rate among its audio tracks. A preset can use 48,000 Hz if the source rate does not support its bitrate.</li>
+	<li>22,050 Hz and 32,000 Hz can work for speech but lose some high sounds. 44,100 Hz is common for music. 48,000 Hz is common for video. Raising the rate cannot restore missing detail. For a smaller compressed file, lower the bitrate first.</li>
+	<li>bitRate. Choose a lower value for a smaller file or a higher one if voices sound thin or music sounds rough. The value covers all channels together.</li>
+</ul>
+<p>Listen to a short mono export if voices sound faint or disappear. Some stereo recordings contain sounds that cancel each other when combined. Choose Stereo to keep them separate.</p>
+<h3>Keep a copy for editing</h3>
+<p>Choose Apple Lossless or FLAC to save space without losing detail from the finished mix. Size before compression shows how much space the sound would take uncompressed. The amount saved depends on the recording.</p>
+<p>Choose WAV, 24-bit for further editing, or WAV, 16-bit when requested. ProRes movies include uncompressed 24-bit sound. These formats and lossless formats offer Channels and Sample rate without a compressed audio bitrate. Leave both at Match source to avoid changing the mix.</p>
+<p>Same as original and Preserve Spatial Audio keep their own audio settings. Choose a converted format to adjust sound for delivery.</p>
 <h2 id="spatial-audio">Export iPhone Spatial Audio</h2>
 <ol>
 <li>Choose Export Project or Export Clip.</li>

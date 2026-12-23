@@ -10,17 +10,20 @@ struct PictureExportRequest: Identifiable {
     let range: ProjectTimeRange?
     let web: Bool
     let project: TrimatoProject
+	var context: AudioExportContext?
+	var settings: AudioExportSettings = .automatic
 }
 
 struct PictureExportSheet: View {
     @AppStorage(AppPreferenceKey.showMilliseconds) private var showMilliseconds = true
     let request: PictureExportRequest
     let cancel: () -> Void
-    let export: (Bool, String, Bool) -> Void
-    @State private var includeCaptions: Bool
+	let export: (Bool, String, Bool, AudioExportSettings) -> Void
+	@State private var settings = AudioExportSettings.automatic
+	@State private var includeCaptions: Bool
     @State private var language = "en"
     @State private var includeChapters: Bool
-    init(request: PictureExportRequest, cancel: @escaping () -> Void, export: @escaping (Bool, String, Bool) -> Void) {
+	init(request: PictureExportRequest, cancel: @escaping () -> Void, export: @escaping (Bool, String, Bool, AudioExportSettings) -> Void) {
         self.request = request
         self.cancel = cancel
         self.export = export
@@ -44,12 +47,15 @@ struct PictureExportSheet: View {
             if request.web, request.project.markerTrack?.markers.contains(where: { $0.type == .chapter }) == true {
                 Toggle("Export YouTube Chapters", isOn: $includeChapters)
             }
-            HStack {
+			if let context = request.context {
+				AudioExportSettingsView(context: context, format: .h264MP4, settings: $settings)
+			}
+			HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Continue…") { export(includeCaptions, language, includeChapters) }.keyboardShortcut(.defaultAction)
+				Button("Continue…") { export(includeCaptions, language, includeChapters, request.context?.selection(settings, format: .h264MP4) ?? .automatic) }.keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 420)
+		}.padding(20).frame(width: request.web ? 460 : 420)
     }
 }
 

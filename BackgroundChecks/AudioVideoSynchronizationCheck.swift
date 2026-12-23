@@ -138,6 +138,11 @@ import AVFoundation
 				hasAudio: true, format: .h264MP4, to: clip, audioMode: .highQualityStereo, progress: { _ in })
 			try compare("clip picture", try await flashes(clip), expected, tolerance: 0.004)
 			try compare("clip audio", try await toneStarts(clip), expected)
+			let converted = root.appendingPathComponent("speech-\(rate).mp4")
+			try await FFmpegClipExporter.export(sourceURL: source, sourceRanges: segments.map { $0.sourceRange.cmTimeRange },
+				hasAudio: true, format: .h264MP4, to: converted, audioMode: .highQualityStereo,
+				settings: .init(quality: .custom, channels: .mono, sampleRate: 22050, kbps: 64), progress: { _ in })
+			try compare("converted clip", try await toneStarts(converted), expected)
 		}
 
 		var isolation = ClipFilter(kind: .vocalIsolation)
@@ -198,7 +203,22 @@ import AVFoundation
 				timeRange: CMTimeRange(start: .zero, duration: project.duration.cmTime), format: .m4a, to: aac, progress: { _ in })
 			try compare("M4A", try await toneStarts(aac), expected)
 		}
+		let choice = AudioExportSettings(quality: .custom, channels: .mono, sampleRate: 32000, kbps: 64)
+		let spoken = root.appendingPathComponent("spoken-\(label).m4a")
+		try await ProjectExporter.export(project: project, mediaURLs: urls, format: .m4a, to: spoken,
+			audioMode: .highQualityStereo, settings: choice, progress: { _ in }, preserveHDR: false)
+		try compare("spoken project", try await toneStarts(spoken), expected)
 		if CommandLine.arguments.contains("--software") { return }
+		if label == "mixed" {
+			for format in [ExportFormat.h264QuickTime, .compactMP4, .h264MP4] {
+				let url = root.appendingPathComponent("converted-\(format).\(format.fileExtension)")
+				try await ProjectExporter.export(project: project, mediaURLs: urls, format: format, to: url,
+					audioMode: .highQualityStereo, settings: choice, progress: { _ in }, preserveHDR: false,
+					webOptimized: format == .h264MP4)
+				try compare("converted movie", try await toneStarts(url), expected)
+				try compare("converted picture", try await flashes(url), expected, tolerance: 1 / fps + 0.003)
+			}
+		}
 		for format in [ExportFormat.h264MP4, .compactMP4] {
 			let movie = root.appendingPathComponent("\(label)-\(format).mp4")
 			try await ProjectExporter.export(project: project, mediaURLs: urls, format: format, to: movie,

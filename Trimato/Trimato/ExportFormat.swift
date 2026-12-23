@@ -134,6 +134,7 @@ struct ExportSaveSelection {
     var exportDescriptions = false
     var exportChapters = false
     var audioMode: ExportAudioMode = .preserveSpatial
+	var settings: AudioExportSettings = .automatic
 }
 
 nonisolated enum CaptionDelivery: String, CaseIterable, Identifiable, Sendable {
@@ -172,9 +173,17 @@ nonisolated enum ExportAudioMode: String, CaseIterable, Identifiable, Sendable {
 final class ExportFormatSelectionModel: ObservableObject {
     nonisolated static let pickerLabel = "Format"
 
-    @Published var audioOnly = false {
-        didSet {
-            if audioOnly { audioMode = .highQualityStereo }
+	private var videoAudioMode: ExportAudioMode?
+	@Published var audioOnly = false {
+		didSet {
+			guard audioOnly != oldValue else { return }
+			if audioOnly {
+				videoAudioMode = audioMode
+				audioMode = .highQualityStereo
+			} else if let saved = videoAudioMode {
+				videoAudioMode = nil
+				audioMode = saved
+			}
             if let format = availableFormats.first, !availableFormats.contains(selectedFormat) { selectedFormat = format }
         }
     }
@@ -192,7 +201,17 @@ final class ExportFormatSelectionModel: ObservableObject {
             if !availableFormats.contains(selectedFormat), let first = availableFormats.first { selectedFormat = first }
         }
     }
-    var allFormats: [ExportFormat] = []
+	var audioContext: AudioExportContext?
+	@Published var compressed = AudioExportSettings.automatic
+	@Published var lossless = AudioExportSettings.automatic
+	var allowsAudioSettings: Bool {
+		selectedFormat != .original && !(offersAudioChoice && !audioOnly && audioMode == .preserveSpatial)
+	}
+	var selectedSettings: AudioExportSettings {
+		guard allowsAudioSettings, let audioContext else { return .automatic }
+		return audioContext.selection(selectedFormat.usesAAC ? compressed : lossless, format: selectedFormat)
+	}
+	var allFormats: [ExportFormat] = []
     var offersAudioChoice = false
     var spatialUnavailableReason: String?
     var availableFormats: [ExportFormat] {
@@ -256,16 +275,23 @@ private struct ExportFormatAccessoryView: View {
             if model.offersAudioChoice && !model.audioOnly {
                 Picker("Audio", selection: $model.audioMode) {
                     ForEach(ExportAudioMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+						Text(mode == .highQualityStereo && (model.selectedFormat.usesAAC ? model.compressed : model.lossless).channels == .mono ? "Mix to mono" : mode.title).tag(mode)
                             .disabled(mode == .preserveSpatial && model.spatialUnavailableReason != nil)
                     }
                 }.frame(width: Self.fieldWidth)
-                Text(model.audioSummary).frame(width: Self.fieldWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+				if model.selectedSettings == .automatic {
+					Text(model.audioSummary).frame(width: Self.fieldWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+				}
                 if let reason = model.spatialUnavailableReason {
                     Text(reason).frame(width: Self.fieldWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if !model.selectedFormat.isAudioOnly, let summary = model.outputSummary {
+			if model.allowsAudioSettings, let context = model.audioContext {
+				AudioExportSettingsView(context: context, format: model.selectedFormat,
+					settings: model.selectedFormat.usesAAC ? $model.compressed : $model.lossless)
+					.frame(width: Self.fieldWidth)
+			}
+			if !model.selectedFormat.isAudioOnly, let summary = model.outputSummary {
                 Text(model.selectedFormat == .compactMP4 ? "SDR video" : summary)
                     .frame(width: Self.fieldWidth, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -310,7 +336,8 @@ final class ExportSavePanel {
         offersAudioChoice: Bool = false,
         spatialUnavailableReason: String? = nil,
         originalExtension: String? = nil,
-        originalContentType: UTType? = nil
+		originalContentType: UTType? = nil,
+		audioContext: AudioExportContext? = nil
     ) {
         precondition(!formats.isEmpty)
         self.formats = formats
@@ -318,12 +345,13 @@ final class ExportSavePanel {
         self.originalContentType = originalContentType
         self.formatModel = ExportFormatSelectionModel(selectedFormat: formats[0], hasCaptions: hasCaptions, hasDescriptions: hasDescriptions, outputSummary: outputSummary, hasChapters: hasChapters)
 
-        formatModel.allFormats = formats
+		formatModel.audioContext = audioContext
+		formatModel.allFormats = formats
         formatModel.offersAudioChoice = offersAudioChoice
         formatModel.spatialUnavailableReason = spatialUnavailableReason ?? (offersAudioChoice && !formats.contains(where: \.supportsSpatialAudio)
             ? "Spatial Audio export requires a QuickTime video format." : nil)
-        if offersAudioChoice {
-            formatModel.audioMode = formatModel.spatialUnavailableReason == nil ? .saved : .highQualityStereo
+		if offersAudioChoice && !formatModel.audioOnly {
+			formatModel.audioMode = formatModel.spatialUnavailableReason == nil ? .saved : .highQualityStereo
         }
 
         panel.title = title
@@ -337,7 +365,8 @@ final class ExportSavePanel {
             formats: formats
         ).editorAppearance()
             .fixedSize(horizontal: false, vertical: true))
-        let size = accessory.fittingSize
+		accessory.sizingOptions = [.intrinsicContentSize, .minSize, .preferredContentSize]
+		let size = accessory.fittingSize
         accessory.setFrameSize(NSSize(width: size.width, height: size.height.rounded(.up)))
         panel.accessoryView = accessory
 
@@ -354,14 +383,15 @@ final class ExportSavePanel {
     func selection(parentWindow: NSWindow) async -> ExportSaveSelection? {
         let response = await panel.beginSheetModal(for: parentWindow)
         guard response == .OK, let url = panel.url else { return nil }
-        if formatModel.offersAudioChoice { UserDefaults.standard.set(formatModel.audioMode.rawValue, forKey: ExportAudioMode.preferenceKey) }
+		if formatModel.offersAudioChoice && !formatModel.audioOnly { UserDefaults.standard.set(formatModel.audioMode.rawValue, forKey: ExportAudioMode.preferenceKey) }
         return ExportSaveSelection(
             format: selectedFormat,
             url: url,
             captionDelivery: formatModel.hasCaptions && formatModel.includeCaptions ? formatModel.captionDelivery : .none,
             exportDescriptions: formatModel.hasDescriptions && formatModel.exportDescriptions,
             exportChapters: formatModel.hasChapters && !formatModel.audioOnly && formatModel.exportChapters,
-            audioMode: formatModel.audioMode
+			audioMode: formatModel.audioMode,
+			settings: formatModel.selectedSettings
         )
     }
 

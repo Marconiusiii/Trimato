@@ -104,7 +104,8 @@ nonisolated enum ExportOutputValidator {
 		}
 	}
 
-	static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool, ends: Ends? = nil) async throws {
+	static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool, ends: Ends? = nil,
+		configuration: AudioProcessingFormat? = nil, format: ExportFormat? = nil) async throws {
         try Task.checkCancellation()
 		let report: FFmpegMediaProbe.Report
 		do {
@@ -124,6 +125,18 @@ nonisolated enum ExportOutputValidator {
 			log.event("Output video start=\(start(report.videoStream)) audio start=\(start(report.audioStream)) rate=\(Int(report.audioStream?.sampleRate ?? "") ?? 0) channels=\(report.audioStream?.channels ?? 0)")
 		}
 		try verify(report, duration: duration, video: video, audio: audio, ends: ends)
+		if audio, let configuration, let format {
+			let stream = report.audioStream
+			let codec: String = switch format {
+			case .m4aAppleLossless: "alac"
+			case .flac: "flac"
+			case .wav: "pcm_s16le"
+			default: format.usesAAC ? "aac" : "pcm_s24le"
+			}
+			ExportReport.current?.event("Audio verification expected \(codec) \(configuration.channels)ch \(Int(configuration.sampleRate))Hz, measured bps=\(stream?.bitRate ?? "unknown")")
+			guard stream?.codecName == codec, stream?.channels == configuration.channels,
+				Double(stream?.sampleRate ?? "") == configuration.sampleRate else { throw ExportFailure.audioConfiguration }
+		}
 	}
 
 	static func verify(_ report: FFmpegMediaProbe.Report, duration: Double, video: Bool, audio: Bool, ends: Ends?) throws {
