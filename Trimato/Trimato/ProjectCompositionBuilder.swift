@@ -1060,10 +1060,10 @@ nonisolated enum ProjectCompositionBuilder {
         let scaledSize = CGSize(width: orientedSize.width * scale, height: orientedSize.height * scale)
         let offsetX = (renderSize.width - scaledSize.width) / 2
         let offsetY = (renderSize.height - scaledSize.height) / 2
-        return preferred
-            .translatedBy(x: -transformed.minX, y: -transformed.minY)
-            .scaledBy(x: scale, y: scale)
-            .translatedBy(x: offsetX / max(scale, 0.000_1), y: offsetY / max(scale, 0.000_1))
+		return preferred
+			.concatenating(CGAffineTransform(translationX: -transformed.minX, y: -transformed.minY))
+			.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+			.concatenating(CGAffineTransform(translationX: offsetX, y: offsetY))
     }
 
     private static func makeVideoInstructions(

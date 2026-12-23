@@ -12,18 +12,20 @@ struct PictureExportRequest: Identifiable {
     let project: TrimatoProject
 	var context: AudioExportContext?
 	var settings: AudioExportSettings = .automatic
+	var video: VideoExportSettings = .automatic
 }
 
 struct PictureExportSheet: View {
     @AppStorage(AppPreferenceKey.showMilliseconds) private var showMilliseconds = true
     let request: PictureExportRequest
     let cancel: () -> Void
-	let export: (Bool, String, Bool, AudioExportSettings) -> Void
+	let export: (Bool, String, Bool, AudioExportSettings, VideoExportSettings) -> Void
 	@State private var settings = AudioExportSettings.automatic
+	@State private var video = VideoExportSettings.automatic
 	@State private var includeCaptions: Bool
     @State private var language = "en"
     @State private var includeChapters: Bool
-	init(request: PictureExportRequest, cancel: @escaping () -> Void, export: @escaping (Bool, String, Bool, AudioExportSettings) -> Void) {
+	init(request: PictureExportRequest, cancel: @escaping () -> Void, export: @escaping (Bool, String, Bool, AudioExportSettings, VideoExportSettings) -> Void) {
         self.request = request
         self.cancel = cancel
         self.export = export
@@ -34,7 +36,14 @@ struct PictureExportSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(request.web ? "Export Web Video" : "Export Frame").font(.headline)
             LabeledContent(request.web ? "Poster frame" : "Frame", value: ProjectTimecodeFormatter.string(request.time, milliseconds: showMilliseconds))
-            if request.project.captionTrack?.captionCues.isEmpty == false {
+			let picture = request.web ? VideoExportContext.project(request.project, range: request.range, hdr: false, web: true) : nil
+			if let picture {
+				VideoExportSettingsView(context: picture, format: .h264MP4, audio: settings, settings: $video)
+			}
+			if let context = request.context {
+				AudioExportSettingsView(context: context, format: .h264MP4, settings: $settings)
+			}
+			if request.project.captionTrack?.captionCues.isEmpty == false {
                 Toggle("Include captions", isOn: $includeCaptions)
                 if request.web && includeCaptions {
                     Picker("Caption language", selection: $language) {
@@ -47,13 +56,13 @@ struct PictureExportSheet: View {
             if request.web, request.project.markerTrack?.markers.contains(where: { $0.type == .chapter }) == true {
                 Toggle("Export YouTube Chapters", isOn: $includeChapters)
             }
-			if let context = request.context {
-				AudioExportSettingsView(context: context, format: .h264MP4, settings: $settings)
+			if request.web {
+				ExportSizeView(context: picture, format: .h264MP4, video: video, audio: settings, sound: request.context)
 			}
 			HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-				Button("Continue…") { export(includeCaptions, language, includeChapters, request.context?.selection(settings, format: .h264MP4) ?? .automatic) }.keyboardShortcut(.defaultAction)
+				Button("Continue…") { export(includeCaptions, language, includeChapters, request.context?.selection(settings, format: .h264MP4) ?? .automatic, video) }.keyboardShortcut(.defaultAction)
             }
 		}.padding(20).frame(width: request.web ? 460 : 420)
     }

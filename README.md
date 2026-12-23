@@ -26,7 +26,7 @@ Trimato is free, with optional support. Choose Support Trimato from the Trimato 
 - Preview filter changes in the Cutting Board, then choose Update Clip to save them to the timeline clip. Video filters preserve the clip's audio during playback and clip export.
 - Tap out absolute markers with M or chapter boundaries with Option-M. Export a chapter text file for your YouTube video description.
 - Export a full-resolution PNG from the playhead, or export web video with a poster, optional captions, and an HTML embed fragment.
-- Export video in H.264, HEVC, or ProRes, and audio in AAC, Apple Lossless, FLAC, or WAV. Preserve HDR and compatible iPhone Spatial Audio in supported exports. Trim a Clip converts HDR video automatically when you choose H.264. A smaller-file MP4 preset is available for clips and projects.
+- Export video in H.264, HEVC, or ProRes, and audio in AAC, Apple Lossless, FLAC, or WAV. Preserve HDR and compatible iPhone Spatial Audio in supported exports. H.264 exports convert HDR to standard video automatically. Choose the video quality, resolution, frame rate, and bitrate for delivery, or save a ProRes master with optional transparency in ProRes 4444. The movie size estimate includes picture and sound.
 
 ## Requirements
 

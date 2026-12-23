@@ -12,6 +12,7 @@ nonisolated enum ExportFailure: LocalizedError {
 	case invalidTimeline
 	case unreadable
 	case cannotEncode
+	case videoConfiguration
 	case audioConfiguration
 	case tooLoud
 
@@ -64,6 +65,7 @@ nonisolated enum ExportFailure: LocalizedError {
 			case .verification: return "Trimato couldn't check the exported file. Try exporting to a different folder on your Mac." + followUp
 			case .invalidTimeline: return "The video timeline could not be prepared. Try exporting a shorter section to find the problem clip." + followUp
 			case .unreadable: return read
+			case .videoConfiguration: return "Trimato couldn’t export this video size or frame rate. Choose a lower resolution or frame rate in Video settings."
 			case .audioConfiguration: return "Trimato couldn't use these audio settings. Choose a different sample rate or audio quality and export again."
 			case .cannotEncode: return "Trimato couldn't finish creating the file. " + checkSection
 			case .tooLoud: return "The audio is too loud to export without distortion. Lower the clip or master volume and try again."

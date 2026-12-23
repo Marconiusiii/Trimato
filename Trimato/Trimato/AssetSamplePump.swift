@@ -124,6 +124,10 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	private var restart: Restart?
 	private let readTimeout: TimeInterval
 	private let frameDuration: CMTime
+	private let fixedCadence: Bool
+	private var currentPicture: CMSampleBuffer?
+	private var followingPicture: CMSampleBuffer?
+	private var frameIndex: Int64 = 0
 	private let movieEnd: CMTime?
 	private let conversion: AudioExportConverter?
 	private var audioCoverage: ExportOutputValidator.AudioCoverage?
@@ -150,10 +154,11 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
          progress: (@MainActor @Sendable (Double) -> Void)? = nil,
 		 readerStop: ExportReaderStop, readiness: WriterReadiness,
 		 movieEnd: CMTime? = nil, audioCoverage: ExportOutputValidator.AudioCoverage? = nil, conversion: AudioExportConverter? = nil,
-		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, restart: Restart? = nil) {
+		 readTimeout: TimeInterval = 30, frameDuration: CMTime = .invalid, fixedCadence: Bool = false, restart: Restart? = nil) {
 		self.movieEnd = movieEnd
 		self.audioCoverage = audioCoverage
 		self.conversion = conversion
+		self.fixedCadence = fixedCadence
 		self.frameDuration = frameDuration
 		self.restart = restart
 		self.readTimeout = readTimeout
@@ -248,6 +253,35 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 		return clipped
 	}
 
+	// The native compositor can coalesce identical frames. Hold at most
+	// two pictures and sample them on the requested presentation clock.
+	private func outputSample() throws -> CMSampleBuffer? {
+		guard fixedCadence else { return try readSample() }
+		let offset = CMTime(value: frameDuration.value * frameIndex, timescale: frameDuration.timescale)
+		guard offset.seconds < duration - 0.0000001 else { return nil }
+		let time = sessionStart + offset
+		if currentPicture == nil {
+			currentPicture = try readSample()
+			followingPicture = try readSample()
+		}
+		while let next = followingPicture, next.presentationTimeStamp <= time {
+			currentPicture = next
+			followingPicture = try readSample()
+		}
+		guard let picture = currentPicture else { throw ExportFailure.shortPicture }
+		if followingPicture == nil, picture.duration.isNumeric,
+			time >= picture.presentationTimeStamp + picture.duration + frameDuration {
+			throw ExportFailure.shortPicture
+		}
+		var timing = CMSampleTimingInfo(duration: frameDuration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
+		var copy: CMSampleBuffer?
+		guard CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: picture,
+			sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr,
+			let copy else { throw ExportFailure.videoConfiguration }
+		frameIndex += 1
+		return copy
+	}
+
 	private func appendAvailable() {
         guard continuation != nil else { return }
         while input.isReadyForMoreMediaData {
@@ -260,7 +294,7 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 			report?.input(video: isVideo, state: "reading")
 			let result: CMSampleBuffer?
 			do {
-				if let original = try readSample() {
+				if let original = try outputSample() {
 					let raw = try conversion?.convert(original) ?? original
 					if let movieEnd, !isVideo {
 						result = try Self.boundedAudio(raw, end: movieEnd)

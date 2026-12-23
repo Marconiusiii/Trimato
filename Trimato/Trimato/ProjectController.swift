@@ -863,8 +863,9 @@ final class ProjectController: ObservableObject {
 		}
     }
 
-	func confirmPictureExport(_ request: PictureExportRequest, captions: Bool, language: String, chapters: Bool = false, settings: AudioExportSettings = .automatic) {
+	func confirmPictureExport(_ request: PictureExportRequest, captions: Bool, language: String, chapters: Bool = false, settings: AudioExportSettings = .automatic, video: VideoExportSettings = .automatic) {
 		var request = request
+		request.video = video
 		request.settings = settings
 		pendingPictureExport = (request, captions, language, chapters)
         pictureExportRequest = nil
@@ -946,7 +947,7 @@ final class ProjectController: ObservableObject {
                     for index in movie.tracks.indices where movie.tracks[index].kind == .captions { movie.tracks[index].captionCues = [] }
 					try await ExportReport.$current.withValue(report) { [weak self] in
 						try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: request.range,
-							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo, settings: request.settings,
+							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo, settings: request.settings, video: request.video,
 							progress: { [weak self] value in
 								report?.progress(value)
 								self?.exportProgress = value
@@ -1006,36 +1007,43 @@ final class ProjectController: ObservableObject {
             let policy: VideoColorPolicy
             var hasSpatial = false
             var spatialReason: String?
+			var spatialRate: Double?
             do {
                 for id in Set(self.project.tracks.filter { $0.kind == .audio }.flatMap(\.clips).map(\.assetID))
                     .union(self.project.cutaways.filter { $0.audioMode == .sourceAudio }.map(\.assetID)) {
                     if let url = urls[id], try await SpatialAudioPlan.detect(in: AVURLAsset(url: url)) { hasSpatial = true }
                 }
                 if hasSpatial {
-                    do { _ = try await SpatialAudioPlan.project(self.project, urls: urls) }
+					do {
+						if let plan = try await SpatialAudioPlan.project(self.project, urls: urls) {
+							spatialRate = await VideoExportContext.audioRate(plan.source, rendered: plan.processing != nil)
+						}
+					}
                     catch { spatialReason = "Trimato couldn't prepare spatial audio for this edit. Choose High-quality Stereo." }
                 }
                 policy = try await VideoColorPolicy.resolve(project: self.project, urls: urls,
-                                                           preserveHDR: AppPreferences.preserveHDR())
-            } catch {
-                self.presentedError = .export(title: "Export Could Not Be Prepared", message: ExportFailure.message(error, context: .project))
+															preserveHDR: true)
+			} catch {
+				self.presentedError = .export(title: "Export Could Not Be Prepared", message: ExportFailure.message(error, context: .project))
                 return
             }
             let formats = ExportFormat.projectFormats.filter { format in
                 ((format.isAudioOnly && self.project.hasTimelineAudio) ||
-                    (!format.isAudioOnly && self.project.hasTimelineVideo && (policy == .sdr || format.supportsHDR || format == .compactMP4)))
+					(!format.isAudioOnly && self.project.hasTimelineVideo))
             }
-            let summary = self.project.hasTimelineVideo
-                ? "\(policy == .hlg ? "HDR video" : "SDR video")"
-                : nil
 			var context = await AudioExportContext.project(self.project, urls: urls, range: exportRange)
-			context?.hdr = policy == .hlg
+			context?.hdr = policy == .hlg && AppPreferences.preserveHDR()
+			var picture = VideoExportContext.project(self.project, range: exportRange, hdr: policy == .hlg)
+			picture?.preserveHDR = AppPreferences.preserveHDR()
+			picture?.spatialBitRate = spatialRate
+			picture?.start = exportRange?.start.cmTime ?? .zero
+			picture?.estimateAsset = self.projectPlayer?.player.currentItem?.asset
 			let savePanel = ExportSavePanel(
                 title: "Export Project", baseName: self.project.name, formats: formats,
                 hasCaptions: self.project.captionTrack?.captionCues.isEmpty == false,
                 hasDescriptions: self.project.descriptionTranscriptTrack?.captionCues.isEmpty == false,
                 hasChapters: self.project.markerTrack?.markers.contains(where: { $0.type == .chapter }) == true,
-				outputSummary: summary, offersAudioChoice: hasSpatial, spatialUnavailableReason: spatialReason, audioContext: context)
+				offersAudioChoice: hasSpatial, spatialUnavailableReason: spatialReason, audioContext: context, videoContext: picture)
             let selection = await savePanel.selection(parentWindow: parentWindow)
             guard let selection else { return }
             self.startProjectExport(
@@ -1044,7 +1052,7 @@ final class ProjectController: ObservableObject {
                 exportRange: exportRange,
                 mediaURLs: urls,
                 captionDelivery: selection.captionDelivery,
-				exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode, settings: selection.settings,
+				exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode, settings: selection.settings, video: selection.video,
 				exportChapters: selection.exportChapters,
 				retryFormat: selection.format == .compactMP4 && formats.contains(.h264MP4) ? .h264MP4 : nil
             )
@@ -1059,7 +1067,7 @@ final class ProjectController: ObservableObject {
         captionDelivery: CaptionDelivery,
         exportDescriptions: Bool,
         audioMode: ExportAudioMode,
-		settings: AudioExportSettings,
+		settings: AudioExportSettings, video: VideoExportSettings,
 		exportChapters: Bool = false,
 		retryFormat: ExportFormat? = nil
     ) {
@@ -1122,7 +1130,7 @@ final class ProjectController: ObservableObject {
 						mediaURLs: mediaURLs,
 						timeRange: exportRange,
 						format: format,
-						to: outputURL, audioMode: audioMode, settings: settings,
+						to: outputURL, audioMode: audioMode, settings: settings, video: video,
 						onRetry: { [weak self] in self?.isRetryingExport = true }
 					) { [weak self] progress in
 						report.progress(progress)

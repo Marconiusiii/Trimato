@@ -69,6 +69,7 @@ nonisolated struct AudioExportContext: Sendable {
 	var hdr = false
 	var nativeVideo = false
 	var projectMix = false
+	var videoWriter = false
 
 	// A preset export session controls its final encoding. Only advertise
 	// numeric targets when the chosen writer actually supplies them.
@@ -99,7 +100,7 @@ nonisolated struct AudioExportContext: Sendable {
 			let target = format == .compactMP4 ? 160000 : 320000
 			return Defaults(channels: channels, sampleRate: rate, bitsPerSecond: min(target, rate * 6 * channels))
 		}
-		let writer = format == .m4a || format == .compactMP4 || (web && format == .h264MP4)
+		let writer = videoWriter || format == .m4a || format == .compactMP4 || (web && format == .h264MP4)
 			|| (hdr && (format == .hevcMP4 || format == .hevcMovie))
 		guard writer, let audio = try? AudioProcessingFormat(sampleRate: source.sampleRate, channels: channels).forAAC() else {
 			return Defaults(channels: projectMix ? 2 : nil, sampleRate: nil, bitsPerSecond: nil)

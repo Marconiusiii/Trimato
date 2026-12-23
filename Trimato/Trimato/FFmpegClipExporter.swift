@@ -23,7 +23,8 @@ struct FFmpegClipExporter {
 		format: ExportFormat = .h264MP4,
 		audioIndex: Int = 0,
 		audioRate: Int = 48000,
-		configuration: AudioProcessingFormat? = nil, sourceChannels: Int = 2, kbps: Int = 0
+		configuration: AudioProcessingFormat? = nil, sourceChannels: Int = 2, kbps: Int = 0,
+		videoFilters: [String] = [], changeRate: Bool = false
     ) -> [String] {
 		var conversion = ""
 		var encoding = encodingArguments(format: format, hasAudio: hasAudio)
@@ -49,6 +50,7 @@ struct FFmpegClipExporter {
                 "-t", String(format: "%.6f", duration)
             ]
             if !format.isAudioOnly { result += ["-map", "0:v:0"] }
+			if !videoFilters.isEmpty { result += ["-vf", videoFilters.joined(separator: ",")] }
 			if hasAudio { result += ["-map", "0:a:\(audioIndex)?", "-af", aligned + conversion] }
             result += ["-sn", "-dn"]
 			result += encoding
@@ -82,7 +84,7 @@ struct FFmpegClipExporter {
 		}
 		if hasVideo {
 			let join = hasAudio ? "interleave=n=\(sourceRanges.count):duration=longest" : "concat=n=\(sourceRanges.count):v=1:a=0"
-			filters.append(videoInputs + join + "[v]")
+			filters.append(videoInputs + ([join] + videoFilters).joined(separator: ",") + "[v]")
 		}
 		if hasAudio { filters.append(audioInputs + "concat=n=\(sourceRanges.count):v=0:a=1\(conversion)[a]") }
 
@@ -93,7 +95,7 @@ struct FFmpegClipExporter {
         ]
         if hasVideo { result += ["-map", "[v]"] }
         if hasAudio { result += ["-map", "[a]"] }
-		if hasVideo && hasAudio { result += ["-fps_mode", "passthrough", "-enc_time_base:v", "filter"] }
+		if hasVideo && hasAudio && !changeRate { result += ["-fps_mode", "passthrough", "-enc_time_base:v", "filter"] }
         result += ["-sn", "-dn"]
 		result += encoding
         if format.supportsFastStart { result += ["-movflags", "+faststart"] }
@@ -118,7 +120,10 @@ struct FFmpegClipExporter {
             var result = ["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-tag:v", "hvc1"]
             if hasAudio { result += ["-c:a", "aac", "-b:a", "320k"] }
             return result
-        case .proRes422LT, .proRes422, .proRes422HQ:
+		case .proRes4444:
+			return ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16"]
+				+ (hasAudio ? ["-c:a", "pcm_s24le"] : [])
+		case .proRes422LT, .proRes422, .proRes422HQ:
             let profile = format == .proRes422LT ? "1" : format == .proRes422 ? "2" : "3"
             var result = ["-c:v", "prores_ks", "-profile:v", profile, "-pix_fmt", "yuv422p10le"]
             if hasAudio { result += ["-c:a", "pcm_s24le"] }
@@ -167,6 +172,7 @@ struct FFmpegClipExporter {
         to outputURL: URL,
         audioMode: ExportAudioMode = .preserveSpatial,
 		settings: AudioExportSettings = .automatic,
+		video: VideoExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
         if format.isAudioOnly && !hasAudio {
@@ -174,22 +180,33 @@ struct FFmpegClipExporter {
         }
         if try await SpatialAudioPlan.detect(in: AVURLAsset(url: sourceURL)) {
             try await ClipExporter.export(asset: AVURLAsset(url: sourceURL), sourceRanges: sourceRanges,
-				sourceContentType: nil, format: format, to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, progress: progress)
+				sourceContentType: nil, format: format, to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, video: video, progress: progress)
             return
         }
-        var compactBitRate: Int?
+		var videoBitRate: Int?
+		var videoFilters: [String] = []
 		let report = try await FFmpegMediaProbe.inspect(url: sourceURL)
 		if !format.isAudioOnly {
-            if format == .compactMP4 {
-                guard let video = report.videoStream, let width = video.width, let height = video.height,
-                      width > 0, height > 0 else {
-                    throw ExportFailure.unreadable
-                }
-                compactBitRate = ExportFormat.compactVideoBitRate(width: Double(width), height: Double(height), frameRate: report.frameRate ?? 30)
-            }
+			if video != .automatic || format == .compactMP4 {
+				guard let source = report.videoStream?.displaySize else { throw ExportFailure.unreadable }
+				let size = video.size(source)
+				let rate = video.fps > 0 ? video.fps : (report.frameRate ?? 30)
+				if video != .automatic && !VideoExportCapabilities.supports(format, size: size, fps: rate) {
+					throw ExportFailure.videoConfiguration
+				}
+				if format == .proRes4444 && !video.transparency && report.hasAlpha {
+					videoFilters += ["format=gbrap16le", "premultiply=inplace=1", "format=gbrp16le"]
+				}
+				if video.resolution > 0 { videoFilters += ["scale=\(Int(size.width)):\(Int(size.height)):flags=lanczos", "setsar=1"] }
+				if video.fps > 0 {
+					let interval = VideoExportSettings.interval(video.fps)
+					videoFilters.append("fps=\(interval.timescale)/\(interval.value)")
+				}
+				videoBitRate = video.target(format, size: size, rate: rate)
+			}
             if report.isHDR {
                 try await ClipExporter.export(asset: AVURLAsset(url: sourceURL), sourceRanges: sourceRanges,
-					sourceContentType: nil, format: format, to: outputURL, settings: settings, progress: progress)
+					sourceContentType: nil, format: format, to: outputURL, settings: settings, video: video, progress: progress)
                 return
             }
         }
@@ -216,9 +233,10 @@ struct FFmpegClipExporter {
 		var exportArguments = arguments(sourceURL: sourceURL, sourceRanges: sourceRanges,
             hasAudio: hasAudio, outputURL: temporaryURL, format: format,
 			audioIndex: report.editingAudioIndex, audioRate: Int(report.audioStream?.sampleRate ?? "") ?? 48000,
-			configuration: configuration, sourceChannels: channels, kbps: choice.kbps)
-        if let compactBitRate {
-            exportArguments.insert(contentsOf: ["-b:v", String(compactBitRate)], at: exportArguments.count - 1)
+			configuration: configuration, sourceChannels: channels, kbps: choice.kbps,
+			videoFilters: videoFilters, changeRate: video.fps > 0)
+		if let videoBitRate {
+			exportArguments.insert(contentsOf: ["-b:v", String(videoBitRate)], at: exportArguments.count - 1)
         }
         do {
             _ = try await FFmpegRunner.run(
@@ -234,7 +252,8 @@ struct FFmpegClipExporter {
         try Task.checkCancellation()
 
         try await ExportOutputValidator.validate(temporaryURL, duration: duration,
-			video: !format.isAudioOnly, audio: hasAudio || format.isAudioOnly, configuration: configuration, format: format)
+			video: !format.isAudioOnly, audio: hasAudio || format.isAudioOnly, configuration: configuration, format: format,
+			videoSettings: video, expectedSize: report.videoStream?.displaySize.map(video.size))
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         progress(1)
     }

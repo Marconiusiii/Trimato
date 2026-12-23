@@ -105,7 +105,8 @@ nonisolated enum ExportOutputValidator {
 	}
 
 	static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool, ends: Ends? = nil,
-		configuration: AudioProcessingFormat? = nil, format: ExportFormat? = nil) async throws {
+		configuration: AudioProcessingFormat? = nil, format: ExportFormat? = nil,
+		videoSettings: VideoExportSettings = .automatic, expectedSize: CGSize? = nil) async throws {
         try Task.checkCancellation()
 		let report: FFmpegMediaProbe.Report
 		do {
@@ -125,6 +126,24 @@ nonisolated enum ExportOutputValidator {
 			log.event("Output video start=\(start(report.videoStream)) audio start=\(start(report.audioStream)) rate=\(Int(report.audioStream?.sampleRate ?? "") ?? 0) channels=\(report.audioStream?.channels ?? 0)")
 		}
 		try verify(report, duration: duration, video: video, audio: audio, ends: ends)
+		if video, let format, videoSettings != .automatic || format == .proRes4444 {
+			guard let stream = report.videoStream else { throw ExportFailure.missingPicture }
+			let codec = format.isHEVC ? "hevc" : (format.isProRes ? "prores" : "h264")
+			guard stream.codecName == codec else { throw ExportFailure.videoConfiguration }
+			if format == .proRes4444 {
+				guard stream.codecTag == "ap4h", !videoSettings.transparency || report.hasAlpha else {
+					throw ExportFailure.videoConfiguration
+				}
+			}
+			if videoSettings.resolution > 0, let expectedSize, stream.displaySize != expectedSize {
+				throw ExportFailure.videoConfiguration
+			}
+			if videoSettings.fps > 0 {
+				guard let actual = report.frameRate, abs(actual - videoSettings.fps) <= max(0.01, 1.1 / duration)
+					else { throw ExportFailure.videoConfiguration }
+			}
+			ExportReport.current?.event("Verified video \(stream.width ?? 0)x\(stream.height ?? 0) fps=\(report.frameRate ?? 0) bps=\(stream.bitRate ?? "unknown")")
+		}
 		if audio, let configuration, let format {
 			let stream = report.audioStream
 			let codec: String = switch format {

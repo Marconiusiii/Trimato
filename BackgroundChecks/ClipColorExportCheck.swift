@@ -87,7 +87,27 @@ import Foundation
             timeRange: ProjectTimeRange(start: ProjectTime(seconds: 0.3), duration: ProjectTime(seconds: 0.6)),
             format: .compactMP4, to: projectOutput, audioMode: .highQualityStereo, progress: { _ in }, preserveHDR: true)
         try await verify(projectOutput, video: true, hdr: false, duration: 0.6)
-        print("PASS HDR project compact export with captions and selected range")
+		for format in [ExportFormat.h264MP4, .h264QuickTime, .hevcMovie, .proRes4444] {
+			for hdr in [true, false] where hdr || format.supportsHDR {
+				let url = directory.appendingPathComponent("project-\(format)-\(hdr).\(format.fileExtension)")
+				try await ProjectExporter.export(project: project, mediaURLs: [record.id: hdrSource],
+					timeRange: ProjectTimeRange(start: ProjectTime(seconds: 0.3), duration: ProjectTime(seconds: 0.6)),
+					format: format, to: url, audioMode: .highQualityStereo,
+					video: .init(resolution: 480, fps: 30, preserveHDR: hdr), progress: { _ in }, preserveHDR: !hdr)
+				try await verify(url, video: true, hdr: hdr && format.supportsHDR, duration: 0.6)
+				let report = try await FFmpegMediaProbe.inspect(url: url)
+				precondition(report.videoStream?.height == 480)
+				print("PASS project", format, "HDR", report.isHDR)
+			}
+		}
+		for format in [ExportFormat.h264MP4, .h264QuickTime] {
+			let url = directory.appendingPathComponent("default-\(format).\(format.fileExtension)")
+			try await ProjectExporter.export(project: project, mediaURLs: [record.id: hdrSource],
+				timeRange: ProjectTimeRange(start: ProjectTime(seconds: 0.3), duration: ProjectTime(seconds: 0.6)),
+				format: format, to: url, audioMode: .highQualityStereo, progress: { _ in }, preserveHDR: true)
+			try await verify(url, video: true, hdr: false, duration: 0.6)
+		}
+		print("PASS HDR project compact export with captions and selected range")
         UserDefaults.standard.setVolatileDomain([AppPreferenceKey.preserveHDR: false], forName: UserDefaults.argumentDomain)
         let standardOutput = directory.appendingPathComponent("hdr-setting-off.mp4")
         try await ClipExporter.export(asset: AVURLAsset(url: directory.appendingPathComponent("hlg.mov")), sourceRanges: ranges,

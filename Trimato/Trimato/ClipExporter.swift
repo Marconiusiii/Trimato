@@ -87,6 +87,7 @@ struct ClipExporter {
         to outputURL: URL,
         preserveSpatialAudio: Bool = true,
 		settings: AudioExportSettings = .automatic,
+		video: VideoExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
         if let source = asset as? AVURLAsset {
@@ -101,7 +102,7 @@ struct ClipExporter {
                 let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 try await export(asset: asset, sourceRanges: sourceRanges, sourceContentType: sourceContentType,
-                    format: format, to: temporary, preserveSpatialAudio: false, progress: { progress($0 * 0.9) })
+					format: format, to: temporary, preserveSpatialAudio: false, video: video, progress: { progress($0 * 0.9) })
                 try await spatial.export(video: AVURLAsset(url: temporary), to: outputURL, progress: { progress(0.9 + $0 * 0.1) })
             }
             return
@@ -139,19 +140,19 @@ struct ClipExporter {
         // Convert to standard video when the chosen format cannot carry HDR.
         let colorPolicy = try await VideoColorPolicy.resolve(
             asset: composition,
-            preserveHDR: AppPreferences.preserveHDR() && format.supportsHDR
+			preserveHDR: (video.preserveHDR ?? AppPreferences.preserveHDR()) && format.supportsHDR
         )
         try colorPolicy.validate(format: format)
         let exportRange = CMTimeRange(start: .zero, duration: sourceRanges.reduce(.zero) { $0 + $1.duration })
         let videoComposition = try await VideoColorPolicy.composition(for: composition, policy: colorPolicy)
-		if settings.applicable(to: format) != .automatic || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+		if video != .automatic || settings.applicable(to: format) != .automatic || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: composition,
                 videoComposition: videoComposition,
                 audioMix: nil,
                 timeRange: exportRange,
-                format: format,
-				to: outputURL, settings: settings,
+				format: format,
+				to: outputURL, settings: settings, video: video,
                 progress: progress
             )
             return

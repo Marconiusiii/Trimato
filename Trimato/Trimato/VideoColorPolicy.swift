@@ -51,7 +51,24 @@ nonisolated enum VideoColorPolicy: String, Sendable {
 
     static func composition(for asset: AVAsset, policy: Self) async throws -> AVMutableVideoComposition {
         let composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: asset)
-        policy.apply(to: composition)
+		// A rotation matrix can put the displayed picture at a negative
+		// origin. Normalize it before choosing the output dimensions.
+		let tracks = try await asset.loadTracks(withMediaType: .video)
+		if tracks.count == 1, let track = tracks.first {
+			let transform = try await track.load(.preferredTransform)
+			if !transform.isIdentity {
+				let size = try await track.load(.naturalSize)
+				let bounds = CGRect(origin: .zero, size: size).applying(transform)
+				let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+				layer.setTransform(transform.concatenating(CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY)), at: .zero)
+				let instruction = AVMutableVideoCompositionInstruction()
+				instruction.timeRange = CMTimeRange(start: .zero, duration: try await asset.load(.duration))
+				instruction.layerInstructions = [layer]
+				composition.renderSize = bounds.size
+				composition.instructions = [instruction]
+			}
+		}
+		policy.apply(to: composition)
         return composition
     }
 }

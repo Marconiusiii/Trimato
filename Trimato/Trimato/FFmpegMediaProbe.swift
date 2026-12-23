@@ -74,12 +74,20 @@ nonisolated struct FFmpegMediaProbe {
             let channels: Int?
             let channelLayout: String?
 
-            struct SideData: Decodable, Equatable {
+			var displaySize: CGSize? {
+				guard let width, let height, width > 0, height > 0 else { return nil }
+				let turns = sideData?.compactMap(\.rotation).first ?? 0
+				return turns % 180 == 0 ? CGSize(width: width, height: height) : CGSize(width: height, height: width)
+			}
+
+			struct SideData: Decodable, Equatable {
+				var rotation: Int?
                 let type: String?
                 let dolbyVisionProfile: Int?
                 enum CodingKeys: String, CodingKey {
                     case type = "side_data_type"
-                    case dolbyVisionProfile = "dv_profile"
+					case rotation
+					case dolbyVisionProfile = "dv_profile"
                 }
             }
 

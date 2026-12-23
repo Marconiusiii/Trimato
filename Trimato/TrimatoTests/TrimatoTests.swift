@@ -492,6 +492,8 @@ struct TrimatoTests {
         #expect(containsPair("-profile:v", "1", in: arguments(for: .proRes422LT)))
         #expect(containsPair("-profile:v", "2", in: arguments(for: .proRes422)))
         #expect(containsPair("-profile:v", "3", in: arguments(for: .proRes422HQ)))
+		#expect(containsPair("-profile:v", "4", in: arguments(for: .proRes4444)))
+		#expect(containsPair("-pix_fmt", "yuva444p10le", in: arguments(for: .proRes4444)))
         #expect(arguments(for: .m4aAppleLossless).contains("alac"))
         #expect(arguments(for: .flac).contains("flac"))
         #expect(arguments(for: .wav).contains("pcm_s16le"))

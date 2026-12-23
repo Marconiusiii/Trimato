@@ -49,6 +49,7 @@ enum ProjectExporter {
         to outputURL: URL,
 		audioMode: ExportAudioMode = .preserveSpatial,
 		settings: AudioExportSettings = .automatic,
+		video: VideoExportSettings = .automatic,
 		onRetry: (@MainActor @Sendable () -> Void)? = nil,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveHDR: Bool = AppPreferences.preserveHDR(),
@@ -57,9 +58,9 @@ enum ProjectExporter {
 	) async throws {
 		do {
 			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
-				format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), progress: progress,
+				format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
 				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit)
-		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized && settings == .automatic {
+		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized && settings == .automatic && video == .automatic {
 			try Task.checkCancellation()
 			// Rebuild from the originals so the audio processors and video
 			// compositor start cleanly after requesting cancellation.
@@ -68,7 +69,7 @@ enum ProjectExporter {
 			onRetry?()
 			do {
 				try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
-					format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), progress: progress,
+					format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
 					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit)
 				ExportReport.current?.event("Broad compatibility MP4 retry completed")
 			} catch ExportFailure.stalled {
@@ -80,7 +81,7 @@ enum ProjectExporter {
 
 	private static func exportAttempt(
 		project: TrimatoProject, mediaURLs: [UUID: URL], timeRange: ProjectTimeRange?,
-		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode, settings: AudioExportSettings,
+		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode, settings: AudioExportSettings, video: VideoExportSettings,
 		progress: @escaping @MainActor @Sendable (Double) -> Void,
 		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration
 	) async throws {
@@ -92,7 +93,7 @@ enum ProjectExporter {
             mediaURLs: mediaURLs,
             purpose: .finalExport,
 			progress: { [report = ExportReport.current] value in report?.preparation(value) },
-            preserveHDR: preserveHDR && format != .compactMP4,
+			preserveHDR: (video.preserveHDR ?? preserveHDR) && (format.isAudioOnly || format.supportsHDR),
             audioMode: audioMode
         )
 		if settings != .automatic {
@@ -114,7 +115,7 @@ enum ProjectExporter {
 			defer { withExtendedLifetime(picture) {} }
             let policy: VideoColorPolicy = result.videoComposition?.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG ? .hlg : .sdr
             try policy.validate(format: format)
-            if format == .h264QuickTime {
+			if format == .h264QuickTime && video == .automatic {
                 guard let session = AVAssetExportSession(asset: result.composition, presetName: AVAssetExportPresetHighestQuality) else {
                     throw ExportError.incompatibleFormat(format.title)
                 }
@@ -126,7 +127,7 @@ enum ProjectExporter {
 				try await monitoredExport(session, to: temporary, as: .mov, limit: nativeStallLimit, keeping: [inputs, picture])
             } else {
                 try await CustomMovieExporter.export(asset: result.composition, videoComposition: result.videoComposition,
-                    audioMix: nil, timeRange: fullRange, format: format, to: temporary, progress: { progress($0 * 0.9) })
+					audioMix: nil, timeRange: fullRange, format: format, to: temporary, video: video, progress: { progress($0 * 0.9) })
             }
             try Task.checkCancellation()
 			ExportReport.current?.stage("Attaching spatial audio")
@@ -156,14 +157,14 @@ enum ProjectExporter {
             throw ExportError.incompatibleFormat(format.title)
         }
 
-		if settings != .automatic || (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+		if video != .automatic || settings != .automatic || (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: result.composition,
                 videoComposition: result.videoComposition,
                 audioMix: result.audioMix,
-                timeRange: exportRange,
-                format: format,
-				to: outputURL, settings: settings,
+				timeRange: exportRange,
+				format: format,
+				to: outputURL, settings: settings, video: video,
                 progress: progress
             )
             return
@@ -371,6 +372,7 @@ nonisolated enum CustomMovieExporter {
         format: ExportFormat,
         to outputURL: URL,
 		settings: AudioExportSettings = .automatic,
+		video: VideoExportSettings = .automatic,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveAlpha: Bool = false
     ) async throws {
@@ -381,6 +383,7 @@ nonisolated enum CustomMovieExporter {
         case .hevcMP4, .hevcMovie: videoCodec = .hevc
         case .proRes422LT: videoCodec = .proRes422LT
         case .proRes422HQ: videoCodec = .proRes422HQ
+		case .proRes4444: videoCodec = .proRes4444
         default: throw ProjectExporter.ExportError.incompatibleFormat(format.title)
         }
 
@@ -394,14 +397,21 @@ nonisolated enum CustomMovieExporter {
         let colorPolicy: VideoColorPolicy = videoComposition.map {
             $0.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG ? .hlg : .sdr
         } ?? sourcePolicy
-        let effectiveComposition: AVVideoComposition
-        if let videoComposition { effectiveComposition = videoComposition }
-        else { effectiveComposition = try await VideoColorPolicy.composition(for: asset, policy: colorPolicy) }
+		let base: AVVideoComposition
+		if let videoComposition { base = videoComposition }
+		else { base = try await VideoColorPolicy.composition(for: asset, policy: colorPolicy) }
+		let effectiveComposition = try video.composition(base, format: format, policy: colorPolicy)
         let assetDuration = try await asset.load(.duration)
         let exportRange = timeRange ?? CMTimeRange(start: .zero, duration: assetDuration)
         try await ProjectExporter.validateVideoExport(asset: asset, composition: effectiveComposition, range: exportRange)
         let audioTracks = try await AudioProcessingFormat.exportTracks(in: asset)
-        let renderSize = effectiveComposition.renderSize
+		let renderSize = video.size(effectiveComposition.renderSize)
+		let outputRate = 1 / effectiveComposition.frameDuration.seconds
+		if video != .automatic && !VideoExportCapabilities.supports(format, size: renderSize, fps: outputRate) {
+			throw ExportFailure.videoConfiguration
+		}
+		let targetRate = video.target(format, size: renderSize, rate: outputRate)
+		ExportReport.current?.event("Output fps=\(outputRate) video bps=\(targetRate ?? 0) transparency=\(format == .proRes4444 && video.transparency)")
 		ExportReport.current?.event("AVAssetWriter video=\(videoCodec.rawValue) dimensions=\(renderSize) audio tracks=\(audioTracks.count)")
 
         let fileManager = FileManager.default
@@ -474,11 +484,12 @@ nonisolated enum CustomMovieExporter {
             AVVideoWidthKey: max(Int(renderSize.width.rounded()), 1),
             AVVideoHeightKey: max(Int(renderSize.height.rounded()), 1),
         ]
-        if videoCodec == .hevc {
+		if video.resolution != 0 { videoSettings[AVVideoScalingModeKey] = AVVideoScalingModeResize }
+		if videoCodec == .hevc {
             let frameRate = 1 / effectiveComposition.frameDuration.seconds
             videoSettings[AVVideoCompressionPropertiesKey] = [
                 AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel,
-                AVVideoAverageBitRateKey: max(Int(renderSize.width * renderSize.height * frameRate * 0.2), 1_000_000),
+				AVVideoAverageBitRateKey: targetRate ?? 1_000_000,
                 AVVideoExpectedSourceFrameRateKey: frameRate,
                 kVTCompressionPropertyKey_HDRMetadataInsertionMode as String: kVTHDRMetadataInsertionMode_Auto,
                 kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String: false,
@@ -488,14 +499,14 @@ nonisolated enum CustomMovieExporter {
             let frameRate = 1 / effectiveComposition.frameDuration.seconds
             videoSettings[AVVideoCompressionPropertiesKey] = [
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoAverageBitRateKey: format == .compactMP4
-                    ? ExportFormat.compactVideoBitRate(width: renderSize.width, height: renderSize.height, frameRate: frameRate)
-                    : max(Int(renderSize.width * renderSize.height * frameRate * 0.2), 1_000_000),
+				AVVideoAverageBitRateKey: targetRate ?? 1_000_000,
                 AVVideoExpectedSourceFrameRateKey: frameRate,
             ] as [String: Any]
         }
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        guard writer.canAdd(videoInput) else {
+		guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else { throw ExportFailure.videoConfiguration }
+		let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+		if video.fps > 0 { videoInput.mediaTimeScale = 600000 }
+		guard writer.canAdd(videoInput) else {
             throw ProjectExporter.ExportError.incompatibleFormat(format.title)
         }
         writer.add(videoInput)
@@ -536,7 +547,8 @@ nonisolated enum CustomMovieExporter {
 		let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
 			samples: ExportSampleReader(reader: reader, output: videoOutput),
 			start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness,
-			frameDuration: effectiveComposition.frameDuration, restart: [.compactMP4, .h264MP4].contains(format) ? makeVideoReader : nil)
+			frameDuration: effectiveComposition.frameDuration, fixedCadence: video.fps > 0,
+			restart: video.fps == 0 && [.compactMP4, .h264MP4].contains(format) ? makeVideoReader : nil)
 		var audioDelivery: (@Sendable () async throws -> Void)?
 		if let audioInput, let audioOutput, let audioReader, let audioStop {
 			let audioPump = AssetSamplePump(reader: audioReader, writer: writer, input: audioInput,
@@ -558,7 +570,8 @@ nonisolated enum CustomMovieExporter {
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
 		let ends = videoCodec == .h264 ? try await ExportOutputValidator.Ends.expected(in: asset, range: exportRange) : nil
-		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends, configuration: custom == .automatic ? nil : audioFormat, format: format)
+		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends, configuration: custom == .automatic ? nil : audioFormat, format: format,
+			videoSettings: video, expectedSize: renderSize)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)

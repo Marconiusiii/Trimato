@@ -40,12 +40,7 @@ struct AudioExportSettingsView: View {
 				}
 			}
 			advancedSettings
-			if let bytes = AudioExportSizeEstimator.bytes(context, settings, format) {
-				let lossless = format == .flac || format == .m4aAppleLossless
-				let label = lossless ? "Size before compression" : (format.isAudioOnly ? "Estimated file size" : "Estimated audio size")
-				let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
-				Text("\(label), \(size)")
-			}
+
 		}
 		.pickerStyle(.menu)
 	}

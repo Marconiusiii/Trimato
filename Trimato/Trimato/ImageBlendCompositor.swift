@@ -2,7 +2,8 @@ import AVFoundation
 import CoreImage
 
 nonisolated final class ImageBlendInstruction: AVMutableVideoCompositionInstruction, @unchecked Sendable {
-    var outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+	var straightAlphaSource = false
+	var outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     var blends: [CMPersistentTrackID: [(CMTimeRange, ImageAppearance.Blend)]] = [:]
     static func wrapping(_ source: AVVideoCompositionInstruction,
                          blends: [CMPersistentTrackID: [(CMTimeRange, ImageAppearance.Blend)]]) -> ImageBlendInstruction {
@@ -39,7 +40,10 @@ nonisolated final class ImageBlendCompositor: NSObject, AVVideoCompositing, @unc
                     guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { continue }
                     // Native composition interprets the generated ProRes pixels as
                     // premultiplied alpha. Undo Core Image's extra multiplication.
-                    var frame = CIImage(cvPixelBuffer: buffer).unpremultiplyingAlpha()
+					var frame = CIImage(cvPixelBuffer: buffer)
+					if (instruction as? ImageBlendInstruction)?.straightAlphaSource != true {
+						frame = frame.unpremultiplyingAlpha()
+					}
                     var range = CMTimeRange.zero
                     var start = CGAffineTransform.identity, end = CGAffineTransform.identity
                     if layer.getTransformRamp(for: request.compositionTime, start: &start, end: &end, timeRange: &range) {

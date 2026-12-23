@@ -1184,6 +1184,18 @@ final class VideoPlayerViewModel: ObservableObject {
 		isPresentingExportPanel = true
 		Task { @MainActor [weak self] in
 			guard let self else { return }
+			var picture: VideoExportContext?
+			if mediaSource.hasVideo {
+				picture = await VideoExportContext.inspect(mediaSource.originalAsset, url: mediaSource.originalURL,
+					duration: sourceRanges.reduce(0) { $0 + $1.duration.seconds },
+					ffmpeg: mediaSource.mode != .nativePassthrough && !self.hasSpatialAudio)
+				picture?.preserveHDR = AppPreferences.preserveHDR()
+				picture?.spatialBitRate = await VideoExportContext.audioRate(mediaSource.originalAsset, rendered: false)
+				if sourceRanges.count == 1 {
+					picture?.estimateAsset = mediaSource.originalAsset
+					picture?.start = sourceRanges[0].start
+				}
+			}
 			var context: AudioExportContext?
 			let audioURL = mixedAudio == nil ? mediaSource.originalURL : originalURL
 			if mediaSource.hasAudio, var source = await AudioExportContext.inspect(audioURL) {
@@ -1191,14 +1203,7 @@ final class VideoPlayerViewModel: ObservableObject {
 					source = .init(sampleRate: source.sampleRate, channels: 2)
 				}
 				let ffmpeg = mediaSource.mode != .nativePassthrough && mixedAudio == nil && !self.hasSpatialAudio
-				var hdr = false
-				if mediaSource.hasVideo {
-					if ffmpeg {
-						hdr = (try? await FFmpegMediaProbe.inspect(url: mediaSource.originalURL).isHDR) == true
-					} else if AppPreferences.preserveHDR() {
-						hdr = (try? await VideoColorPolicy.resolve(asset: mediaSource.originalAsset, preserveHDR: true)) == .hlg
-					}
-				}
+				let hdr = picture?.hdr == true
 				context = AudioExportContext(duration: mixedAudio?.range.duration.seconds ?? sourceRanges.reduce(0) { $0 + $1.duration.seconds },
 					source: source, ffmpeg: ffmpeg, mixed: mixedAudio != nil,
 					hdr: hdr && AppPreferences.preserveHDR(), nativeVideo: ffmpeg && hdr)
@@ -1210,7 +1215,7 @@ final class VideoPlayerViewModel: ObservableObject {
 			let savePanel = ExportSavePanel(title: "Export Clip", baseName: baseName, formats: formats,
 				offersAudioChoice: self.hasSpatialAudio && mixedAudio == nil,
 				originalExtension: mediaSource.originalURL.pathExtension,
-				originalContentType: mediaSource.contentType, audioContext: context)
+				originalContentType: mediaSource.contentType, audioContext: context, videoContext: picture)
             let selection = await savePanel.selection(parentWindow: parentWindow)
             self.isPresentingExportPanel = false
             guard let selection else { return }
@@ -1218,7 +1223,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 mediaSource: mediaSource,
                 sourceRanges: sourceRanges,
                 format: selection.format,
-				outputURL: selection.url, audioMode: selection.audioMode, settings: selection.settings, mixedAudio: mixedAudio, returnWindow: parentWindow
+				outputURL: selection.url, audioMode: selection.audioMode, settings: selection.settings, video: selection.video, mixedAudio: mixedAudio, returnWindow: parentWindow
             )
         }
     }
@@ -1263,7 +1268,7 @@ final class VideoPlayerViewModel: ObservableObject {
         format: ExportFormat,
         outputURL: URL,
         audioMode: ExportAudioMode,
-		settings: AudioExportSettings,
+		settings: AudioExportSettings, video: VideoExportSettings,
 		mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?,
 		returnWindow: NSWindow
     ) {
@@ -1284,13 +1289,13 @@ final class VideoPlayerViewModel: ObservableObject {
                 try await ClipExporter.export(
                     asset: mediaSource.originalAsset, sourceRanges: sourceRanges,
                     sourceContentType: mediaSource.contentType, format: format,
-					to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, progress: progress
+					to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, video: video, progress: progress
                 )
             case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
                 try await FFmpegClipExporter.export(
                     sourceURL: mediaSource.originalURL, sourceRanges: sourceRanges,
                     hasAudio: mediaSource.hasAudio, format: format,
-					to: outputURL, audioMode: audioMode, settings: settings, progress: progress
+					to: outputURL, audioMode: audioMode, settings: settings, video: video, progress: progress
                 )
             }
         }

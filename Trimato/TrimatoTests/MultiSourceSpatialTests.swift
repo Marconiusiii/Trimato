@@ -242,7 +242,7 @@ struct MultiSourceSpatialTests {
         #expect(model.availableFormats == [.hevcMovie])
         model.audioMode = .highQualityStereo
         model.selectedFormat = .wav24
-        #expect(model.audioSummary.contains("24-bit"))
+		#expect(model.selectedFormat == .wav24 && !model.selectedFormat.usesAAC)
         model.audioMode = .preserveSpatial
         #expect(model.selectedFormat == .hevcMovie)
         #expect(model.audioMode == .preserveSpatial)

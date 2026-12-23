@@ -33,23 +33,55 @@
 <p>Burn Captions into Video places captions in the picture. Sidecar options save a caption file beside the media with a matching filename. Include captions starts off for ordinary exports.</p>
 <p>When Export complete appears, open the saved media at the chosen location. A completion sound plays when enabled in Settings &gt; General. macOS sends a notification with the filename when export notifications are allowed.</p>
 <h2>Choose a video format</h2>
+<p>Sending a movie to friends? Choose MP4 for broad compatibility (H.264). Keeping a high-quality copy of your finished film? Try ProRes, standard quality (422). You can make a smaller copy to share later.</p>
+<p>MP4 and QuickTime Movie describe the file that holds the picture and sound. H.264, HEVC, and ProRes describe how the picture is stored. Choosing QuickTime instead of MP4 alone won’t improve the picture.</p>
+<table>
+<caption>Which format should I choose?</caption>
+<thead><tr><th scope="col">Format</th><th scope="col">When to choose it</th></tr></thead>
+<tbody>
+	<tr><th scope="row">MP4 for broad compatibility (H.264)</th><td>Sharing a movie with people using different devices.</td></tr>
+	<tr><th scope="row">MP4 for smaller files (H.264)</th><td>Sharing a class or a long recording. Default uses stronger compression while keeping the picture dimensions.</td></tr>
+	<tr><th scope="row">MP4 for efficient compression (HEVC)</th><td>Keeping detail with a smaller download on devices that support HEVC. Also works for HDR.</td></tr>
+	<tr><th scope="row">QuickTime Movie (H.264)</th><td>Delivering a standard-range movie when someone requests a MOV file.</td></tr>
+	<tr><th scope="row">QuickTime Movie (HEVC)</th><td>Watching HDR recordings on compatible devices or keeping supported spatial sound.</td></tr>
+	<tr><th scope="row">ProRes, smaller files (422 LT)</th><td>Saving a master copy when storage space matters.</td></tr>
+	<tr><th scope="row">ProRes, standard quality (422)</th><td>Keeping a high-quality finished master or handing a movie to another editor.</td></tr>
+	<tr><th scope="row">ProRes, high quality (422 HQ)</th><td>Keeping fine detail through further editing when large files are acceptable.</td></tr>
+	<tr><th scope="row">ProRes with transparency (4444)</th><td>Saving graphics, titles, or a finished composite with transparent areas.</td></tr>
+</tbody>
+</table>
+<p>For an unchanged section of a supported standalone clip, choose Same as original. This keeps the original encoding and skips conversion settings.</p>
+<h3>Pick a video quality</h3>
+<p>Choose Video quality for H.264 or HEVC. Default uses Trimato’s usual settings. Automatic means the encoder chooses the rate. A rate in Mbps tells you how much space each second of picture is expected to use. Higher values usually keep more detail and increase file size.</p>
 <ul>
-<li>MP4 for broad compatibility (H.264) suits a wide range of players.</li>
-<li>MP4 for smaller files (H.264) uses stronger compression and converts HDR to standard video automatically. For spatial recordings, choose High-quality Stereo.</li>
-<li>HEVC compresses video efficiently for compatible players.</li>
-<li>ProRes provides larger files suited to further editing.</li>
+	<li>Smallest file uses the least space. Try it for a quick review copy.</li>
+	<li>Smaller file gives a little more detail for a long talk or meeting.</li>
+	<li>Balanced is a good starting point for an interview or a video podcast.</li>
+	<li>High works well for family videos, performances, and online sharing.</li>
+	<li>Very high gives more room to fast movement and busy scenes.</li>
+	<li>Maximum uses the highest preset for this picture size and frame rate. It can’t recover detail already lost in the recording.</li>
+	<li>Custom lets you choose a specific Video bitRate in Video settings. Use this when a service gives you a target in Mbps.</li>
 </ul>
-<p>Video exports use the project’s dimensions and frame rate. Fit scales each complete source proportionally into that frame, filling unused space with black. Frame-rate conversion keeps clip speed and audio duration.</p>
-<p>Set the project format in File &gt; Project Settings. A 4K source in a 1080p project exports at 1080p; a 120 fps source in a 30 fps project exports at 30 fps.</p>
-<h2 id="hdr">Preserve HDR or export standard video</h2>
-<p>HDR retains a recording’s extended brightness and color. To export HDR:</p>
+<p>Try a short section with movement or small text. Compare its size and clarity before exporting the entire project. ProRes quality is set by the format you choose, so there’s no separate Video quality or Video bitRate picker.</p>
+<h3>Choose the picture size and frame rate</h3>
+<p>Expand Video settings. Choose Match project to keep your project’s picture size and frame rate, or Match source for a standalone clip. The choices apply to this export only.</p>
+<p>Resolution lists the actual width and height in pixels. Choose 4K for a detailed master, 1440p for a step down from 4K, 1080p for general viewing, 720p for a smaller workshop recording, or 480p for a small preview. Reducing the dimensions can make small text harder to read.</p>
+<p>Trimato keeps the shape of your picture. At 1080p, landscape video can be 1920 by 1080, portrait video 1080 by 1920, a square 1080 by 1080, and a 4 by 5 portrait 1080 by 1350. Exporting a portrait project keeps it upright without adding side bars. If a portrait clip already has bars in a landscape project, the bars remain part of that layout.</p>
+<p>Frame rate is the number of pictures shown each second, called fps. Match the original rate unless you need a specific one. For example, keep 29.97 fps if that’s what a broadcaster requests. For high-speed recordings, 119.88, 120, and 240 fps are available with compatible settings. Try a smaller resolution if a rate is unavailable.</p>
+<p>Changing the export frame rate keeps the same running time and sound. Ten seconds recorded at 120 fps still lasts ten seconds when exported at 30 fps. This does not create slow motion. Increasing the frame rate can repeat frames without adding new motion.</p>
+<h3>Save a movie with transparency</h3>
 <ol>
-<li>Turn on Preserve HDR in Settings &gt; Video.</li>
-<li>Choose a compatible HEVC or ProRes format in Export.</li>
+	<li>Leave the areas you want to see through uncovered. An opaque background or a video on a lower track will fill them.</li>
+	<li>Choose ProRes with transparency (4444). Expand Video settings and turn on Preserve transparency.</li>
+	<li>Export the movie. Place it above another video to show that video through the transparent areas.</li>
 </ol>
-<p>HEVC HDR exports use 10-bit video with Dolby Vision metadata. ProRes retains HLG HDR. Supported HDR output includes video filters, transitions, and burned-in captions.</p>
-<p>For standard dynamic range, or SDR, turn Preserve HDR off. MP4 for smaller files (H.264) converts automatically for both projects and clips. Other H.264 exports from a standalone Cutting Board also convert automatically.</p>
-<p>Same as original keeps the source format for supported standalone clips. Picture quality also depends on source quality, filters, project dimensions, and the chosen codec.</p>
+<p>Turn off Preserve transparency to fill those areas with black. A player may display empty areas as black even when the file contains transparency.</p>
+<h3>Check the estimated file size</h3>
+<p>Estimated file size includes the picture and sound for the selected range. For web video, it refers to the movie itself. Separate captions, chapter files, and the poster image are extra. The actual size depends on how much detail and movement the movie contains. ProRes estimates in particular can be larger than the finished file.</p>
+<p>For a smaller workshop download, try 720p, Balanced, and Speech, standard. For a video podcast, try 1080p, Balanced, and Podcast. For an HDR family movie, try QuickTime Movie (HEVC), Match project, and High. For a finished film master, try ProRes 422 with the original picture size and frame rate.</p>
+<h2 id="hdr">Preserve HDR or export standard video</h2>
+<p>HDR keeps a wider range of brightness and color. If your video contains HDR, choose HEVC or ProRes and expand Video settings. Preserve HDR starts with your choice in Settings &gt; Video. Change it here for just this export.</p>
+<p>For standard video, turn off Preserve HDR or choose any H.264 format. Trimato automatically converts HDR to standard video for H.264, including web video. Same as original keeps the source format.</p>
 <h2 id="audio-quality">Choose audio quality</h2>
 <p>Sharing a workshop or interview? Try Speech, standard. An 89-minute recording takes about 43 MB. If the music or the position of voices matters, try Standard to keep the left and right sides separate.</p>
 <ol>
@@ -73,7 +105,7 @@
 	<tr><th scope="row">Maximum</th><td>The highest preset for compressed audio</td><td>320 kbps, stereo</td></tr>
 </tbody>
 </table>
-<p>The estimate uses the length of your selection. The finished size varies with the recording and the space used to store playback information. For H.264 and HEVC movies, including web video, Estimated audio size covers only the sound. The picture adds to the total. Some automatic video settings leave the size up to the encoder.</p>
+<p>The estimate uses the length of your selection. The finished size varies with the recording and the space used to store playback information. For movies, Estimated file size includes both picture and sound. Some automatic video settings leave the size up to the encoder.</p>
 <h3>Choose your own settings</h3>
 <p>Expand Audio settings to check the sound settings for a recording or a video, even with Default selected. Opening the group leaves your settings alone. Changing Channels, Sample rate, or bitRate for AAC switches Audio quality to Custom. Choose Default to return to the usual settings. For example, if a podcast host asks for 128 kbps stereo at 44,100 Hz, choose Stereo, then 44,100 Hz, then 128 kbps. Changing the channels or sample rate can change which bitrates are available, so check bitRate last.</p>
 <ul>
@@ -96,7 +128,7 @@
 <p>Preserve Spatial Audio uses compatible QuickTime movies with spatial channels and a stereo playback alternative. Supported volume changes, mute, fades, Cross Fade, and Fade Out/In retain spatial sound.</p>
 <p>Ordered cuts from one recording with unchanged audio keep the original encoding. Combining recordings or applying supported audio changes uses uncompressed audio and produces larger files.</p>
 <p>Choose High-quality Stereo for other audio effects, voice adjustments, pan, balance, width, channel routing, ducking, or mixing spatial and ordinary audio. Preview uses stereo for those adjustments.</p>
-<p>Trimato remembers the Audio choice. Review the finished export in the intended player and output device.</p>
+<p>When an edit combines incompatible recordings or uses unsupported effects, Preserve Spatial Audio is unavailable. Trimato remembers your Audio choice when both options are available. Review the finished export in the intended player and output device.</p>
 <h2>Export a standalone clip</h2>
 <ol>
 <li>Open a clip with Trim a Clip in the welcome window.</li>
@@ -119,7 +151,7 @@
 <ol>
 <li>Place the playhead on the poster frame, within the export range.</li>
 <li>Press Command-Shift-E or choose File &gt; Export Web Video.</li>
-<li>Review Poster frame and Include captions. Choose the caption language when including captions.</li>
+<li>Review Poster frame, Video quality, and Audio quality when available. Adjust Video settings or Audio settings, then review Include captions. Choose the caption language when including captions.</li>
 <li>Choose Continue, select a destination folder, then choose Export.</li>
 </ol>
 <p>The Web Video folder contains video.mp4, poster.png, embed.txt, and captions.vtt when captions are included. A numbered folder is created when an earlier export has the same name.</p>
