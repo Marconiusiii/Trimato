@@ -24,7 +24,8 @@ import AudioToolbox
         defer { try? FileManager.default.removeItem(at: directory) }
         let firstClip = TimelineElementSelection.clip(UUID())
         let secondClip = TimelineElementSelection.clip(UUID())
-        precondition(TimelineKeyAction.target(voiceOver: true, accessibilityFocus: firstClip, keyboardFocus: secondClip, editingText: true) == firstClip)
+		precondition(TimelineKeyAction.target(voiceOver: true, accessibilityFocus: firstClip, keyboardFocus: secondClip, editingText: true) == nil)
+		precondition(TimelineKeyAction.target(voiceOver: true, accessibilityFocus: firstClip, keyboardFocus: secondClip, editingText: false) == firstClip)
         precondition(TimelineKeyAction.target(voiceOver: true, accessibilityFocus: nil, keyboardFocus: secondClip, editingText: false) == nil)
         precondition(TimelineKeyAction.target(voiceOver: false, accessibilityFocus: firstClip, keyboardFocus: secondClip, editingText: false) == secondClip)
         var project = TrimatoProject(name: "Mixed microphone regression")
@@ -183,11 +184,13 @@ import AudioToolbox
     precondition(session.state == .recording && cues == 1 && backend.begins == 1)
     session.close()
     precondition(backend.stoppedAccepting && session.state == .finishing)
-    precondition(!AudioCaptureSession.suppressesAnnouncements)
+	// Keep recording quiet through asynchronous cleanup, as in the Settings close test.
+	precondition(AudioCaptureSession.suppressesAnnouncements)
     while session.state == .finishing && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(10))
     }
-    precondition(session.state == .idle && backend.finishes == 1)
+	precondition(session.state == .idle && backend.finishes == 1)
+	precondition(!AudioCaptureSession.suppressesAnnouncements)
     session.record(request: request)
     session.stop(playCue: false)
     try await Task.sleep(for: .milliseconds(200))

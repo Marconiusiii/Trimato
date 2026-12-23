@@ -37,12 +37,15 @@ nonisolated struct ProjectEditPoint: Equatable, Sendable {
 }
 
 private nonisolated enum ProjectPreviewPreparationError: LocalizedError {
-    case timedOut(String)
+	case timedOut(String)
+	case unavailable
 
     var errorDescription: String? {
         switch self {
-        case .timedOut(let operation):
-            "The transition render finished, but \(operation) did not complete in time. The project was not changed."
+		case .timedOut(let operation):
+			"Timed out while waiting for \(operation). Retry the preview."
+		case .unavailable:
+			"Trimato couldn’t prepare playback. Retry the preview."
         }
     }
 }
@@ -134,7 +137,55 @@ final class ProjectPlayerViewModel: ObservableObject {
     private var spatialPlaybackProject: TrimatoProject?
     private var spatialMediaURLs: [UUID: URL] = [:]
     private var spatialMixRebuildTask: Task<Void, Never>?
-    private var resumeAfterSpatialMix = false
+	private var resumeAfterSpatialMix = false
+
+	// Keep the native controls in place during an edit, but never send a
+	// transport command to the previous revision of the timeline.
+	private enum PendingPlayback {
+		case play, mixer, shuttle(Int), caption(ProjectTimeRange)
+	}
+	private var pendingPlayback: PendingPlayback?
+	private var pendingPosition: ProjectTime?
+	private var positionCompletion: ((Bool) -> Void)?
+	private var awaitingPreview: Bool { preparationRequestTask != nil || isPreparing }
+
+	private func queueToggle(_ action: PendingPlayback) {
+		if pendingPlayback != nil || resumeAfterSpatialMix {
+			pendingPlayback = nil
+			resumeAfterSpatialMix = false
+		} else {
+			pendingPlayback = action
+		}
+	}
+
+	private func clearPreviewCommands() {
+		pendingPlayback = nil
+		resumeAfterSpatialMix = false
+		pendingPosition = nil
+		let completion = positionCompletion
+		positionCompletion = nil
+		completion?(false)
+	}
+
+	private func applyPreviewCommands() {
+		guard !awaitingPreview, !spatialMixBlocked else { return }
+		let action = pendingPlayback ?? (resumeAfterSpatialMix ? .play : nil)
+		pendingPlayback = nil
+		resumeAfterSpatialMix = false
+		let completion = positionCompletion
+		positionCompletion = nil
+		completion?(true)
+		guard canControlPlayback, !awaitingPreview else { return }
+		switch action {
+		case .play: togglePlayback()
+		case .mixer: toggleMixerPlayback()
+		case .shuttle(let index):
+			jklIndex = index
+			applyJKLRate()
+		case .caption(let range): playCaptionRange(range)
+		case nil: break
+		}
+	}
 
     private func spatialMixMatches(_ project: TrimatoProject) -> Bool {
         guard let previous = spatialPlaybackProject, previous.masterVolumeDB == project.masterVolumeDB else { return false }
@@ -152,7 +203,10 @@ final class ProjectPlayerViewModel: ObservableObject {
         let nextSolo = solo ?? soloTrackIDs
         guard refreshEnvelopes || latestMixProject != project || nextSolo != soloTrackIDs else { return }
         latestMixProject = project
-        soloTrackIDs = nextSolo
+		soloTrackIDs = nextSolo
+		// Apply live mix changes to the incoming item at installation, not
+		// to a superseded spatial item that could start a competing rebuild.
+		if preparationRequestTask != nil { return }
         let validSolo = soloTrackIDs.intersection(Set(project.tracks.filter { $0.kind == .audio }.map(\.id)))
         var listeningProject = project
         if !validSolo.isEmpty {
@@ -194,8 +248,7 @@ final class ProjectPlayerViewModel: ObservableObject {
                     spatialMixRebuildTask = nil
                     isPreparing = false
                     preparationProgress = nil
-                    if resumeAfterSpatialMix { player.play() }
-                    resumeAfterSpatialMix = false
+					applyPreviewCommands()
                 }
             } catch {
                 // Unsupported spatial effects still have a usable stereo preview;
@@ -379,7 +432,7 @@ final class ProjectPlayerViewModel: ObservableObject {
                 self.playbackRate = rate
                 if rate == 0, !self.isScrubbing, !self.isSteppingFrames {
                     if self.pendingInsertionPlayhead == nil, self.hasPreparedPlayerItem,
-					   !self.isPreparing {
+					   !self.awaitingPreview {
                         self.updateDisplayedTime(self.captionPlaybackSettlingTime ?? ProjectTime(self.player.currentTime()))
                     }
                     self.refreshAccessibilityValueForFocus()
@@ -390,7 +443,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             queue: .main
         ) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, !self.isPreparing, self.pendingInsertionPlayhead == nil else { return }
+				guard let self, !self.awaitingPreview, self.pendingInsertionPlayhead == nil else { return }
                 if let settlingTime = self.captionPlaybackSettlingTime {
                     self.updateDisplayedTime(settlingTime)
                     return
@@ -514,13 +567,20 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func cancelPreparation() {
-        let hadPendingSpatialMix = spatialMixRebuildTask != nil
+		clearPreviewCommands()
+		let hadPendingSpatialMix = spatialMixRebuildTask != nil
+		let hadPendingRequest = preparationRequestTask != nil
         spatialMixRebuildTask?.cancel()
         spatialMixRebuildTask = nil
         resumeAfterSpatialMix = false
         preparationRequestTask?.cancel()
-        preparationRequestTask = nil
-        guard isPreparing else {
+		preparationRequestTask = nil
+		if hadPendingRequest {
+			hasPreparedPlayerItem = false
+			isPreparing = false
+			preparationWasCancelled = true
+		}
+		guard isPreparing else {
             isInitialPreparationPending = false
             preparationProgress = nil
             return
@@ -565,7 +625,14 @@ final class ProjectPlayerViewModel: ObservableObject {
         initialTime: ProjectTime = .zero
     ) {
         preparationRequestTask?.cancel()
-        preparationRequestTask = Task { @MainActor [weak self] in
+		latestMixProject = project
+		buildTask?.cancel()
+		buildTask = nil
+		spatialMixRebuildTask?.cancel()
+		spatialMixRebuildTask = nil
+		preparationID = nil
+		player.pause()
+		preparationRequestTask = Task { @MainActor [weak self] in
             // SwiftUI tasks begin synchronously. Suspend before publishing any
             // preparation state so this never changes the view during its update.
             await Task.yield()
@@ -587,7 +654,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     ) {
         preparationRequestTask?.cancel()
         preparationRequestTask = nil
-        playbackPreviewRange = previewRange
+		latestMixProject = project
+		playbackPreviewRange = previewRange
         startPreparation(project: project, mediaURLs: mediaURLs, initialTime: initialTime)
     }
 
@@ -613,18 +681,19 @@ final class ProjectPlayerViewModel: ObservableObject {
         self.preparationID = preparationID
         player.pause()
         jklIndex = 0
-        arrowHolding = false
-        projectDuration = project.duration
+		if pendingPlayback == nil { arrowHolding = false }
+		projectDuration = project.duration
         videoEndTime = Self.videoEnd(in: project)
         projectFrameRate = max(project.format.frameRate ?? 30, 1)
         let boundedInitialTime = min(max(initialTime, .zero), projectDuration)
-        updateDisplayedTime(boundedInitialTime)
+		updateDisplayedTime(min(pendingPosition ?? boundedInitialTime, projectDuration))
 		if !pendingPlayheadConfirmations.isEmpty { playbackClock.preparationRevision += 1 }
         if let inMarker, inMarker > projectDuration { self.inMarker = nil }
         if let outMarker, outMarker > projectDuration { self.outMarker = nil }
         editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
         guard project.tracks.contains(where: { !$0.clips.isEmpty }) else {
-            player.replaceCurrentItem(with: nil)
+			clearPreviewCommands()
+			player.replaceCurrentItem(with: nil)
 			removeTemporaryMedia()
             hasSpatialAudio = false
             audioNotice = nil
@@ -664,10 +733,7 @@ final class ProjectPlayerViewModel: ObservableObject {
                     Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
                     return
                 }
-                let item = AVPlayerItem(asset: result.playbackAsset)
-                item.videoComposition = result.playbackVideoComposition
-                item.appliesPerFrameHDRDisplayMetadata = false
-                item.audioMix = result.audioMix
+				let item = Self.makeTransitionPreviewItem(from: result)
                 audioNotice = result.audioNotice
                 hasSpatialAudio = result.spatialAudio != nil
                 spatialPlaybackProject = project
@@ -683,19 +749,12 @@ final class ProjectPlayerViewModel: ObservableObject {
 				defer { Self.removeTemporaryMedia(at: previousTemporaryMediaURLs) }
                 updateCuttingBoardPlaybackBounds()
                 updateMix(project: latestMixProject ?? project, refreshEnvelopes: true)
-                await player.seek(
-                    to: boundedInitialTime.cmTime,
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
-                )
-                try Task.checkCancellation()
-                guard self.preparationID == preparationID else {
-                    Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
-                    return
-                }
-                hasPreparedPlayerItem = true
-                pendingInsertionPlayhead = nil
-                updateDisplayedTime(boundedInitialTime)
+				let position = try await positionPreview(item, at: boundedInitialTime,
+					duration: projectDuration, revision: preparationID)
+				guard self.preparationID == preparationID, !Task.isCancelled else { return }
+				hasPreparedPlayerItem = true
+				pendingInsertionPlayhead = nil
+				updateDisplayedTime(position)
                 preparationProgress = 1
                 isPreparing = spatialMixRebuildTask != nil
                 isInitialPreparationPending = false
@@ -703,14 +762,13 @@ final class ProjectPlayerViewModel: ObservableObject {
                     currentPreviewFailure = nil
                     presentedPreviewFailure = nil
                 }
-                if resumeAfterSpatialMix, !spatialMixBlocked {
-                    resumeAfterSpatialMix = false
-                    player.play()
-                }
+				applyPreviewCommands()
             } catch is CancellationError {
                 Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
                 if self.preparationID == preparationID {
-                    preparationWasCancelled = true
+					clearPreviewCommands()
+					hasPreparedPlayerItem = false
+					preparationWasCancelled = true
                     isPreparing = false
                     isInitialPreparationPending = false
                     preparationProgress = nil
@@ -718,6 +776,8 @@ final class ProjectPlayerViewModel: ObservableObject {
             } catch {
                 Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
                 if self.preparationID == preparationID {
+					clearPreviewCommands()
+					hasPreparedPlayerItem = false
                     // A cancelled worker may throw its own error instead of
                     // CancellationError. Respect cancellation before reporting it.
                     if Task.isCancelled {
@@ -729,7 +789,6 @@ final class ProjectPlayerViewModel: ObservableObject {
                     }
                     player.replaceCurrentItem(with: nil)
 					removeTemporaryMedia()
-                    hasPreparedPlayerItem = false
                     isPreparing = false
                     isInitialPreparationPending = false
                     preparationProgress = nil
@@ -758,7 +817,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     nonisolated static func previewFailureMessage(for error: Error) -> String {
-        if error is ProjectCompositionError {
+		if error is ProjectPreviewPreparationError { return error.localizedDescription }
+		if error is ProjectCompositionError {
             return error.localizedDescription
         }
         return "Trimato could not rebuild project playback. \(ProjectCompositionError.failureDetail(for: error))"
@@ -770,10 +830,13 @@ final class ProjectPlayerViewModel: ObservableObject {
         initialTime: ProjectTime,
         progress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws {
-        stopCaptionRangePlayback(preservingSettlingPosition: false)
-        buildTask?.cancel()
-        cancelFrameStepping()
-        let requestID = UUID()
+		preparationRequestTask?.cancel()
+		preparationRequestTask = nil
+		cancelMixerRestart()
+		stopCaptionRangePlayback(preservingSettlingPosition: false)
+		buildTask?.cancel()
+		cancelFrameStepping()
+		let requestID = UUID()
         preparationID = requestID
         player.pause()
         isPreparing = true
@@ -821,7 +884,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             stagingPlayer = stagedPlayer
             stagedPlayer.automaticallyWaitsToMinimizeStalling = false
             try await waitUntilReadyToPlay(stagedItem)
-            try await seekForTransitionPreview(
+			try await seekForPreview(
                 player: stagedPlayer,
                 to: boundedInitialTime.cmTime,
                 toleranceBefore: .zero,
@@ -849,14 +912,9 @@ final class ProjectPlayerViewModel: ObservableObject {
             // Reapplying the previous project's envelopes here removes those fades.
             updateMix(project: project, refreshEnvelopes: true)
             replacedPlayerItem = true
-            try await waitUntilReadyToPlay(committedItem)
-            progress(0.95)
-            try await seekForTransitionPreview(
-                player: player,
-                to: boundedInitialTime.cmTime,
-                toleranceBefore: .zero,
-                toleranceAfter: .zero
-            )
+			progress(0.95)
+			let position = try await positionPreview(committedItem, at: boundedInitialTime,
+				duration: duration, revision: requestID)
             try Task.checkCancellation()
             guard preparationID == requestID else { throw CancellationError() }
 
@@ -867,13 +925,14 @@ final class ProjectPlayerViewModel: ObservableObject {
             videoEndTime = Self.videoEnd(in: project)
             projectFrameRate = max(project.format.frameRate ?? 30, 1)
             editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
-            updateDisplayedTime(boundedInitialTime)
-            hasPreparedPlayerItem = true
-            isPreparing = false
-            progress(1)
+			updateDisplayedTime(position)
+			hasPreparedPlayerItem = true
+			isPreparing = false
+			applyPreviewCommands()
+			progress(1)
         } catch {
             stagingPlayer?.replaceCurrentItem(with: nil)
-            if replacedPlayerItem {
+			if replacedPlayerItem, preparationID == requestID {
                 player.replaceCurrentItem(with: previousPlayerItem)
                 mixProcessors = previousMixProcessors
                 mixBindings = previousMixBindings
@@ -885,7 +944,10 @@ final class ProjectPlayerViewModel: ObservableObject {
                 hasPreparedPlayerItem = previouslyHadPreparedPlayerItem
             }
             Self.removeTemporaryMedia(at: pendingTemporaryMediaURLs)
-            if preparationID == requestID { isPreparing = false }
+			if preparationID == requestID {
+				clearPreviewCommands()
+				isPreparing = false
+			}
             throw error
         }
     }
@@ -900,12 +962,31 @@ final class ProjectPlayerViewModel: ObservableObject {
         return item
     }
 
+	private func positionPreview(_ item: AVPlayerItem, at initial: ProjectTime,
+		duration: ProjectTime, revision: UUID) async throws -> ProjectTime {
+		try Task.checkCancellation()
+		try await waitUntilReadyToPlay(item)
+		var target = initial
+		repeat {
+			try Task.checkCancellation()
+			guard preparationID == revision, player.currentItem === item else { throw CancellationError() }
+			target = min(max(pendingPosition ?? target, .zero), duration)
+			try await seekForPreview(player: player, to: target.cmTime,
+				toleranceBefore: .zero, toleranceAfter: .zero)
+			try Task.checkCancellation()
+			guard preparationID == revision else { throw CancellationError() }
+		} while pendingPosition.map({ min(max($0, .zero), duration) != target }) == true
+		pendingPosition = nil
+		guard item.status == .readyToPlay, player.currentItem === item else {
+			throw item.error ?? ProjectPreviewPreparationError.unavailable
+		}
+		return target
+	}
+
     private func waitUntilReadyToPlay(_ item: AVPlayerItem) async throws {
         if item.status == .readyToPlay { return }
         if item.status == .failed {
-            throw item.error ?? ProjectTimelineError.transitionNotAvailable(
-                "The transition preview could not be prepared for playback."
-            )
+			throw item.error ?? ProjectPreviewPreparationError.unavailable
         }
         let waiter = ProjectPreviewOperationWaiter()
         let observation = item.observe(\.status, options: [.initial, .new]) { item, _ in
@@ -913,9 +994,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             case .readyToPlay:
                 waiter.succeed()
             case .failed:
-                waiter.fail(item.error ?? ProjectTimelineError.transitionNotAvailable(
-                    "The transition preview could not be prepared for playback."
-                ))
+				waiter.fail(item.error ?? ProjectPreviewPreparationError.unavailable)
             case .unknown:
                 break
             @unknown default:
@@ -923,20 +1002,16 @@ final class ProjectPlayerViewModel: ObservableObject {
             }
         }
         defer { observation.invalidate() }
-        try await waitForTransitionPreviewOperation(waiter, operation: "the project preview")
+		try await waitForPreviewOperation(waiter, operation: "the project preview")
     }
 
-    private func seekForTransitionPreview(
+	private func seekForPreview(
         player: AVPlayer,
         to time: CMTime,
         toleranceBefore: CMTime,
         toleranceAfter: CMTime
     ) async throws {
-        guard let item = player.currentItem else {
-            throw ProjectTimelineError.transitionNotAvailable(
-                "The transition preview could not be prepared for playback."
-            )
-        }
+		guard let item = player.currentItem else { throw ProjectPreviewPreparationError.unavailable }
         let waiter = ProjectPreviewOperationWaiter()
         player.seek(
             to: time,
@@ -946,18 +1021,18 @@ final class ProjectPlayerViewModel: ObservableObject {
             if finished {
                 waiter.succeed()
             } else {
-                waiter.fail(CancellationError())
+				waiter.fail(ProjectPreviewPreparationError.unavailable)
             }
         }
         do {
-            try await waitForTransitionPreviewOperation(waiter, operation: "positioning the project playhead")
+			try await waitForPreviewOperation(waiter, operation: "positioning the project playhead")
         } catch {
             item.cancelPendingSeeks()
             throw error
         }
     }
 
-    private func waitForTransitionPreviewOperation(
+	private func waitForPreviewOperation(
         _ waiter: ProjectPreviewOperationWaiter,
         operation: String
     ) async throws {
@@ -1040,7 +1115,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             let finished = await player.seek(to: time.cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled else { return }
             mixerRestartTask = nil
-            guard finished, player.currentItem === item, canControlPlayback else { return }
+			guard finished, player.currentItem === item, canControlPlayback, !awaitingPreview else { return }
             updateDisplayedTime(time)
             jklIndex = max(jklIndex, 1)
             player.rate = rate
@@ -1054,6 +1129,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func toggleMixerPlayback() {
         guard canControlPlayback else { return }
+		if awaitingPreview { queueToggle(.mixer); return }
         if mixerRestartTask != nil {
             stopMixerPlayback()
             return
@@ -1081,6 +1157,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func togglePlayback() {
         guard canControlPlayback else { return }
+		if awaitingPreview { queueToggle(.play); return }
         if !isPlaying, let range = playbackPreviewRange ?? (playsCuttingBoardRange ? exportRange : nil) {
             let position = player.currentTime().seconds
             if position < range.start.seconds || VideoPlayerViewModel.shouldRestartPlayback(position: position, end: range.end.seconds) {
@@ -1100,7 +1177,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             player.rate = 1
             return
         }
-        if isPlaying {
+		if player.rate != 0 {
             stop()
         } else {
             jklIndex = 1
@@ -1109,7 +1186,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func playCaptionRange(_ range: ProjectTimeRange) {
-        guard canControlPlayback, range.isValid else { return }
+		guard canControlPlayback, range.isValid else { return }
+		if awaitingPreview { pendingPlayback = .caption(range); return }
         setMixerLoopEnabled(false)
         stopCaptionRangePlayback(preservingSettlingPosition: false)
         let playbackID = UUID()
@@ -1138,6 +1216,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func stopCaptionRangePlayback(preservingSettlingPosition: Bool = true) {
+		if preservingSettlingPosition, case .caption = pendingPlayback { pendingPlayback = nil }
         if preservingSettlingPosition, captionPlaybackSettlingTime != nil {
             player.pause()
             captionPlaybackEnd = nil
@@ -1150,8 +1229,8 @@ final class ProjectPlayerViewModel: ObservableObject {
         captionPlaybackID = nil
         captionPlaybackTask?.cancel()
         captionPlaybackTask = nil
-        player.currentItem?.cancelPendingSeeks()
-        captionPlaybackEnd = nil
+		if !awaitingPreview { player.currentItem?.cancelPendingSeeks() }
+		captionPlaybackEnd = nil
         captionPlaybackSettlingTime = nil
         resumeProjectPlaybackAfterCaptionSettles = false
         player.pause()
@@ -1242,8 +1321,8 @@ final class ProjectPlayerViewModel: ObservableObject {
     func prepareJumpToTime() -> JumpToTimeInput {
         cancelFrameStepping()
         stop()
-        player.currentItem?.cancelPendingSeeks()
-        return JumpToTimeInput(position: max(0, precisePlayhead.seconds), duration: projectDuration.seconds,
+		if !awaitingPreview { player.currentItem?.cancelPendingSeeks() }
+		return JumpToTimeInput(position: max(0, precisePlayhead.seconds), duration: projectDuration.seconds,
             frameRate: projectFrameRate, frames: AppPreferences.timecodeStyle == .frames,
             milliseconds: AppPreferences.showMilliseconds())
     }
@@ -1297,8 +1376,16 @@ final class ProjectPlayerViewModel: ObservableObject {
         seekPrecisely(to: min(currentTime + ProjectTime(seconds: 10), projectDuration))
     }
 
+	private func queueShuttle(forward: Bool) {
+		var index = 0
+		if case .shuttle(let current) = pendingPlayback { index = current }
+		pendingPlayback = .shuttle(forward ? min(max(0, index) + 1, jklSpeeds.count)
+			: max(min(0, index) - 1, -jklSpeeds.count))
+	}
+
     func pressJ() {
         guard canControlPlayback else { return }
+		if awaitingPreview { queueShuttle(forward: false); return }
         if hasCaptionPlaybackActivity {
             stopCaptionRangePlayback(preservingSettlingPosition: false)
         }
@@ -1313,6 +1400,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 
     func pressL() {
         guard canControlPlayback else { return }
+		if awaitingPreview { queueShuttle(forward: true); return }
         if hasCaptionPlaybackActivity {
             stopCaptionRangePlayback(preservingSettlingPosition: false)
         }
@@ -1336,7 +1424,12 @@ final class ProjectPlayerViewModel: ObservableObject {
     func arrowHeld(forward: Bool) {
         guard canControlPlayback else { return }
         cancelFrameStepping()
-        if !arrowHolding {
+		if awaitingPreview {
+			arrowHolding = true
+			pendingPlayback = .shuttle(forward ? 1 : -1)
+			return
+		}
+		if !arrowHolding {
             arrowHolding = true
             jklIndex = forward ? 1 : -1
         }
@@ -1382,7 +1475,9 @@ final class ProjectPlayerViewModel: ObservableObject {
         cancelMixerRestart()
         jklIndex = 0
         player.pause()
-        if !isScrubbing, !isSteppingFrames, hasPreparedPlayerItem {
+		pendingPlayback = nil
+		resumeAfterSpatialMix = false
+		if !awaitingPreview, !isScrubbing, !isSteppingFrames, hasPreparedPlayerItem {
             updateDisplayedTime(captionPlaybackSettlingTime ?? ProjectTime(player.currentTime()))
             refreshAccessibilityTimecode()
         }
@@ -1406,7 +1501,9 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     private func stepFrame(forward: Bool, frames: Int = 1) {
-        guard canControlPlayback, !arrowHolding else { return }
+		guard canControlPlayback, !arrowHolding else { return }
+		pendingPlayback = nil
+		resumeAfterSpatialMix = false
 		suppressesPlayheadValueChanges = false
         seekRequest = nil
         navigationPoint = nil
@@ -1423,7 +1520,12 @@ final class ProjectPlayerViewModel: ObservableObject {
         let destination = min(max(frameDestination, playbackStart), playbackEnd)
         frameStepPosition = destination
         updateDisplayedTime(destination)
-        frameSeeker.seek(player, to: destination.cmTime) { [weak self] in
+		if awaitingPreview {
+			isSteppingFrames = false
+			seekPrecisely(to: destination)
+			return
+		}
+		frameSeeker.seek(player, to: destination.cmTime) { [weak self] in
             self?.scheduleScrubAudio(returningTo: destination)
         }
     }
@@ -1432,8 +1534,17 @@ final class ProjectPlayerViewModel: ObservableObject {
 		suppressesPlayheadValueChanges = false
         cancelMixerRestart()
         let bounded = min(max(time, playbackStart), playbackEnd)
-        let request = UUID()
-        seekRequest = request
+		if awaitingPreview {
+			pendingPosition = bounded
+			let previous = positionCompletion
+			positionCompletion = completion
+			previous?(false)
+			updateDisplayedTime(bounded)
+			if let announcement { announce(announcement) }
+			return
+		}
+		let request = UUID()
+		seekRequest = request
         let item = player.currentItem
         navigationPoint = navigationValue.map { (bounded, $0) }
         player.seek(to: bounded.cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
@@ -1846,7 +1957,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     var deleteMarkerAtPlayhead: (() -> Bool)?
 
     var precisePlayhead: ProjectTime {
-        isPlaying ? ProjectTime(player.currentTime()) : currentTime
+		isPlaying && !awaitingPreview ? ProjectTime(player.currentTime()) : currentTime
     }
 
     private func setupKeyEventMonitor() {

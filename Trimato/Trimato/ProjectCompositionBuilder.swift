@@ -542,6 +542,7 @@ nonisolated enum ProjectCompositionBuilder {
 				// A later effect can require conversion of an earlier camera clip.
 				var inputs: [(clip: TimelineClip, track: AVAssetTrack?, channels: Int, render: Bool, needsPCMConversion: Bool)] = []
 				var layouts = Set<AudioProcessingFormat.PCMLayout>()
+				var hasCompressedSource = false
 				for clip in timelineTrack.sortedClips where clip.visibleDuration.isPositive {
 					try Task.checkCancellation()
 					let record = try requireAsset(clip.assetID, in: project)
@@ -553,11 +554,20 @@ nonisolated enum ProjectCompositionBuilder {
 					let channels = Int(format?.mChannelsPerFrame ?? 2)
 					let render = !clip.audioSettings.isNeutral || channels != 2 || format?.mSampleRate != projectAudioFormat.sampleRate
 					let pcm = descriptions.compactMap(AudioProcessingFormat.PCMLayout.init)
+					let compressed = descriptions.contains { description in
+						guard let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description) else { return false }
+						return stream.pointee.mFormatID != kAudioFormatLinearPCM
+					}
 					if render { layouts.insert(.rendered) }
-					else { layouts.formUnion(pcm) }
-					inputs.append((clip, track, channels, render, pcm.contains { $0 != .rendered }))
+					else {
+						layouts.formUnion(pcm)
+						if compressed { hasCompressedSource = true }
+					}
+					inputs.append((clip, track, channels, render, compressed || pcm.contains { $0 != .rendered }))
 				}
-				let matchPCM = layouts.count > 1
+				// Compressed samples have no PCM layout. A track that switches
+				// from camera AAC to processed PCM can silently lose later edits.
+				let matchPCM = layouts.count > 1 || (hasCompressedSource && !layouts.isEmpty)
 				let extraJobs = inputs.filter { $0.clip.audioSettings.isNeutral && ($0.render || (matchPCM && $0.needsPCMConversion)) }.count
 				if extraJobs > 0 { await progressReporter?.includeAdditionalAudioJobs(extraJobs) }
 				if matchPCM {
