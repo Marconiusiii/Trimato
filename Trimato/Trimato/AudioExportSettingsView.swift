@@ -12,27 +12,16 @@ struct AudioExportSettingsView: View {
 
 	private var rate: Int { Int(context.source.sampleRate.rounded()) }
 
-	private func rates(for value: AudioExportSettings) -> [Int] {
-		AudioExportCapabilities.bitrates(value.sampleRate == 0 ? rate : value.sampleRate,
-			value.channels.count(context.source.channels))
-	}
+	private var defaults: AudioExportContext.Defaults { context.defaults(for: format) }
+	private var shown: AudioExportSettings { context.displayed(settings, format: format) }
+	private var automatic: Bool { format.usesAAC && settings == .automatic }
 
-	private func update(_ next: AudioExportSettings) {
-		var value = next
-		if format.usesAAC {
-			value.quality = .custom
-			if rates(for: value).isEmpty { value.sampleRate = 48000 }
-			let target = value.kbps > 0 ? value.kbps : (value.channels.count(context.source.channels) == 1 ? 96 : 192)
-			value.kbps = rates(for: value).min { abs($0 - target) < abs($1 - target) } ?? 0
-		}
-		settings = value
-	}
-
-	private func selection<T>(_ key: WritableKeyPath<AudioExportSettings, T>) -> Binding<T> {
-		Binding(get: { settings[keyPath: key] }, set: { newValue in
-			var copy = settings
+	private func selection<T>(_ key: WritableKeyPath<AudioExportSettings, T>, unknown: Bool = false) -> Binding<T?> {
+		Binding(get: { unknown ? nil : shown[keyPath: key] }, set: { newValue in
+			guard let newValue else { return }
+			var copy = shown
 			copy[keyPath: key] = newValue
-			update(copy)
+			settings = context.custom(copy, format: format)
 		})
 	}
 
@@ -40,19 +29,17 @@ struct AudioExportSettingsView: View {
 		VStack(alignment: .leading, spacing: 8) {
 			if format.usesAAC {
 				Picker("Audio quality", selection: Binding(get: { settings.quality }, set: { quality in
-					if quality == .custom { update(settings) }
+					if quality == .custom { settings = context.custom(shown, format: format) }
 					else { settings = .preset(quality, sourceRate: rate) }
 					expanded = quality == .custom
 				})) {
 					ForEach(AudioExportSettings.Quality.allCases, id: \.self) { quality in
-						Text(quality.title).tag(quality)
+						Text(quality == .automatic ? defaults.title : quality.title).tag(quality)
 							.disabled(quality.preset.map { !AudioExportCapabilities.bitrates(48000, $0.channels).contains($0.kbps) } ?? false)
 					}
 				}
 			}
-			if !format.usesAAC || settings.quality != .automatic {
-				advancedSettings
-			}
+			advancedSettings
 			if let bytes = AudioExportSizeEstimator.bytes(context, settings, format) {
 				let lossless = format == .flac || format == .m4aAppleLossless
 				let label = lossless ? "Size before compression" : (format.isAudioOnly ? "Estimated file size" : "Estimated audio size")
@@ -65,22 +52,27 @@ struct AudioExportSettingsView: View {
 
 	private var advancedSettings: some View {
 		DisclosureGroup("Audio settings", isExpanded: $expanded) {
-			Picker("Channels", selection: selection(\.channels)) {
+			let unknownChannels = automatic && defaults.channels == nil
+			Picker("Channels", selection: selection(\.channels, unknown: unknownChannels)) {
+				if unknownChannels { Text("Automatic").tag(nil as AudioExportSettings.Channels?) }
 				ForEach(AudioExportSettings.Channels.allCases, id: \.self) { channel in
-					Text(channel == .match ? "Match source (\(matchChannels == 1 ? "mono" : "stereo"))" : channel.rawValue).tag(channel)
+					Text(channel == .match ? "Match source (\(matchChannels == 1 ? "mono" : "stereo"))" : channel.rawValue).tag(Optional(channel))
 				}
 			}
-			Picker("Sample rate", selection: selection(\.sampleRate)) {
-				Text("Match source (\(rate.formatted()) Hz)").tag(0)
-					.disabled(format.usesAAC && AudioExportCapabilities.bitrates(rate, settings.channels.count(context.source.channels)).isEmpty)
+			let unknownRate = automatic && defaults.sampleRate == nil
+			Picker("Sample rate", selection: selection(\.sampleRate, unknown: unknownRate)) {
+				if unknownRate { Text("Automatic").tag(nil as Int?) }
+				Text("Match source (\(rate.formatted()) Hz)").tag(Optional(0))
+					.disabled(format.usesAAC && AudioExportCapabilities.bitrates(rate, shown.channels.count(context.source.channels)).isEmpty)
 				ForEach(AudioExportCapabilities.rates, id: \.self) { hz in
-					Text("\(hz.formatted()) Hz").tag(hz)
+					Text("\(hz.formatted()) Hz").tag(Optional(hz))
 				}
 			}
 			if format.usesAAC {
 				Picker("bitRate", selection: selection(\.kbps)) {
-					ForEach(rates(for: settings), id: \.self) { value in
-						Text("\(value) kbps").tag(value)
+					if shown.kbps == 0 { Text(defaults.bitrateLabel).tag(Optional(0)) }
+					ForEach(context.bitrateOptions(for: shown), id: \.self) { value in
+						Text("\(value) kbps").tag(Optional(value))
 					}
 				}
 			}

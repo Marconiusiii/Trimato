@@ -25,6 +25,44 @@ import AppKit
 		precondition(match.channels == .mono && match.sampleRate == 44100)
 		precondition(mono.selection(.automatic, format: .m4a) == .automatic)
 		precondition(AudioExportSizeEstimator.bytes(context, .automatic, .m4a) == 213600000)
+		precondition(context.defaults(for: .h264MP4).title == "Default (automatic bitRate)")
+		precondition(context.defaults(for: .compactMP4).title == "Default (160 kbps, stereo)")
+		precondition(context.defaults(for: .m4a).title == "Default (320 kbps, stereo)")
+		precondition(mono.defaults(for: .m4a).bitsPerSecond == 308700)
+		precondition(mono.displayed(.automatic, format: .m4a).channels == .stereo)
+		precondition(AudioExportSizeEstimator.bytes(context, .automatic, .h264MP4) == nil)
+		var project = context
+		project.projectMix = true
+		precondition(project.defaults(for: .h264MP4).title == "Default (automatic bitRate, stereo)")
+		project.web = true
+		precondition(project.defaults(for: .h264MP4).bitsPerSecond == 320000)
+		precondition(AudioExportSizeEstimator.bytes(project, .automatic, .h264MP4) == 213600000)
+		project.hdr = true
+		precondition(project.defaults(for: .hevcMovie).bitsPerSecond == 320000)
+		let highRate = AudioExportContext(duration: 10, source: .init(sampleRate: 96000, channels: 1))
+		let movie = highRate.displayed(.automatic, format: .h264MP4)
+		precondition(highRate.bitrateOptions(for: movie).contains(64))
+		var edited = movie
+		edited.kbps = 64
+		let adjusted = highRate.custom(edited, format: .h264MP4)
+		precondition(adjusted.sampleRate == 48000 && adjusted.kbps == 64)
+		let shown = highRate.displayed(.automatic, format: .m4a)
+		precondition(shown.channels == .mono && shown.sampleRate == 48000 && shown.kbps == 160)
+		for format in ExportFormat.projectFormats where format.usesAAC {
+			let display = context.displayed(.automatic, format: format)
+			precondition(context.selection(display, format: format) == .automatic)
+			for index in 0...2 {
+				var changed = display
+				switch index {
+				case 0: changed.channels = .mono
+				case 1: changed.sampleRate = 22050
+				default: changed.kbps = 128
+				}
+				let custom = context.custom(changed, format: format)
+				precondition(custom.quality == .custom)
+				_ = try custom.resolve(context.source, format: format)
+			}
+		}
 		model.compressed = .preset(.standardSpeech, sourceRate: 48000)
 		precondition(model.selectedSettings.channels == .mono)
 		model.offersAudioChoice = true

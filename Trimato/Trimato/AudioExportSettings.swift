@@ -65,6 +65,86 @@ nonisolated struct AudioExportContext: Sendable {
 	let source: AudioProcessingFormat
 	var ffmpeg = false
 	var mixed = false
+	var web = false
+	var hdr = false
+	var nativeVideo = false
+	var projectMix = false
+
+	// A preset export session controls its final encoding. Only advertise
+	// numeric targets when the chosen writer actually supplies them.
+	struct Defaults {
+		let channels: Int?
+		let sampleRate: Int?
+		let bitsPerSecond: Int?
+
+		var bitrateLabel: String {
+			guard let bitsPerSecond else { return "Automatic" }
+			return "\((Double(bitsPerSecond) / 1000).formatted()) kbps"
+		}
+
+		var title: String {
+			let rate = bitsPerSecond == nil ? "automatic bitRate" : bitrateLabel
+			let layout = channels.map { $0 == 1 ? ", mono" : ", stereo" } ?? ""
+			return "Default (\(rate)\(layout))"
+		}
+	}
+
+	func defaults(for format: ExportFormat) -> Defaults {
+		let channels = mixed && format.isAudioOnly ? 2 : source.channels
+		let rate = Int(source.sampleRate.rounded())
+		guard format.usesAAC else {
+			return Defaults(channels: channels, sampleRate: rate, bitsPerSecond: nil)
+		}
+		if ffmpeg && (format.isAudioOnly || !nativeVideo) {
+			let target = format == .compactMP4 ? 160000 : 320000
+			return Defaults(channels: channels, sampleRate: rate, bitsPerSecond: min(target, rate * 6 * channels))
+		}
+		let writer = format == .m4a || format == .compactMP4 || (web && format == .h264MP4)
+			|| (hdr && (format == .hevcMP4 || format == .hevcMovie))
+		guard writer, let audio = try? AudioProcessingFormat(sampleRate: source.sampleRate, channels: channels).forAAC() else {
+			return Defaults(channels: projectMix ? 2 : nil, sampleRate: nil, bitsPerSecond: nil)
+		}
+		return Defaults(channels: channels, sampleRate: Int(audio.sampleRate),
+			bitsPerSecond: format == .compactMP4 ? min(audio.aacBitRate, 160000) : audio.aacBitRate)
+	}
+
+	// Display defaults without replacing the stored automatic choice. Zero
+	// represents an automatic or non-menu target until the user edits it.
+	func displayed(_ choice: AudioExportSettings, format: ExportFormat) -> AudioExportSettings {
+		guard format.usesAAC, choice == .automatic else { return choice }
+		let info = defaults(for: format)
+		var value = choice
+		if let count = info.channels { value.channels = count == 1 ? .mono : .stereo }
+		if let rate = info.sampleRate, AudioExportCapabilities.rates.contains(rate) { value.sampleRate = rate }
+		if let bits = info.bitsPerSecond, bits.isMultiple(of: 1000), rates(for: value).contains(bits / 1000) {
+			value.kbps = bits / 1000
+		}
+		return value
+	}
+
+	func rates(for value: AudioExportSettings) -> [Int] {
+		AudioExportCapabilities.bitrates(value.sampleRate == 0 ? Int(source.sampleRate.rounded()) : value.sampleRate,
+			value.channels.count(source.channels))
+	}
+
+	// A preset can accept a source rate that the custom AAC encoder
+	// cannot use. Offer the same fallback rate as the Custom choice.
+	func bitrateOptions(for value: AudioExportSettings) -> [Int] {
+		let available = rates(for: value)
+		if !available.isEmpty { return available }
+		return AudioExportCapabilities.bitrates(48000, value.channels.count(source.channels))
+	}
+
+	func custom(_ next: AudioExportSettings, format: ExportFormat) -> AudioExportSettings {
+		guard format.usesAAC else { return next }
+		var value = next
+		value.quality = .custom
+		if rates(for: value).isEmpty { value.sampleRate = 48000 }
+		let fallback = value.channels.count(source.channels) == 1 ? 96000 : 192000
+		let target = value.kbps > 0 ? value.kbps * 1000 : (defaults(for: format).bitsPerSecond ?? fallback)
+		value.kbps = rates(for: value).min { abs($0 * 1000 - target) < abs($1 * 1000 - target) } ?? 0
+		return value
+	}
 
 	@concurrent static func inspect(_ url: URL) async -> AudioProcessingFormat? {
 		if let track = try? await AudioProcessingFormat.selectedTrack(in: AVURLAsset(url: url)),
@@ -84,7 +164,7 @@ nonisolated struct AudioExportContext: Sendable {
 			if let format = await inspect(url) { formats.append(format) }
 		}
 		return Self(duration: (range?.duration ?? project.duration).seconds,
-			source: (try? AudioProcessingFormat.select(formats, stereoMix: true)) ?? .init(sampleRate: 48000, channels: 2))
+			source: (try? AudioProcessingFormat.select(formats, stereoMix: true)) ?? .init(sampleRate: 48000, channels: 2), projectMix: true)
 	}
 
 	// A standalone mixer can have a temporary stereo working track for mono media.

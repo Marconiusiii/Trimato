@@ -12,12 +12,9 @@ nonisolated enum AudioExportSizeEstimator {
 			bits = rate * Double(channels * (format == .wav ? 16 : 24))
 		} else if settings != .automatic {
 			bits = Double(settings.kbps * 1000)
-		} else if context.ffmpeg {
-			bits = format == .compactMP4 ? 160000 : 320000
 		} else {
-			guard format == .m4a || format == .compactMP4, var target = try? source.forAAC() else { return nil }
-			if context.mixed { target = .init(sampleRate: target.sampleRate, channels: 2) }
-			bits = Double(format == .compactMP4 ? min(target.aacBitRate, 160000) : target.aacBitRate)
+			guard let target = context.defaults(for: format).bitsPerSecond else { return nil }
+			bits = Double(target)
 		}
 		return Int64(exactly: (bits * context.duration / 8).rounded())
 	}

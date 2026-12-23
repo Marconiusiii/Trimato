@@ -9,6 +9,52 @@ import AVFoundation
 		catch { print("FAIL \(error)"); exit(1) }
 	}
 
+	@MainActor static func movieChecks(_ root: URL, _ sound: URL, _ ranges: [CMTimeRange]) async throws {
+		let source = root.appendingPathComponent("video.mov")
+		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-nostdin","-f","lavfi","-i",
+			"color=c=blue:s=320x180:r=24:d=12","-i",sound.path,"-c:v","h264_videotoolbox","-allow_sw","1","-c:a","copy",source.path])
+		let audio = AudioProcessingFormat(sampleRate: 48000, channels: 2)
+		for native in [true, false] {
+			let context = AudioExportContext(duration: 8, source: audio, ffmpeg: !native)
+			for format in [ExportFormat.h264MP4, .compactMP4, .hevcMovie, .h264QuickTime, .hevcMP4, .proRes422LT] {
+				for change in [false, true] {
+					let url = root.appendingPathComponent(UUID().uuidString + "." + format.fileExtension)
+					var value = context.displayed(.automatic, format: format)
+					if change {
+						value.channels = .mono
+						value.sampleRate = 32000
+						if format.usesAAC { value.kbps = 64 }
+						value = context.custom(value, format: format)
+					}
+					let settings = context.selection(value, format: format)
+					let target = context.defaults(for: format)
+					let label = format.usesAAC ? target.title : "Uncompressed"
+					print("Movie Apple \(native) \(format) \(change ? "custom" : label)")
+					if native {
+						try await ClipExporter.export(asset: AVURLAsset(url: source), sourceRanges: ranges, sourceContentType: nil,
+							format: format, to: url, settings: settings, progress: { _ in })
+					} else {
+						try await FFmpegClipExporter.export(sourceURL: source, sourceRanges: ranges, hasAudio: true,
+							format: format, to: url, settings: settings, progress: { _ in })
+					}
+					let report = try await FFmpegMediaProbe.inspect(url: url)
+					let stream = report.audioStream!
+					let bps = Int(stream.bitRate ?? "") ?? 0
+					print("Audio \(stream.codecName ?? "?") \(bps) bps \(stream.sampleRate ?? "?") Hz \(stream.channels ?? 0) channels")
+					precondition(report.videoStream != nil && abs(report.duration - 8) < 0.1)
+					precondition(stream.channels == (change ? 1 : 2))
+					if change || target.sampleRate != nil { precondition(stream.sampleRate == (change ? "32000" : "48000")) }
+					if format.usesAAC {
+						precondition(stream.codecName == "aac")
+						if let expected = change ? 64000 : target.bitsPerSecond {
+							precondition(abs(Double(bps) / Double(expected) - 1) < 0.18)
+						}
+					} else { precondition(stream.codecName == "pcm_s24le") }
+				}
+			}
+		}
+	}
+
 	@MainActor static func run() async throws {
 		precondition(NSApp == nil)
 		let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -101,6 +147,7 @@ import AVFoundation
 			precondition((270000...345000).contains(bitrate))
 			print("Default Apple \(native) stereo bps \(bitrate)")
 		}
+		try await movieChecks(root, source, ranges)
 		let mixed = root.appendingPathComponent("mixed.m4a")
 		let podcast = AudioExportSettings.preset(.podcast, sourceRate: 48000)
 		try await StandaloneClipMix(masterVolumeDB: -6).exportAudio(asset: AVURLAsset(url: source),

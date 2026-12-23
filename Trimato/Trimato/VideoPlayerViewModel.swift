@@ -1185,12 +1185,23 @@ final class VideoPlayerViewModel: ObservableObject {
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			var context: AudioExportContext?
-			if mediaSource.hasAudio, var source = await AudioExportContext.inspect(originalURL) {
+			let audioURL = mixedAudio == nil ? mediaSource.originalURL : originalURL
+			if mediaSource.hasAudio, var source = await AudioExportContext.inspect(audioURL) {
 				if let mixedAudio, mixedAudio.mix != .neutral {
 					source = .init(sampleRate: source.sampleRate, channels: 2)
 				}
+				let ffmpeg = mediaSource.mode != .nativePassthrough && mixedAudio == nil && !self.hasSpatialAudio
+				var hdr = false
+				if mediaSource.hasVideo {
+					if ffmpeg {
+						hdr = (try? await FFmpegMediaProbe.inspect(url: mediaSource.originalURL).isHDR) == true
+					} else if AppPreferences.preserveHDR() {
+						hdr = (try? await VideoColorPolicy.resolve(asset: mediaSource.originalAsset, preserveHDR: true)) == .hlg
+					}
+				}
 				context = AudioExportContext(duration: mixedAudio?.range.duration.seconds ?? sourceRanges.reduce(0) { $0 + $1.duration.seconds },
-					source: source, ffmpeg: mediaSource.mode != .nativePassthrough && mixedAudio == nil, mixed: mixedAudio != nil)
+					source: source, ffmpeg: ffmpeg, mixed: mixedAudio != nil,
+					hdr: hdr && AppPreferences.preserveHDR(), nativeVideo: ffmpeg && hdr)
 			}
 			guard self.mediaSource?.originalURL == originalURL, parentWindow.isVisible else {
 				self.isPresentingExportPanel = false

@@ -856,6 +856,7 @@ final class ProjectController: ObservableObject {
 		let urls = resolvedMediaURLs()
 		Task { @MainActor [weak self] in
 			request.context = await AudioExportContext.project(request.project, urls: urls, range: range)
+			request.context?.web = true
 			guard let self else { return }
 			self.isPresentingExportPanel = false
 			self.pictureExportRequest = request
@@ -1027,7 +1028,8 @@ final class ProjectController: ObservableObject {
             let summary = self.project.hasTimelineVideo
                 ? "\(policy == .hlg ? "HDR video" : "SDR video")"
                 : nil
-			let context = await AudioExportContext.project(self.project, urls: urls, range: exportRange)
+			var context = await AudioExportContext.project(self.project, urls: urls, range: exportRange)
+			context?.hdr = policy == .hlg
 			let savePanel = ExportSavePanel(
                 title: "Export Project", baseName: self.project.name, formats: formats,
                 hasCaptions: self.project.captionTrack?.captionCues.isEmpty == false,
