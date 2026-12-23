@@ -52,7 +52,7 @@
 </table>
 <p>For an unchanged section of a supported standalone clip, choose Same as original. This keeps the original encoding and skips conversion settings.</p>
 <h3>Pick a video quality</h3>
-<p>Choose Video quality for H.264 or HEVC. Default uses Trimato’s usual settings. Automatic means the encoder chooses the rate. A rate in Mbps tells you how much space each second of picture is expected to use. Higher values usually keep more detail and increase file size.</p>
+<p>For H.264 or HEVC, choose a preset from Video quality. Default uses Trimato’s usual settings. As you try different presets, check Estimated file size to see how much space the video and audio together may take.</p>
 <ul>
 	<li>Smallest file uses the least space. Try it for a quick review copy.</li>
 	<li>Smaller file gives a little more detail for a long talk or meeting.</li>
@@ -60,8 +60,10 @@
 	<li>High works well for family videos, performances, and online sharing.</li>
 	<li>Very high gives more room to fast movement and busy scenes.</li>
 	<li>Maximum uses the highest preset for this picture size and frame rate. It can’t recover detail already lost in the recording.</li>
-	<li>Custom lets you choose a specific Video bitRate in Video settings. Use this when a service gives you a target in Mbps.</li>
+	<li>Custom opens Video settings so you can choose a specific Video bitRate.</li>
 </ul>
+<p>Video bitRate is measured in megabits per second (Mbps). It tells you how much data the picture uses each second on average. A higher rate usually keeps more detail and makes a larger file. Automatic lets the encoder choose the rate.</p>
+<p>For example, if a video service asks for 8 Mbps, choose Custom, then choose 8 Mbps from Video bitRate. If you’re sharing a long workshop and need a smaller file, try Smaller file and check Estimated file size.</p>
 <p>Try a short section with movement or small text. Compare its size and clarity before exporting the entire project. ProRes quality is set by the format you choose, so there’s no separate Video quality or Video bitRate picker.</p>
 <h3>Choose the picture size and frame rate</h3>
 <p>Expand Video settings. Choose Match project to keep your project’s picture size and frame rate, or Match source for a standalone clip. The choices apply to this export only.</p>

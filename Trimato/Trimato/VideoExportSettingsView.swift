@@ -25,11 +25,6 @@ struct VideoExportSettingsView: View {
 		"\((Double(bits) / 1_000_000).formatted(.number.precision(.fractionLength(0...2)))) Mbps"
 	}
 
-	private func title(_ quality: VideoExportSettings.Quality) -> String {
-		if quality == .custom { return quality.rawValue }
-		return "\(quality.rawValue) (\(target(quality).map(mbps) ?? "automatic bitRate"))"
-	}
-
 	private func fpsLabel(_ fps: Double) -> String {
 		"\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps"
 	}
@@ -45,7 +40,7 @@ struct VideoExportSettingsView: View {
 					settings.quality = value
 				})) {
 					ForEach(VideoExportSettings.Quality.allCases, id: \.self) { item in
-						Text(title(item)).tag(item)
+						Text(item.rawValue).tag(item)
 					}
 				}
 			}
@@ -88,5 +83,6 @@ struct VideoExportSettingsView: View {
 			}
 		}
 		.pickerStyle(.menu)
+		.editorAppearance()
 	}
 }
