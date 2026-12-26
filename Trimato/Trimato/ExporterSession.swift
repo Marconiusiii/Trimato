@@ -67,7 +67,10 @@ final class ExporterSession: ObservableObject, Identifiable {
 	@Published var waveformFormat = WaveformImageFormat.svg
 	@Published var waveformOptions = WaveformImageOptions()
 	@Published var language = "en"
-	@Published var issue: String?
+	@Published var issue: String? {
+		didSet { if issue == nil { failureReport = nil } }
+	}
+	private(set) var failureReport: Data?
 	@Published var conflicts: [String] = []
 	@Published var progress = 0.0
 	@Published var status = ""
@@ -283,6 +286,9 @@ final class ExporterSession: ObservableObject, Identifiable {
 			jobs.append(ExportJob(name: filename, directory: web) { [weak self] url, progress in
 				let report = ExportReport(project: movie, format: format, audio: mode, range: range, destination: url,
 					captions: captions, descriptions: transcript, chapters: chapters, web: web)
+				if let id = output.trackID, let index = movie.tracks.firstIndex(where: { $0.id == id }) {
+					report.event("Individual \(movie.tracks[index].kind.rawValue) track index=\(index)")
+				}
 				do {
 					try await ExportReport.$current.withValue(report) {
 						if web {
@@ -307,6 +313,7 @@ final class ExporterSession: ObservableObject, Identifiable {
 				} catch {
 					report.failure(error)
 					report.finish(.failed)
+					self?.failureReport = await report.finalSnapshot()
 					throw ExportProblem(ExportFailure.message(error, context: web ? .web : .project, report: report,
 						retryFormat: format == .compactMP4 ? .h264MP4 : nil))
 				}
@@ -370,7 +377,6 @@ extension ExporterSession {
 				defer { withExtendedLifetime(access) {} }
 				try Task.checkCancellation()
 				let folder = access.folder
-				if destination.folder != folder { destination = ExportDestination(projectURL: projectURL, override: folder) }
 				let manager = FileManager.default
 				let existing = jobs.map(\.name).filter { manager.fileExists(atPath: folder.appendingPathComponent($0).path) }
 				if !existing.isEmpty && (choice == nil || (choice == .replace && existing != saved?.2)) {
@@ -411,11 +417,6 @@ extension ExporterSession {
 				progress = 1
 				InterfaceSounds.shared.exportCompleted()
 				ExportNotificationCenter.postExportCompleted(filename: completed.count == 1 ? current : "\(completed.count) files")
-				do { try destination.didExport(to: folder) }
-				catch {
-					issue = "Export finished, but Trimato couldn’t remember the destination. Choose the folder again for your next export."
-					return
-				}
 				finished = true
 			} catch {
 				if error is CancellationError && completed.isEmpty { return }

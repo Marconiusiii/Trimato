@@ -321,6 +321,13 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		}
 	}
 
+	// Read this job's result after the queued finish, even if the next job starts.
+	func finalSnapshot() async -> Data? {
+		await withCheckedContinuation { continuation in
+			Self.queue.async { [self] in continuation.resume(returning: lastData) }
+		}
+	}
+
 	static func snapshot(file: URL? = nil) async -> Data? {
 		await withCheckedContinuation { continuation in
 			queue.async {

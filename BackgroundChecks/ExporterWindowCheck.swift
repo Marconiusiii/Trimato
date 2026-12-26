@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 @testable import Trimato
 
 @main struct ExporterWindowCheck {
@@ -101,6 +102,96 @@ import AppKit
 		precondition(clip.model.availableFormats == [.original, .wav, .m4a])
 		print("PASS caption timing, sidecar delivery, original audio")
 		precondition(NSApp == nil)
+		let app = NSApplication.shared
+		app.setActivationPolicy(.prohibited)
+		app.finishLaunching()
+		setbuf(stdout, nil)
+		let demo = session()
+		demo.destination = ExportDestination(override: URL(fileURLWithPath: "/Users/\(NSUserName())/Movies", isDirectory: true))
+		demo.model.audioContext = AudioExportContext(duration: 4, source: .init(sampleRate: 48000, channels: 2))
+		demo.model.videoContext = VideoExportContext(size: CGSize(width: 1920, height: 1080), rate: 30, duration: 4)
+		for size in InterfaceTextSize.allCases {
+			demo.kind = .movie
+			demo.delivery = .full
+			try await inspect(demo, size: size)
+		}
 		print("PASS output choices, track preselection, duplicate names and marked duration")
+	}
+}
+
+@MainActor
+private extension ExporterWindowCheck {
+	static func read(_ item: NSObject, _ attribute: String) -> Any? {
+		item.responds(to: NSSelectorFromString(attribute)) ? item.value(forKey: attribute) : nil
+	}
+
+	static func inspect(_ session: ExporterSession, size: InterfaceTextSize) async throws {
+		UserDefaults.standard.setVolatileDomain([AppPreferenceKey.interfaceTextSize: size.rawValue], forName: UserDefaults.argumentDomain)
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 660),
+			styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		let host = NSHostingView(rootView: ExporterWindow(session: session, model: session.model)
+			.editorAppearance().environment(\.accessibilityEnabled, true))
+		window.contentView = host
+		defer { window.contentView = nil }
+		func snapshot() async throws -> [NSObject] {
+			try await Task.sleep(for: .milliseconds(100))
+			host.layoutSubtreeIfNeeded()
+			precondition(!window.isVisible && !window.isKeyWindow && !NSApp.isActive)
+			var seen = Set<ObjectIdentifier>()
+			var result = [NSObject]()
+			func walk(_ item: NSObject) {
+				guard seen.insert(ObjectIdentifier(item)).inserted else { return }
+				result.append(item)
+				let children = read(item, "accessibilityChildren") as? [NSObject] ?? []
+				for child in children { walk(child) }
+			}
+			walk(host)
+			return result
+		}
+		func tabs(_ nodes: [NSObject]) -> [NSTabViewItem] {
+			precondition(!nodes.contains { read($0, "accessibilityRole") as? String == "AXScrollArea" })
+			let destination = FileManager.default.displayName(atPath: "/Users/\(NSUserName())/Movies")
+			precondition(nodes.contains { read($0, "accessibilityLabel") as? String == "Export Destination, \(destination)" })
+			let groups = nodes.filter { read($0, "accessibilityRole") as? String == "AXTabGroup" }
+			precondition(groups.count == 1)
+			precondition((read(groups[0], "accessibilityLabel") as? String ?? "").isEmpty)
+			let children = read(groups[0], "accessibilityChildren") as? [NSObject] ?? []
+			return children.compactMap { $0 as? NSTabViewItem }
+		}
+		func check(_ expected: [String], fields: [String]) async throws {
+			var nodes = try await snapshot()
+			let actual = tabs(nodes).compactMap { read($0, "accessibilityLabel") as? String }
+			guard actual == expected else { print("FAIL expected", expected, "found", actual); exit(1) }
+			for index in expected.indices.reversed() {
+				let target = tabs(nodes)[index]
+				target.tabView?.selectTabViewItem(target)
+				nodes = try await snapshot()
+				let items = tabs(nodes)
+				let labels = nodes.flatMap { item in
+					["accessibilityValue", "accessibilityLabel", "accessibilityTitle"].compactMap { read(item, $0) as? String }
+				}
+				guard items[index].tabView?.selectedTabViewItem === items[index], labels.contains(fields[index]) else {
+					print("FAIL", expected[index], fields[index], labels); exit(1)
+				}
+			}
+			print("PASS", size.title, host.frame.size, expected)
+		}
+		try await check(["Video", "Audio", "Captions and Chapters"], fields: ["Format", "Audio quality", "Include captions"])
+		session.kind = .separate
+		try await check(["Tracks", "Video", "Audio", "Captions and Chapters"], fields: ["Picture", "Video format", "Audio format", "Include captions"])
+		for title in ["Deselect All", "Select All"] {
+			let nodes = try await snapshot()
+			guard let button = nodes.first(where: { item in
+				["accessibilityTitle", "accessibilityLabel"].contains { read(item, $0) as? String == title }
+			}) else { fatalError("Missing track button") }
+			guard button.responds(to: NSSelectorFromString("accessibilityPerformPress")) else { fatalError("No press action") }
+			_ = (button as AnyObject).accessibilityPerformPress()
+			_ = try await snapshot()
+			precondition(session.chosen == (title == "Select All" ? Set(session.tracks.map(\.id)) : []))
+		}
+		session.kind = .audio
+		session.delivery = .tracks
+		try await check(["Tracks", "Audio", "Captions and Chapters"], fields: ["Voice 1", "Format", "Include captions"])
 	}
 }

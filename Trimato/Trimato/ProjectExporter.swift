@@ -654,11 +654,13 @@ nonisolated enum AudioOnlyExporter {
 			// Use the MPEG-4 edit list for explicit settings so readers
 			// can remove priming and trailing padding from the audio timeline.
 			writerFileType = custom == .automatic ? .m4a : .mp4
-            writerSettings = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
+			let bits = custom == .automatic ? audioFormat.aacBitRate : custom.kbps * 1000
+			ExportReport.current?.event("AAC rate=\(audioFormat.sampleRate) channels=\(audioFormat.channels) bitsPerSecond=\(bits)")
+			writerSettings = [
+				AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: audioFormat.sampleRate,
                 AVNumberOfChannelsKey: audioFormat.channels,
-				AVEncoderBitRateKey: custom == .automatic ? audioFormat.aacBitRate : custom.kbps * 1000,
+				AVEncoderBitRateKey: bits,
             ]
         case .m4aAppleLossless:
 			writerFileType = custom == .automatic ? .m4a : .mp4

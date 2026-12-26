@@ -116,7 +116,14 @@ nonisolated struct AudioProcessingFormat: Equatable, Sendable {
 		throw ExportFailure.cannotEncode
 	}
 
-    var aacBitRate: Int { min(160_000, Int(sampleRate * 3.5)) * channels }
+	var aacBitRate: Int {
+		let target = min(160_000, Int(sampleRate * 3.5)) * channels
+		// AVAssetWriter can accept settings above the converter's limit
+		// and fail only when the first samples arrive.
+		let rates = AudioExportCapabilities.bitrates(Int(sampleRate.rounded()), channels)
+		guard let ceiling = rates.last else { return target }
+		return min(target, ceiling * 1_000)
+	}
 
     var floatPCMSettings: [String: Any] { pcmSettings(bitDepth: 32, floatingPoint: true) }
 

@@ -48,7 +48,9 @@ import AVFoundation
 		cancelled.finish(.cancelled)
 		let cancel = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
 		precondition(cancel.contains("Result: Cancelled") && !cancel.contains("-11800"))
-		print("PASS: error redaction, cancellation and report replacement")
+		let pinned = await failed.finalSnapshot()
+		precondition(pinned == Data(failure.utf8))
+		print("PASS: failure report retained separately from the latest export, redaction and cancellation")
 		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-nostdin","-f","lavfi","-i","color=c=blue:s=640x360:r=30:d=2","-f","lavfi","-i","sine=frequency=220:sample_rate=48000:duration=2","-c:v","h264_videotoolbox","-allow_sw","1","-c:a","aac","-ac","2",source.path])
 		for format: ExportFormat in [.proRes422LT, .h264MP4, .wav] {
 			let destination = root.appendingPathComponent("PRIVATE-\(UUID()).\(format.fileExtension)")

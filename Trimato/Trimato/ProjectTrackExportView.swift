@@ -51,8 +51,19 @@ struct ProjectTrackExportView: View {
 		}
 		ExportPageButtons(page: page, index: $index)
 		HStack {
-			Button("Select All") { session.chosen.formUnion(tracks.map(\.id)) }
-			Button("Deselect All") { session.chosen.subtract(tracks.map(\.id)) }
+			Button("Select All") { selectAll(true) }
+			Button("Deselect All") { selectAll(false) }
 		}
+	}
+
+	private func selectAll(_ selected: Bool) {
+		let ids = session.tracks.map(\.id)
+		if selected { session.chosen.formUnion(ids) }
+		else { session.chosen.subtract(ids) }
+		guard !AudioCaptureSession.suppressesAnnouncements, let window = NSApp.keyWindow else { return }
+		NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+			.announcement: selected ? "All Tracks Selected" : "All Tracks Deselected",
+			.priority: NSAccessibilityPriorityLevel.high.rawValue
+		])
 	}
 }

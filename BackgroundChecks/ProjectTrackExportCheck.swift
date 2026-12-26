@@ -74,6 +74,31 @@ import AVFoundation
 				precondition(project == original)
 			}
 		}
+		// A recorder track can have a lower sample rate than the rest of the project.
+		let voice = root.appendingPathComponent("voice.wav")
+		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-f","lavfi","-i",
+			"sine=frequency=400:sample_rate=16000:duration=1","-c:a","pcm_s24le",voice.path])
+		let recording = MediaAssetRecord(name: "Voice", originalPath: voice.path, duration: ProjectTime(seconds: 1),
+			naturalWidth: 0, naturalHeight: 0, frameRate: 0, hasAudio: true, sourceEdit: [], playbackMode: .nativePassthrough)
+		var isolated = project
+		isolated.media.append(recording)
+		var spoken = clip(0, 1)
+		spoken.assetID = recording.id
+		spoken.filters = [ClipFilter(kind: .reverb)]
+		isolated.tracks[3].clips = [spoken]
+		let aac = root.appendingPathComponent("voice.m4a")
+		try await ProjectExporter.export(project: isolated, mediaURLs: [record.id: input, recording.id: voice],
+			format: .m4a, to: aac, progress: { _ in }, output: .audio(sound.id))
+		let decoded = try await FFmpegRunner.run(tool: .ffmpeg, arguments: [
+			"-v","error","-i",aac.path,"-ac","1","-ar","16000","-f","s16le","-"]).standardOutput
+		let samples = decoded.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+		let duration = try await AVURLAsset(url: aac).load(.duration).seconds
+		precondition(abs(duration - 3) < 1.0 / 16000)
+		// Some decoders return the last AAC packet including its silent padding.
+		precondition((48000..<(48000 + 1024)).contains(samples.count))
+		precondition(samples[2000..<14000].contains { abs(Int($0)) > 100 })
+		precondition(samples[18000...].allSatisfy { abs(Int($0)) < 10 })
+		print("PASS 16 kHz mono recording with reverb, automatic AAC and trailing silence")
 		let alpha = root.appendingPathComponent("overlay.mov")
 		let log = root.appendingPathComponent("check.txt")
 		let report = ExportReport(project: project, format: .proRes4444, audio: .highQualityStereo,

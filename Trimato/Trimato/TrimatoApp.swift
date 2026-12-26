@@ -315,7 +315,7 @@ struct TrimatoApp: App {
 		}
 		.defaultSize(width: 660, height: 660)
 		.windowResizability(.contentMinSize)
-		.commandsRemoved()
+		.commands { HelpContentsCommands() }
 
 		WindowGroup(ImageSequenceImportDraft.title, id: ImageSequenceImportDraft.sceneID, for: UUID.self) { $id in
 			if let id, let draft = ImageSequenceImportDraft.windows[id] {
@@ -727,8 +727,18 @@ private struct SupportCommands: Commands {
 @MainActor
 enum ExportReportSave {
 	static func save() {
+		save(nil)
+	}
+
+	static func save(_ failure: Data?) {
+		var owner = NSApp.keyWindow ?? NSApp.modalWindow ?? NSApp.mainWindow
+		while let sheet = owner?.attachedSheet { owner = sheet }
+		guard !(owner is NSSavePanel) else { return }
 		Task {
-			guard let data = await ExportReport.snapshot() else {
+			let snapshot: Data?
+			if let failure { snapshot = failure }
+			else { snapshot = await ExportReport.snapshot() }
+			guard let data = snapshot else {
 				showError("Export a project before saving an export report.")
 				return
 			}
@@ -737,12 +747,20 @@ enum ExportReportSave {
 			panel.nameFieldStringValue = "Trimato Export Report.txt"
 			panel.allowedContentTypes = [.plainText]
 			let response: NSApplication.ModalResponse
-			if let parent = NSApp.modalWindow ?? NSApp.keyWindow, parent.attachedSheet == nil {
-				response = await panel.beginSheetModal(for: parent)
+			if let owner, owner.isVisible {
+				guard owner.attachedSheet == nil else {
+					showError("Close the open sheet, then choose Save Export Report again.")
+					return
+				}
+				response = await panel.beginSheetModal(for: owner)
 			} else {
 				response = await panel.begin()
 			}
-			guard response == .OK, let url = panel.url else { return }
+			guard response != .cancel else { return }
+			guard response == .OK, let url = panel.url else {
+				showError("Choose Save Export Report again and select a destination.")
+				return
+			}
 			let access = url.startAccessingSecurityScopedResource()
 			defer { if access { url.stopAccessingSecurityScopedResource() } }
 			do {

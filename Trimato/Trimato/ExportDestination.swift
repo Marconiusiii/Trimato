@@ -26,6 +26,17 @@ struct ExportDestination {
 		AppPreferenceKey.exportProjectAccess + parent.standardizedFileURL.path
 	}
 
+	private static func projectGrant(for parent: URL, bookmark: Data?, defaults: UserDefaults) -> URL? {
+		let projectKey = key(parent)
+		for candidate in [projectKey, AppPreferenceKey.exportLast, AppPreferenceKey.exportCustom] {
+			if let url = grantURL(defaults.data(forKey: candidate), refresh: candidate, defaults: defaults),
+				url.standardizedFileURL == parent { return url }
+		}
+		guard let url = grantURL(bookmark, refresh: projectKey, defaults: defaults),
+			url.standardizedFileURL == parent else { return nil }
+		return url
+	}
+
 	static func grantURL(_ data: Data?, refresh key: String, defaults: UserDefaults) -> URL? {
 		guard let data else { return nil }
 		var stale = false
@@ -55,12 +66,9 @@ struct ExportDestination {
 			projectParent = nil
 			unavailable = false
 		} else if choice == .project, let parent = projectURL?.deletingLastPathComponent().standardizedFileURL {
-			let key = Self.key(parent)
 			projectParent = parent
 			folder = parent.appendingPathComponent("Exports", isDirectory: true)
-			let existing = Self.grantURL(defaults.data(forKey: key), refresh: key, defaults: defaults)
-				?? Self.grantURL(bookmark, refresh: key, defaults: defaults)
-			grant = existing?.standardizedFileURL == parent ? existing : nil
+			grant = Self.projectGrant(for: parent, bookmark: bookmark, defaults: defaults)
 			unavailable = false
 		} else {
 			projectParent = nil
@@ -70,7 +78,6 @@ struct ExportDestination {
 			unavailable = url == nil && (saved != nil || defaults.data(forKey: key) != nil)
 			grant = url
 			folder = url ?? saved.map { URL(fileURLWithPath: $0, isDirectory: true) }
-				?? (choice == .custom || unavailable ? nil : URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()).appendingPathComponent("Movies", isDirectory: true))
 		}
 		if let folder {
 			let name = Self.displayName(for: folder)
@@ -88,6 +95,11 @@ struct ExportDestination {
 		let names = manager.componentsToDisplay(forPath: folder.path)
 		let leaf = names?.last ?? manager.displayName(atPath: folder.path)
 		if parent.path == home.path || components.count <= 2 { return leaf }
+		// A user-selected folder can be outside the app container even for a standard home folder.
+		if parent.lastPathComponent == NSUserName(),
+			manager.urls(for: .userDirectory, in: .localDomainMask).contains(where: { $0.path == parent.deletingLastPathComponent().path }) {
+			return leaf
+		}
 		if components[1] == "Volumes", components.count <= 4 {
 			if components.count == 3 { return leaf }
 			let volume = URL(fileURLWithPath: "/Volumes", isDirectory: true).appendingPathComponent(components[2])
@@ -115,23 +127,32 @@ struct ExportDestination {
 			throw ExportProblem("Choose an available folder using Export Destination.")
 		}
 		var root = grant
-		if root == nil {
-			let expected = projectParent ?? folder
-			let title = projectParent == nil ? "Choose Export Destination" : "Allow Trimato to create Exports in “\(expected.lastPathComponent)”"
+		if let expected = projectParent, root == nil {
+			if let saved = Self.projectGrant(for: expected, bookmark: nil, defaults: defaults) {
+				return try ExportFolderAccess(root: saved, folder: folder, create: true)
+			}
+			let title = "Allow Trimato to create Exports in “\(expected.lastPathComponent)”"
 			guard let chosen = await Self.choose(in: window, initial: expected, title: title) else { throw CancellationError() }
 			try Task.checkCancellation()
-			if projectParent == nil { return try ExportFolderAccess(root: chosen, folder: chosen, create: false) }
 			guard chosen.standardizedFileURL == expected.standardizedFileURL else {
 				throw ExportProblem("Choose “\(expected.lastPathComponent)” to use its Exports folder, or change Export Destination.")
 			}
 			root = chosen
-			try Self.remember(chosen, key: Self.key(expected), defaults: defaults)
+			do { try Self.remember(chosen, key: Self.key(expected), defaults: defaults) }
+			catch { throw ExportProblem("Trimato couldn’t remember the project folder. Choose another export destination.") }
 		}
 		return try ExportFolderAccess(root: root ?? folder, folder: folder, create: projectParent != nil)
 	}
 
-	func didExport(to url: URL) throws {
-		if mode == .choose { try Self.remember(url, key: AppPreferenceKey.exportLast, defaults: defaults) }
+	var canExport: Bool { folder != nil && !unavailable }
+
+	func selecting(_ url: URL) throws -> Self {
+		_ = try ExportFolderAccess(root: url, folder: url, create: false)
+		if mode == .choose {
+			do { try Self.remember(url, key: AppPreferenceKey.exportLast, defaults: defaults) }
+			catch { throw ExportProblem("Trimato couldn’t remember this folder. Choose another export destination.") }
+		}
+		return Self(override: url, defaults: defaults)
 	}
 }
 

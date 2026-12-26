@@ -58,7 +58,7 @@ struct ExporterWindow: View {
 					Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
 					Button("Export") { session.start() }
 						.keyboardShortcut(.defaultAction)
-						.disabled(ExportNames.clean(session.name).isEmpty ||
+						.disabled(!session.destination.canExport || ExportNames.clean(session.name).isEmpty ||
 							(session.individual && !session.tracks.contains { session.chosen.contains($0.id) }))
 				}
 			}
@@ -92,7 +92,13 @@ struct ExporterWindow: View {
 			VStack(alignment: .leading, spacing: 16) {
 				Text("Export").editorFont(.headline).accessibilityAddTraits(.isHeader)
 				Text(session.issue ?? "").fixedSize(horizontal: false, vertical: true)
-				Button("OK") { session.issue = nil }.keyboardShortcut(.defaultAction)
+				HStack {
+					if let report = session.failureReport {
+						Button("Save Export Report…") { ExportReportSave.save(report) }
+					}
+					Spacer()
+					Button("OK") { session.issue = nil }.keyboardShortcut(.defaultAction)
+				}
 			}.padding().frame(width: 440).editorAppearance()
 		}
 	}
@@ -106,7 +112,8 @@ struct ExporterWindow: View {
 				guard let window = NSApp.keyWindow else { return }
 				Task {
 					if let url = await ExportDestination.choose(in: window, initial: session.destination.folder) {
-						session.destination = ExportDestination(projectURL: session.projectURL, override: url)
+						do { session.destination = try session.destination.selecting(url) }
+						catch { session.issue = error.localizedDescription }
 					}
 				}
 			}
@@ -162,26 +169,42 @@ struct ExporterWindow: View {
 	private var tabs: some View {
 		let available = ExporterTab.available(in: session)
 		let current = selectedTab.flatMap { available.contains($0) ? $0 : nil } ?? available.first ?? .video
-		return TabView(selection: Binding(get: { current }, set: { selectedTab = $0 })) {
-			ForEach(available, id: \.self) { tab in
-				VStack(alignment: .leading, spacing: 8) {
-					switch tab {
-					case .tracks: ProjectTrackExportView(session: session, index: $trackPage)
-					case .video: videoOptions
-					case .audio: audioOptions
-					case .companions: companions
-					}
-				}
-				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-				.padding(10)
-				.tabItem { Text(tab.rawValue) }
-				.tag(tab)
+		let control = TabView(selection: Binding(get: { current }, set: { selectedTab = $0 })) {
+			if available.contains(.tracks) {
+				tabContent { ProjectTrackExportView(session: session, index: $trackPage) }
+					.tabItem { Text("Tracks") }.tag(ExporterTab.tracks)
+			}
+			if available.contains(.video) {
+				tabContent { videoOptions }
+					.tabItem { Text("Video") }.tag(ExporterTab.video)
+			}
+			if available.contains(.audio) {
+				tabContent { audioOptions }
+					.tabItem { Text("Audio") }.tag(ExporterTab.audio)
+			}
+			if available.contains(.companions) {
+				tabContent { companions }
+					.tabItem { Text("Captions and Chapters") }.tag(ExporterTab.companions)
+			}
+		}
+		// Starting in macOS 15 the automatic style can move tabs to the scene toolbar.
+		return Group {
+			if #available(macOS 15, *) {
+				control.tabViewStyle(.grouped)
+			} else {
+				control
 			}
 		}
 		.frame(minHeight: 310 + 80 * (textSize.scale - 1))
 		.onChange(of: available, initial: true) { _, _ in
 			if selectedTab != current { selectedTab = current }
 		}
+	}
+
+	private func tabContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+		VStack(alignment: .leading, spacing: 8, content: content)
+			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+			.padding(10)
 	}
 
 	@ViewBuilder private var videoOptions: some View {
