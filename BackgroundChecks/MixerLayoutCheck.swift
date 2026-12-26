@@ -47,7 +47,7 @@ import QuartzCore
         print("PASS: Mixer host follows small, large and restored viewport sizes without showing a window")
         // The actual shared slider must expose its native label, value and actions.
         var pan = 0.0
-        let sliderHost = NSHostingController(rootView: AudioValueSlider(label: "Pan", value: Binding(get: { pan }, set: { pan = $0 }), range: -1...1, step: 0.01, unit: "", identifier: "layout.check.pan", spokenValue: MixerValue.position))
+        let sliderHost = NSHostingController(rootView: AudioValueSlider(label: "Pan", value: Binding(get: { pan }, set: { pan = $0 }), range: -1...1, step: 0.01, unit: "", identifier: "layout.check.pan", spokenValue: MixerValue.position).environment(\.accessibilityEnabled, true))
         window.contentViewController = sliderHost
         sliderHost.view.layoutSubtreeIfNeeded()
         try? await Task.sleep(for: .milliseconds(50))
@@ -60,21 +60,17 @@ import QuartzCore
             }
             return nil
         }
-        guard let slider = find(sliderHost.view) else {
-            print("LIMITATION: hidden host did not expose AXSlider; native accessibility remains unverified")
-            session.close(); window.close(); return
-        }
-        let label = slider.value(forKey: "accessibilityLabel") as? String ?? ""
-        precondition(label == "Pan", "Incorrect native label: \(label)")
-        let increment = NSSelectorFromString("accessibilityPerformIncrement")
-        let decrement = NSSelectorFromString("accessibilityPerformDecrement")
-        typealias Action = @convention(c) (AnyObject, Selector) -> Bool
-        for (selector, expected) in [(increment, 0.01), (decrement, 0.0)] {
-            precondition(slider.responds(to: selector))
-            let action = unsafeBitCast(slider.method(for: selector), to: Action.self)
-            precondition(action(slider, selector))
-            precondition(abs(pan - expected) < 0.00001, "Adjustment precision changed: \(pan)")
-        }
+		guard let slider = find(sliderHost.view) else { fatalError("Mixer Pan slider missing from accessibility hierarchy") }
+		let title = slider.value(forKey: "accessibilityTitleUIElement") as? NSObject
+		let label = title?.value(forKey: "accessibilityValue") as? String
+		precondition(label == "Pan", "Missing linked Pan label")
+		precondition(slider.value(forKey: "accessibilityValueDescription") as? String == "Center")
+		precondition(slider.responds(to: NSSelectorFromString("accessibilityPerformIncrement")))
+		precondition(slider.responds(to: NSSelectorFromString("accessibilityPerformDecrement")))
+		_ = (slider as AnyObject).accessibilityPerformIncrement()
+		precondition(abs(pan - 0.01) < 0.00001, "Increment precision changed")
+		_ = (slider as AnyObject).accessibilityPerformDecrement()
+		precondition(abs(pan) < 0.00001, "Decrement did not restore center")
         precondition(!window.isVisible && !app.isActive)
         print("PASS: native Pan label, slider role, increment/decrement precision; no window shown or activated")
         session.close()

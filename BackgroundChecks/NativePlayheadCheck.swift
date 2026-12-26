@@ -112,7 +112,7 @@ struct PlayheadHost: View {
                     if feedback == .whenStopped {
                         precondition(value as? String == state.timecode && description as? String == state.timecode)
                     } else {
-                        precondition(value == nil && description == nil, "Quiet mode exposed a value: \(String(describing: value))")
+                        precondition(value as? String == "" && description as? String == "", "Quiet mode exposed a value: \(String(describing: value))")
                     }
                     precondition(!(value is NSNumber), "Native numeric fallback remains")
                     precondition(slider.doubleValue == position)
@@ -121,24 +121,30 @@ struct PlayheadHost: View {
             state.fraction = 0.5
             try await settle()
             let writes = state.writes
-            precondition(cell.accessibilityPerformIncrement())
-            precondition(abs(state.fraction - (0.5 + 1.0 / 3000)) < 1e-10)
-            precondition(cell.accessibilityValue() == nil, "Adjustment spoke before settling")
+			let previous = feedback == .whenStopped ? state.timecode : ""
+			precondition(cell.accessibilityPerformIncrement())
+			precondition(abs(state.fraction - (0.5 + 1.0 / 3000)) < 1e-10)
+			precondition(cell.accessibilityValue() as? String == previous && cell.accessibilityValueDescription() == previous,
+				"Adjustment cleared or replaced the settled value before the seek")
             try await settle()
             precondition(cell.accessibilityPerformDecrement())
             precondition(abs(state.fraction - 0.5) < 1e-10 && state.writes == writes + 2)
             try await settle()
-            if feedback != .whenStopped { precondition(cell.accessibilityValue() == nil && cell.accessibilityValueDescription() == nil) }
+			let after = feedback == .whenStopped ? state.timecode : ""
+			precondition(cell.accessibilityValue() as? String == after && cell.accessibilityValueDescription() == after)
         }
-        print("PASS: 30 native accessibility cases; no numeric fallback; quiet values remain absent during updates and frame adjustments; stable slider identity")
-        state.feedback = .whenStopped
-        state.moving = true
-        for tick in 1...60 {
-            state.fraction = Double(tick) / 100
-            try await settle()
-            precondition(cell.accessibilityValue() == nil && cell.accessibilityValueDescription() == nil,
-                         "Playback exposed a spoken value")
-        }
+        print("PASS: 30 native accessibility cases; no numeric fallback; On Demand descriptions stay empty during updates and frame adjustments; stable slider identity")
+		state.feedback = .whenStopped
+		try await settle()
+		let stopped = state.timecode
+		state.moving = true
+		for tick in 1...60 {
+			state.fraction = Double(tick) / 100
+			try await settle()
+			precondition(slider.doubleValue == state.fraction)
+			precondition(cell.accessibilityValue() as? String == stopped && cell.accessibilityValueDescription() == stopped,
+				"Playback changed the last settled value")
+		}
         state.moving = false
         try await settle()
         precondition(cell.accessibilityValue() as? String == state.timecode)
@@ -154,7 +160,7 @@ struct PlayheadHost: View {
 			for position in [0.1, 0.7] {
 				state.fraction = position
 				try await settle()
-				let expected = feedback == .whenStopped ? state.timecode : nil
+				let expected = feedback == .whenStopped ? state.timecode : ""
 				precondition(cell.accessibilityValue() as? String == expected)
 				precondition(cell.accessibilityValueDescription() == expected)
 				precondition(slider.doubleValue == position && elements().map(ObjectIdentifier.init) == [identity])
@@ -165,12 +171,12 @@ struct PlayheadHost: View {
         state.fraction = 0.6; try await settle()
         state.moving = true; try await settle()
         try await Task.sleep(for: .milliseconds(300))
-        precondition(cell.accessibilityValue() == nil, "Playback did not clear the stopped value")
+		precondition(cell.accessibilityValue() as? String == state.timecode, "Playback lost the last stopped value")
         state.moving = false; try await settle()
         state.feedback = .onDemand; try await settle()
         try await Task.sleep(for: .milliseconds(300))
-        precondition(cell.accessibilityValue() == nil, "On Demand did not clear the stopped value")
-		print("PASS: playback exposes no timecode; an unfocused slider refreshes in When Stopped; silent refreshes respect both feedback modes")
+		precondition(cell.accessibilityValue() as? String == "" && cell.accessibilityValueDescription() == "", "On Demand exposed a value")
+		print("PASS: playback holds the settled value; an unfocused slider refreshes in When Stopped; silent refreshes respect both feedback modes")
         cell.setAccessibilityValue(NSNumber(value: 0.25))
         precondition(state.fraction == 0.25, "Native accessibility setter did not seek")
         try await settle()

@@ -7,6 +7,39 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct CaptionWorkflowTests {
+	@Test func captionPaneReturnsToTheEditedCueOnCancelAndSave() async throws {
+		let controller = controller()
+		_ = try controller.addCaptionCue(start: ProjectTime(seconds: 1), end: ProjectTime(seconds: 2), text: "First")
+		let id = try controller.addCaptionCue(start: ProjectTime(seconds: 3), end: ProjectTime(seconds: 4), text: "Second")
+		let pane = CaptionEditorWindowCoordinator(controller: controller)
+		let editorRevision = controller.editorFocusRestoreRequest
+		for save in [false, true] {
+			let revision = controller.timelineFocusRestoreRequest
+			let cue = try #require(controller.project.captionCue(id: id))
+			pane.open(cue: cue)
+			let session = try #require(pane.activeSession)
+			#expect(controller.toolPane == .caption)
+			#expect(controller.isCaptionEditorOpen)
+			let focus = controller.toolFocusRevision
+			controller.requestCaptionEditor()
+			#expect(controller.toolFocusRevision == focus + 1)
+			#expect(pane.activeSession === session)
+			session.text = "Changed"
+			if save { session.save() } else { session.cancel() }
+			#expect(pane.activeSession == nil)
+			#expect(controller.toolPane == nil)
+			#expect(!controller.isCaptionEditorOpen)
+			#expect(controller.project.captionCue(id: id)?.text == (save ? "Changed" : "Second"))
+			for _ in 0..<100 {
+				if controller.timelineFocusRestoreRequest != revision { break }
+				try await Task.sleep(for: .milliseconds(5))
+			}
+			#expect(controller.timelineFocusRestoreRequest == revision + 1)
+			#expect(controller.timelineFocusRestoreTarget == .caption(id))
+			#expect(controller.editorFocusRestoreRequest == editorRevision)
+		}
+	}
+
     @Test func captionControlsUseNativeOrderAndQualifiedTimecodes() async throws {
         let range = ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 3))
         let session = CaptionEditorWindowSession(cue: nil, range: range, save: { _ in }, play: {}, finished: {})

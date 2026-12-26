@@ -14,25 +14,35 @@ import UserNotifications
 
 struct TrimatoTests {
 
-    @Test @MainActor func exportSavePanelUsesOneNativeAccessibleDialog() {
-        let exportPanel = ExportSavePanel(
-            title: "Export Project",
-            baseName: "My Movie",
-            formats: [.h264MP4, .hevcMovie]
-        )
-
-        #expect(exportPanel.panel.title == "Export Project")
-        #expect(exportPanel.panel.prompt == "Export")
-        #expect(exportPanel.panel.nameFieldStringValue == "My Movie.mp4")
-        #expect(exportPanel.panel.accessoryView != nil)
-        #expect(ExportFormatSelectionModel.pickerLabel == "Format")
-
-        exportPanel.formatModel.selectedFormat = .hevcMovie
-
-        #expect(exportPanel.selectedFormat == .hevcMovie)
-        #expect(exportPanel.panel.nameFieldStringValue == "My Movie.mov")
-        #expect(exportPanel.panel.allowedContentTypes == [.quickTimeMovie])
-    }
+	@Test @MainActor func exporterPreservesFormatAndTrackSelectionAcrossChanges() throws {
+		let id = UUID()
+		let segment = SourceSegment(sourceRange: .init(start: .zero, duration: ProjectTime(seconds: 4)))
+		func clip() -> TimelineClip {
+			TimelineClip(assetID: id, name: "Source", segments: [segment], timelineStart: .zero)
+		}
+		var project = TrimatoProject(name: "My Movie")
+		let picture = TimelineTrack(name: "Picture", kind: .video, role: .primaryVideo, clips: [clip()])
+		let voice = TimelineTrack(name: "Voice", kind: .audio, role: .primaryAudio, clips: [clip()])
+		project.tracks = [picture, voice]
+		let session = ExporterSession(.project, origin: nil, name: project.name, project: project,
+			urls: [id: URL(fileURLWithPath: "/fixture.mov")], formats: [.h264MP4, .hevcMovie, .m4a])
+		#expect(session.outputs == [.movie])
+		#expect(try session.jobs().map(\.name) == ["My Movie.mp4"])
+		session.model.selectedFormat = .hevcMovie
+		#expect(try session.jobs().map(\.name) == ["My Movie.mov"])
+		session.kind = .separate
+		session.audioFormat = .wav
+		#expect(ExporterTab.available(in: session) == [.tracks, .video, .audio])
+		#expect(try Set(session.jobs().map(\.name)) == ["My Movie - Picture.mov", "My Movie - Voice.wav"])
+		session.chosen = []
+		#expect(throws: ExportProblem.self) { _ = try session.jobs() }
+		session.chosen = [voice.id]
+		#expect(try session.jobs().map(\.name) == ["My Movie - Voice.wav"])
+		session.kind = .movie
+		#expect(try session.jobs().map(\.name) == ["My Movie.mov"])
+		session.kind = .separate
+		#expect(session.chosen == [voice.id])
+	}
 
     @Test func exportProgressUsesRestrainedAccessiblePercentages() {
         #expect(ExportProgressSheet.accessibilityValue(0.01) == "0 percent")

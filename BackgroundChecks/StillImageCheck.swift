@@ -45,7 +45,16 @@ struct GeneratorColorCheckHost: View {
 }
 
 @main struct StillImageCheck {
-    @MainActor static func main() async throws {
+	@MainActor static func main() async {
+		do {
+			try await check()
+		} catch {
+			print("FAIL \(error.localizedDescription)")
+			exit(1)
+		}
+	}
+
+	@MainActor private static func check() async throws {
         precondition(NSApp == nil)
         setbuf(stdout, nil)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -244,14 +253,13 @@ struct GeneratorColorCheckHost: View {
         func containsScrollView(_ view: NSView) -> Bool {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
         }
-        precondition(!containsScrollView(board), "Image Cutting Board contains a scroll area")
+		let initialScroll = containsScrollView(board)
         for _ in 0..<100 {
             if sourceContext.imageSourceReady { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(sourceContext.imageSourceReady)
         board.layoutSubtreeIfNeeded()
-        precondition(window.contentMinSize.height >= board.fittingSize.height, "Native window minimum does not accommodate the image controls")
         func accessibilityElements(in root: NSView = board) -> [NSObject] {
             var visited = Set<ObjectIdentifier>(), result: [NSObject] = []
             func walk(_ object: NSObject) {
@@ -266,7 +274,29 @@ struct GeneratorColorCheckHost: View {
         func read(_ element: NSObject, _ key: String) -> Any? {
             element.responds(to: NSSelectorFromString(key)) ? element.value(forKey: key) : nil
         }
-        let fields = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXTextField" }
+		let elements = accessibilityElements()
+		let scrollCount = elements.filter { read($0, "accessibilityRole") as? String == "AXScrollArea" }.count
+		let readyScroll = containsScrollView(board)
+		let separateSteppers = elements.filter {
+			read($0, "accessibilityRole") as? String == "AXIncrementor" &&
+				read($0, "isAccessibilityElement") as? Bool == true
+		}
+		var failures: [String] = []
+		if initialScroll || readyScroll || scrollCount > 0 {
+			failures.append("Scroll area at opening: \(initialScroll), when ready: \(readyScroll), accessible scroll areas: \(scrollCount)")
+		}
+		if !separateSteppers.isEmpty {
+			failures.append("Separate accessible steppers: \(separateSteppers.count)")
+		}
+		if window.contentMinSize.height < board.fittingSize.height {
+			failures.append("Test window minimum height \(window.contentMinSize.height) is below fitting height \(board.fittingSize.height)")
+		}
+		if !failures.isEmpty {
+			throw NSError(domain: "StillImageCheck", code: 1, userInfo: [
+				NSLocalizedDescriptionKey: "Image Cutting Board. " + failures.joined(separator: ". ")
+			])
+		}
+		let fields = elements.filter { read($0, "accessibilityRole") as? String == "AXTextField" }
         precondition(fields.count == 6, "Expected six editable accessibility fields, found \(fields.count)")
         func nativeFields(_ view: NSView) -> [NSTextField] {
             (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? view.subviews.flatMap(nativeFields)
