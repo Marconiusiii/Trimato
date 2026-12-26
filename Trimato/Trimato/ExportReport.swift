@@ -328,16 +328,24 @@ nonisolated final class ExportReport: @unchecked Sendable {
 		}
 	}
 
+	// Queue the request before returning to the menu so a later export cannot
+	// replace the requested report while the user chooses a destination.
+	static func capture(file: URL? = nil, completion: @escaping @Sendable (Result<Data?, Error>) -> Void) {
+		queue.async {
+			if let latest, file == nil || file == latest.file {
+				if latest.timer != nil { latest.persist() }
+				completion(.success(latest.lastData))
+				return
+			}
+			do { completion(.success(try Data(contentsOf: file ?? location))) }
+			catch CocoaError.fileReadNoSuchFile { completion(.success(nil)) }
+			catch { completion(.failure(error)) }
+		}
+	}
+
 	static func snapshot(file: URL? = nil) async -> Data? {
 		await withCheckedContinuation { continuation in
-			queue.async {
-				if let latest, file == nil || file == latest.file {
-					if latest.timer != nil { latest.persist() }
-					continuation.resume(returning: latest.lastData)
-				} else {
-					continuation.resume(returning: try? Data(contentsOf: file ?? location))
-				}
-			}
+			capture(file: file) { result in continuation.resume(returning: try? result.get()) }
 		}
 	}
 }

@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import Carbon
 import UniformTypeIdentifiers
 import SwiftUI
@@ -726,51 +727,67 @@ private struct SupportCommands: Commands {
 
 @MainActor
 enum ExportReportSave {
+	private static let log = Logger(subsystem: "com.marconius.trimato", category: "ExportReportSave")
+
 	static func save() {
-		save(nil)
+		log.notice("Latest report requested")
+		ExportReport.capture { result in
+			Task { @MainActor in await present(result) }
+		}
 	}
 
-	static func save(_ failure: Data?) {
-		var owner = NSApp.keyWindow ?? NSApp.modalWindow ?? NSApp.mainWindow
-		while let sheet = owner?.attachedSheet { owner = sheet }
-		guard !(owner is NSSavePanel) else { return }
-		Task {
-			let snapshot: Data?
-			if let failure { snapshot = failure }
-			else { snapshot = await ExportReport.snapshot() }
-			guard let data = snapshot else {
-				showError("Export a project before saving an export report.")
-				return
-			}
-			let panel = NSSavePanel()
-			panel.title = "Save Export Report"
-			panel.nameFieldStringValue = "Trimato Export Report.txt"
-			panel.allowedContentTypes = [.plainText]
-			let response: NSApplication.ModalResponse
-			if let owner, owner.isVisible {
-				guard owner.attachedSheet == nil else {
-					showError("Close the open sheet, then choose Save Export Report again.")
-					return
-				}
-				response = await panel.beginSheetModal(for: owner)
-			} else {
-				response = await panel.begin()
-			}
-			guard response != .cancel else { return }
-			guard response == .OK, let url = panel.url else {
-				showError("Choose Save Export Report again and select a destination.")
-				return
-			}
-			let access = url.startAccessingSecurityScopedResource()
-			defer { if access { url.stopAccessingSecurityScopedResource() } }
+	static func save(_ failure: Data) {
+		log.notice("Failed export report requested")
+		Task { await present(.success(failure)) }
+	}
+
+	private static func present(_ result: Result<Data?, Error>) async {
+		switch result {
+		case .failure:
+			log.error("Report read failed")
+			showError("Trimato couldn’t read the export report. Export the project again to create a new report.")
+		case .success(nil):
+			log.notice("No report available")
+			showError("Export a project before saving an export report.")
+		case .success(let data?):
+			log.notice("Report retrieved")
 			do {
-				try await Task.detached(priority: .utility) {
-					try data.write(to: url, options: .atomic)
-				}.value
+				try await write(data) {
+					let panel = NSSavePanel()
+					panel.title = "Save Export Report"
+					panel.nameFieldStringValue = "Trimato Export Report.txt"
+					panel.allowedContentTypes = [.plainText]
+					log.notice("Requesting standalone Save window")
+					let response = await panel.begin()
+					if response == .cancel { return nil }
+					guard response == .OK, let url = panel.url else {
+						throw SaveError.invalidResponse
+					}
+					return url
+				}
+			} catch SaveError.invalidResponse {
+				log.error("Save window returned an unexpected response")
+				showError("Choose Save Export Report again and select a destination.")
 			} catch {
+				log.error("Report write failed")
 				showError("Choose a different folder with available space and save the report again.")
 			}
 		}
+	}
+
+	private enum SaveError: Error { case invalidResponse }
+
+	static func write(_ data: Data, chooseDestination: () async throws -> URL?) async throws {
+		guard let url = try await chooseDestination() else {
+			log.notice("Report save canceled")
+			return
+		}
+		let access = url.startAccessingSecurityScopedResource()
+		defer { if access { url.stopAccessingSecurityScopedResource() } }
+		try await Task.detached(priority: .utility) {
+			try data.write(to: url, options: .atomic)
+		}.value
+		log.notice("Report saved")
 	}
 
 	private static func showError(_ message: String) {

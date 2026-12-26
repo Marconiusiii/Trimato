@@ -9,6 +9,29 @@ import AVFoundation
 		let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 		let file = root.appendingPathComponent("test-report.txt")
 		let mode = CommandLine.arguments[1]
+		func capture(_ url: URL) async throws -> Data? {
+			try await withCheckedThrowingContinuation { continuation in
+				ExportReport.capture(file: url) { continuation.resume(with: $0) }
+			}
+		}
+		let missing = try await capture(root.appendingPathComponent(UUID().uuidString))
+		precondition(missing == nil)
+		do {
+			_ = try await capture(root)
+			fatalError("A directory is not a report")
+		} catch {}
+		print("PASS: missing and unreadable reports are distinct")
+		if mode == "reopen" {
+			guard let report = try await capture(file) else { fatalError("No saved report") }
+			let text = String(decoding: report, as: UTF8.self)
+			precondition(text.contains("Result: Completed") && !text.contains("PRIVATE"))
+			let copy = root.appendingPathComponent("Reopened Report.txt")
+			try await ExportReportSave.write(report) { copy }
+			let bytes = try Data(contentsOf: copy)
+			precondition(bytes == report && NSApp == nil)
+			print("PASS: fresh process retrieved the persisted report and saved an identical copy")
+			return
+		}
 		if mode == "recover" {
 			let data = await ExportReport.snapshot(file: file)
 			let text = String(decoding: data ?? Data(), as: UTF8.self)
@@ -44,10 +67,29 @@ import AVFoundation
 		failed.finish(.failed)
 		let failure = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
 		precondition(failure.contains("Result: Failed") && failure.contains("-11800") && !failure.contains("PRIVATE"))
-		let cancelled = begin(.wav)
-		cancelled.finish(.cancelled)
+		let destination = root.appendingPathComponent("Saved Report.txt")
+		guard let captured = try await capture(file) else { fatalError("Missing failure report") }
+		try await ExportReportSave.write(captured) {
+			let cancelled = begin(.wav)
+			cancelled.finish(.cancelled)
+			_ = await cancelled.finalSnapshot()
+			return destination
+		}
+		let saved = try Data(contentsOf: destination)
+		precondition(saved == Data(failure.utf8))
 		let cancel = String(decoding: await ExportReport.snapshot(file: file) ?? Data(), as: UTF8.self)
 		precondition(cancel.contains("Result: Cancelled") && !cancel.contains("-11800"))
+		try await ExportReportSave.write(Data(cancel.utf8)) { nil }
+		let unchanged = try Data(contentsOf: destination)
+		precondition(unchanged == saved)
+		do {
+			try await ExportReportSave.write(captured) { root.appendingPathComponent("missing/report.txt") }
+			fatalError("Invalid destination accepted")
+		} catch {}
+		try await ExportReportSave.write(Data(cancel.utf8)) { destination }
+		let replacement = try Data(contentsOf: destination)
+		precondition(replacement == Data(cancel.utf8))
+		print("PASS: saved bytes, cancellation, write failure, retry and replacement")
 		let pinned = await failed.finalSnapshot()
 		precondition(pinned == Data(failure.utf8))
 		print("PASS: failure report retained separately from the latest export, redaction and cancellation")
