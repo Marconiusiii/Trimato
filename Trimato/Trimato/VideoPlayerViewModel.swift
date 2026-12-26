@@ -1139,6 +1139,11 @@ final class VideoPlayerViewModel: ObservableObject {
         return (rendered, [range ?? CMTimeRange(start: .zero, duration: timeline.duration)])
     }
 
+	private func exportProjectContext(_ window: NSWindow) -> ProjectController? {
+		guard let context = ClipEditorCommandRouter.shared.activeContext, context.hostWindow === window else { return nil }
+		return context.controller
+	}
+
     func exportTrimmedClip() {
         guard preparePlayback?() != false, clipEffectsReady else { announce("Wait for a valid clip preview before exporting"); return }
         guard NSApp.modalWindow == nil, !isExporting, !isPresentingExportPanel, !isApplyingEdit else { return }
@@ -1212,21 +1217,62 @@ final class VideoPlayerViewModel: ObservableObject {
 				self.isPresentingExportPanel = false
 				return
 			}
-			let savePanel = ExportSavePanel(title: "Export Clip", baseName: baseName, formats: formats,
-				offersAudioChoice: self.hasSpatialAudio && mixedAudio == nil,
-				originalExtension: mediaSource.originalURL.pathExtension,
-				originalContentType: mediaSource.contentType, audioContext: context, videoContext: picture)
-            let selection = await savePanel.selection(parentWindow: parentWindow)
-            self.isPresentingExportPanel = false
-            guard let selection else { return }
-            self.startClipExport(
-                mediaSource: mediaSource,
-                sourceRanges: sourceRanges,
-                format: selection.format,
-				outputURL: selection.url, audioMode: selection.audioMode, settings: selection.settings, video: selection.video, mixedAudio: mixedAudio, returnWindow: parentWindow
-            )
-        }
-    }
+			self.isPresentingExportPanel = false
+			let owner = self.exportProjectContext(parentWindow)
+			let session = ExporterSession(.clip, origin: parentWindow, name: baseName,
+				projectURL: owner?.projectSaveCoordinator?.projectURL, bookmark: owner?.project.recordingsFolderBookmark,
+				urls: [UUID(): originalURL, UUID(): mediaSource.originalURL], formats: formats, audio: context, video: picture,
+				spatial: self.hasSpatialAudio && mixedAudio == nil)
+			session.originalExtension = mediaSource.originalURL.pathExtension
+			if let owner { session.additionalSources = Array(owner.resolvedMediaURLs().values) }
+			session.context = .clip
+			session.clip = { selection, progress in
+				let format = selection.format
+				let outputURL = selection.url
+				let settings = selection.settings
+				let video = selection.video
+				let audioMode = selection.audioMode
+				if let mixedAudio, format.isAudioOnly {
+					try await mixedAudio.mix.exportAudio(asset: mixedAudio.asset, range: mixedAudio.range,
+														format: format, to: outputURL, settings: settings, progress: progress)
+					return
+				}
+				switch mediaSource.mode {
+				case .nativePassthrough:
+					try await ClipExporter.export(
+						asset: mediaSource.originalAsset, sourceRanges: sourceRanges,
+						sourceContentType: mediaSource.contentType, format: format,
+						to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, video: video, progress: progress
+					)
+				case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
+					try await FFmpegClipExporter.export(
+						sourceURL: mediaSource.originalURL, sourceRanges: sourceRanges,
+						hasAudio: mediaSource.hasAudio, format: format,
+						to: outputURL, audioMode: audioMode, settings: settings, video: video, progress: progress
+					)
+				}
+			}
+			self.presentExporter(session, source: originalURL, timeline: editTimeline)
+		}
+	}
+
+	private func presentExporter(_ session: ExporterSession, source: URL, timeline: ClipEditTimeline) {
+		let start = inMarker
+		let end = outMarker
+		let preview = activeAudioPreviewURL
+		let mix = standaloneMix
+		session.valid = { [weak self] in
+			guard let self else { return false }
+			return self.mediaSource?.originalURL == source && self.editTimeline == timeline &&
+				self.inMarker == start && self.outMarker == end && self.standaloneMix == mix && self.activeAudioPreviewURL == preview
+		}
+		session.available = { [weak self] in self?.isExporting == false }
+		session.running = { [weak self] task in
+			self?.isExporting = task != nil
+			self?.exportTask = task
+		}
+		session.present()
+	}
 
     func exportWaveformImage() {
         guard canExportWaveform, NSApp.modalWindow == nil,
@@ -1245,61 +1291,18 @@ final class VideoPlayerViewModel: ObservableObject {
             asset = mediaSource.usesProxy ? mediaSource.playbackAsset : mediaSource.originalAsset
         }
         let baseName = mediaSource.originalURL.deletingPathExtension().lastPathComponent + "-waveform"
-        let panel = WaveformImageSavePanel(baseName: baseName)
-        isPresentingExportPanel = true
-        Task { @MainActor [weak self] in
-            let selection = await panel.selection(parentWindow: window)
-            guard let self else { return }
-            self.isPresentingExportPanel = false
-            guard let selection else { return }
-            self.runClipExport(outputURL: selection.url, status: "Exporting waveform image",
-                               progressTitle: "Exporting Waveform Image", initialProgress: 0,
-							failureTitle: "Waveform Image Could Not Be Exported", context: .waveform, returnWindow: window) { progress in
-                try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
-                    protecting: mediaSource.originalURL, format: selection.format, to: selection.url,
-					mix: mix, options: selection.options, progress: progress)
-            }
-        }
-    }
-
-    private func startClipExport(
-        mediaSource: MediaSource,
-        sourceRanges: [CMTimeRange],
-        format: ExportFormat,
-        outputURL: URL,
-        audioMode: ExportAudioMode,
-		settings: AudioExportSettings, video: VideoExportSettings,
-		mixedAudio: (asset: AVAsset, mix: StandaloneClipMix, range: CMTimeRange)?,
-		returnWindow: NSWindow
-    ) {
-        let original = self.mediaSource?.originalURL
-        runClipExport(outputURL: outputURL, status: "Exporting clip",
-                      progressTitle: "Exporting Clip", initialProgress: format == .original ? nil : 0,
-					failureTitle: "Clip Could Not Be Exported", returnWindow: returnWindow) { progress in
-            if let original {
-                try ExportFileCommit.protectSources([original], destination: outputURL)
-            }
-            if let mixedAudio, format.isAudioOnly {
-                try await mixedAudio.mix.exportAudio(asset: mixedAudio.asset, range: mixedAudio.range,
-													format: format, to: outputURL, settings: settings, progress: progress)
-                return
-            }
-            switch mediaSource.mode {
-            case .nativePassthrough:
-                try await ClipExporter.export(
-                    asset: mediaSource.originalAsset, sourceRanges: sourceRanges,
-                    sourceContentType: mediaSource.contentType, format: format,
-					to: outputURL, preserveSpatialAudio: audioMode == .preserveSpatial, settings: settings, video: video, progress: progress
-                )
-            case .nativePlaybackMP4Export, .proxyPlaybackMP4Export:
-                try await FFmpegClipExporter.export(
-                    sourceURL: mediaSource.originalURL, sourceRanges: sourceRanges,
-                    hasAudio: mediaSource.hasAudio, format: format,
-					to: outputURL, audioMode: audioMode, settings: settings, video: video, progress: progress
-                )
-            }
-        }
-    }
+		let owner = exportProjectContext(window)
+		let session = ExporterSession(.waveform, origin: window, name: baseName,
+			projectURL: owner?.projectSaveCoordinator?.projectURL, bookmark: owner?.project.recordingsFolderBookmark, urls: [UUID(): mediaSource.originalURL])
+		if let owner { session.additionalSources = Array(owner.resolvedMediaURLs().values) }
+		session.context = .waveform
+		session.waveform = { url, format, options, progress in
+			try await WaveformImageExporter.export(asset: asset, sourceRanges: ranges,
+				protecting: mediaSource.originalURL, format: format, to: url,
+				mix: mix, options: options, progress: progress)
+		}
+		presentExporter(session, source: mediaSource.originalURL, timeline: editTimeline)
+	}
 
 	func runClipExport(
 		outputURL: URL,

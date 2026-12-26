@@ -5,7 +5,7 @@ struct VideoExportSettingsView: View {
 	let format: ExportFormat
 	let audio: AudioExportSettings
 	@Binding var settings: VideoExportSettings
-	@State private var expanded = false
+	@Binding var expanded: Bool
 
 	private var size: CGSize { settings.size(context.size) }
 	private var rate: Double { settings.fps > 0 ? settings.fps : context.rate }

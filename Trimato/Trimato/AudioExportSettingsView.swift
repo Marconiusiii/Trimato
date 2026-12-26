@@ -4,7 +4,7 @@ struct AudioExportSettingsView: View {
 	let context: AudioExportContext
 	let format: ExportFormat
 	@Binding var settings: AudioExportSettings
-	@State private var expanded = false
+	@Binding var expanded: Bool
 
 	private var matchChannels: Int {
 		context.mixed && !format.usesAAC && settings == .automatic ? 2 : context.source.channels

@@ -143,6 +143,10 @@ struct ProjectTimelineView: View {
                         }
                     }
                     .disabled(controller.activeTimelineTrack?.kind != .audio && controller.activeTimelineTrack?.kind != .video)
+					if let track = controller.activeTimelineTrack, track.kind == .audio || track.kind == .video {
+						Button("Export Track…") { controller.exportProject(track: track.id) }
+							.disabled(track.clips.isEmpty || !controller.canExportProject)
+					}
                     Divider()
                     Button("Add Track…") { beginAddTrack() }
                     Button("Rename Track…") { beginRenameTrack() }

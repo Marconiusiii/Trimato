@@ -192,14 +192,15 @@ nonisolated enum ProjectCompositionBuilder {
         progress: (@MainActor @Sendable (Double) -> Void)? = nil,
         preserveHDR: Bool = AppPreferences.preserveHDR(),
         audioMode: ExportAudioMode = .preserveSpatial,
-        forceSpatialProcessing: Bool = false
+		forceSpatialProcessing: Bool = false,
+		exportTimeline: TrimatoProject? = nil
     ) async throws -> ProjectCompositionResult {
 		let project = projectWithSilentFreezeIntervals(original)
         if project.tracks.flatMap(\.clips).contains(where: { project.asset(id: $0.assetID)?.image != nil }) {
             let (prepared, urls, images) = try await StillImageRenderer.prepare(project: project, urls: mediaURLs)
             do {
                 var result = try await build(project: prepared, mediaURLs: urls, purpose: purpose, progress: progress,
-                    preserveHDR: preserveHDR, audioMode: audioMode, forceSpatialProcessing: forceSpatialProcessing)
+					preserveHDR: preserveHDR, audioMode: audioMode, forceSpatialProcessing: forceSpatialProcessing, exportTimeline: exportTimeline)
                 result.temporaryMediaURLs += images
                 return result
             } catch { images.forEach { try? FileManager.default.removeItem(at: $0) }; throw error }
@@ -208,7 +209,7 @@ nonisolated enum ProjectCompositionBuilder {
             if audioMode == .highQualityStereo {
                 // Use the same sample-aligned rendered edit for both delivery
                 // choices whenever the project supports spatial processing.
-                if (try? await SpatialAudioPlan.project(project, urls: mediaURLs)) != nil {
+				if exportTimeline == nil, (try? await SpatialAudioPlan.project(project, urls: mediaURLs)) != nil {
                     let spatialResult = try await build(project: project, mediaURLs: mediaURLs, purpose: .finalExport,
                         progress: progress, preserveHDR: preserveHDR, audioMode: .preserveSpatial, forceSpatialProcessing: true)
                     do {
@@ -246,7 +247,7 @@ nonisolated enum ProjectCompositionBuilder {
                             urls[id] = stereo
                         }
                     }
-                    var result = try await buildComposition(project: project, mediaURLs: urls, purpose: purpose, progress: progress, preserveHDR: preserveHDR)
+					var result = try await buildComposition(project: project, mediaURLs: urls, purpose: purpose, progress: progress, preserveHDR: preserveHDR, exportTimeline: exportTimeline)
                     result.temporaryMediaURLs += temporary
                     return result
                 } catch { for url in temporary { try? FileManager.default.removeItem(at: url) }; throw error }
@@ -348,9 +349,11 @@ nonisolated enum ProjectCompositionBuilder {
         mediaURLs: [UUID: URL],
         purpose: ProjectCompositionPurpose = .preview,
         progress: (@MainActor @Sendable (Double) -> Void)? = nil,
-        preserveHDR: Bool = AppPreferences.preserveHDR()
-    ) async throws -> ProjectCompositionResult {
-        guard project.tracks.contains(where: { !$0.clips.isEmpty }) else { throw ProjectCompositionError.emptyTimeline }
+		preserveHDR: Bool = AppPreferences.preserveHDR(),
+		exportTimeline: TrimatoProject? = nil
+	) async throws -> ProjectCompositionResult {
+		let timeline = exportTimeline ?? project
+		guard project.tracks.contains(where: { !$0.clips.isEmpty }) else { throw ProjectCompositionError.emptyTimeline }
         var sourceFormats: [AudioProcessingFormat] = []
         let audioIDs = Set(project.tracks.filter { $0.kind == .audio }.flatMap(\.clips).map(\.assetID))
         for id in audioIDs {
@@ -794,7 +797,7 @@ nonisolated enum ProjectCompositionBuilder {
             // the HDR picture through Core Animation's post-processing surface can clip it.
             for cue in project.captionTrack?.captionCues ?? [] {
                 let start = max(cue.start, .zero)
-                let end = min(cue.end, project.duration)
+				let end = min(cue.end, timeline.duration)
                 guard end > start else { continue }
                 var definition = GeneratorDefinition()
                 definition.kind = .text
@@ -815,18 +818,22 @@ nonisolated enum ProjectCompositionBuilder {
             }
         }
 
+		if exportTimeline != nil, project.hasTimelineVideo, composition.duration < timeline.duration.cmTime {
+			composition.insertEmptyTimeRange(CMTimeRange(start: composition.duration, end: timeline.duration.cmTime))
+		}
         let videoComposition: AVMutableVideoComposition?
         if primaryVideo != nil || cutawayVideo != nil || !additionalVideoTracks.isEmpty {
             guard let renderSize else { throw ProjectCompositionError.unresolvedFormat }
-            let composition = AVMutableVideoComposition()
+			let exportAsset = composition
+			let composition = AVMutableVideoComposition()
             composition.renderSize = renderSize
             colorPolicy.apply(to: composition)
             composition.frameDuration = CMTime(
                 seconds: 1 / projectFrameRate,
                 preferredTimescale: ProjectTime.defaultTimescale
             )
-            composition.instructions = makeVideoInstructions(
-                duration: project.duration,
+			let instructions = makeVideoInstructions(
+				duration: timeline.duration,
                 primaryTrack: primaryVideo,
                 primaryTransforms: primaryTransforms,
                 cutawayTrack: cutawayVideo,
@@ -836,8 +843,12 @@ nonisolated enum ProjectCompositionBuilder {
                 transitionTracks: transitionVideoTracks,
                 transitions: project.transitions,
                 primaryTimelineTrack: project.tracks.first(where: { $0.role == .primaryVideo }),
-                timelineTracks: project.tracks
+				timelineTracks: project.tracks, omitEmptyPrimary: exportTimeline != nil
             )
+			composition.instructions = instructions
+			if exportTimeline != nil {
+				try await supplyGapFrames(in: instructions, asset: exportAsset, rate: projectFrameRate)
+			}
             if !imageBlends.isEmpty {
                 composition.customVideoCompositorClass = ImageBlendCompositor.self
                 composition.instructions = composition.instructions.compactMap { ($0 as? AVVideoCompositionInstruction).map { {
@@ -851,7 +862,7 @@ nonisolated enum ProjectCompositionBuilder {
                     cues: project.captionTrack?.captionCues ?? [],
                     to: composition,
                     renderSize: renderSize,
-                    duration: project.duration
+					duration: timeline.duration
                 )
             }
             videoComposition = composition
@@ -879,7 +890,7 @@ nonisolated enum ProjectCompositionBuilder {
         else {
             let base = AVMutableAudioMix()
             base.inputParameters = parameters
-            audioMix = refreshingAudioEnvelopes(project: project, original: base, bindings: mixBindings)
+			audioMix = refreshingAudioEnvelopes(project: timeline, original: base, bindings: mixBindings)
         }
 
         let result = ProjectCompositionResult(
@@ -1076,6 +1087,37 @@ nonisolated enum ProjectCompositionBuilder {
 			.concatenating(CGAffineTransform(translationX: offsetX, y: offsetY))
     }
 
+	// The custom compositor needs a timed source to receive requests in empty
+	// intervals. Reuse a short, low-resolution source at the project frame rate.
+	private static func supplyGapFrames(in instructions: [AVVideoCompositionInstructionProtocol],
+		asset: AVMutableComposition, rate: Double) async throws {
+		let gaps = instructions.compactMap { $0 as? AVMutableVideoCompositionInstruction }.filter { $0.layerInstructions.isEmpty }
+		guard !gaps.isEmpty else { return }
+		var black = GeneratorDefinition()
+		black.width = 128
+		black.height = 128
+		black.frameRate = rate
+		black.duration = ProjectTime(seconds: 5)
+		let source = AVURLAsset(url: try await GeneratorRenderer.ensure(black))
+		guard let video = try await source.loadTracks(withMediaType: .video).first,
+			let clock = asset.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+			else { throw ProjectCompositionError.cannotCreateTrack }
+		let available = try await video.load(.timeRange)
+		guard available.duration.isNumeric, available.duration > .zero else { throw ProjectCompositionError.cannotCreateTrack }
+		for gap in gaps {
+			var start = gap.timeRange.start
+			while start < gap.timeRange.end {
+				try Task.checkCancellation()
+				let length = CMTimeMinimum(available.duration, gap.timeRange.end - start)
+				try clock.insertTimeRange(CMTimeRange(start: available.start, duration: length), of: video, at: start)
+				start = start + length
+			}
+			let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: clock)
+			layer.setOpacity(0, at: gap.timeRange.start)
+			gap.layerInstructions = [layer]
+		}
+	}
+
     private static func makeVideoInstructions(
         duration: ProjectTime,
         primaryTrack: AVCompositionTrack?,
@@ -1087,7 +1129,7 @@ nonisolated enum ProjectCompositionBuilder {
         transitionTracks: [(track: AVMutableCompositionTrack, range: ProjectTimeRange, sourceID: UUID)],
         transitions: [TimelineTransition],
         primaryTimelineTrack: TimelineTrack?,
-        timelineTracks: [TimelineTrack]
+		timelineTracks: [TimelineTrack], omitEmptyPrimary: Bool
     ) -> [AVVideoCompositionInstructionProtocol] {
         var boundaries = [ProjectTime.zero, duration]
         boundaries.append(contentsOf: primaryTransforms.flatMap { [$0.0.start, $0.0.end] })
@@ -1121,7 +1163,8 @@ nonisolated enum ProjectCompositionBuilder {
                 return layer
             }
             let primaryTransition = transitionLayer(for: primaryTimelineTrack?.id)
-            let primaryLayer: AVMutableVideoCompositionLayerInstruction? = primaryTrack.map {
+			let hasPicture = primaryTransforms.contains { start >= $0.0.start && start < $0.0.end }
+			let primaryLayer: AVMutableVideoCompositionLayerInstruction? = omitEmptyPrimary && !hasPicture ? nil : primaryTrack.map {
                 AVMutableVideoCompositionLayerInstruction(assetTrack: $0)
             }
             if let primaryLayer,

@@ -1,6 +1,10 @@
 import Foundation
 
 nonisolated enum AppPreferenceKey {
+	static let exportDestination = "exportDestination"
+	static let exportCustom = "exportCustomFolder"
+	static let exportLast = "exportLastFolder"
+	static let exportProjectAccess = "exportFolderAccess."
     static let markerAudio = "markerAudio"
     static let processingSounds = "processingSounds"
     static let exportCompletionSound = "exportCompletionSound"

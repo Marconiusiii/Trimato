@@ -82,6 +82,7 @@ struct MediaCacheSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
+			ExportDestinationSettingsView()
             Text("Media cache storage")
                 .editorFont(.headline)
                 .accessibilityAddTraits(.isHeader)

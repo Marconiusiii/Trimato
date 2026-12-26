@@ -140,11 +140,6 @@ struct EditorWorkspaceView: View {
                     projectWindowSaveCoordinator.toolDraftDidClose()
                 }
             }
-            .sheet(item: $controller.pictureExportRequest, onDismiss: controller.pictureExportSheetDismissed) { request in
-				PictureExportSheet(request: request, cancel: { controller.pictureExportRequest = nil }) { captions, language, chapters, settings, video in
-					controller.confirmPictureExport(request, captions: captions, language: language, chapters: chapters, settings: settings, video: video)
-                }
-            }
             .sheet(item: $controller.editingMarker) { marker in
                 MarkerEditorSheet(marker: marker, save: controller.saveMarker, cancel: { controller.editingMarker = nil })
             }
@@ -266,12 +261,6 @@ struct EditorWorkspaceView: View {
         }
             .frame(minWidth: 800, minHeight: 720)
             .operationProgress(
-                exportOperation,
-                outcome: controller.presentedError == nil ? .completed : .failed,
-                returnWindow: projectWindowSaveCoordinator.attachedWindow,
-                waitsForReturnWindow: true
-            )
-            .operationProgress(
                 importOperation,
                 outcome: controller.importOutcome,
                 completionPending: controller.isImporting,
@@ -314,13 +303,6 @@ struct EditorWorkspaceView: View {
         case .removeTransition(let id): controller.deleteTransition(id: id)
         case nil: break
         }
-    }
-
-    private var exportOperation: OperationProgress? {
-        guard controller.isExporting else { return nil }
-		return OperationProgress(title: "Exporting Project", progress: controller.exportProgress,
-			detail: controller.isRetryingExport ? "Retrying export" : nil,
-			cancel: { controller.cancelExport() }, offersExportReport: controller.activeReport != nil, presentsFailureMessage: true)
     }
 
     private var importOperation: OperationProgress? {

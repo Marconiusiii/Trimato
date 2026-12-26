@@ -54,12 +54,13 @@ enum ProjectExporter {
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveHDR: Bool = AppPreferences.preserveHDR(),
 		webOptimized: Bool = false,
-		nativeStallLimit: Duration = .seconds(300)
+		nativeStallLimit: Duration = .seconds(300),
+		output: ProjectTrackExport = .movie
 	) async throws {
 		do {
 			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
 				format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
-				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit)
+				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit, output: output)
 		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized && settings == .automatic && video == .automatic {
 			try Task.checkCancellation()
 			// Rebuild from the originals so the audio processors and video
@@ -70,7 +71,7 @@ enum ProjectExporter {
 			do {
 				try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
 					format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
-					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit)
+					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit, output: output)
 				ExportReport.current?.event("Broad compatibility MP4 retry completed")
 			} catch ExportFailure.stalled {
 				try Task.checkCancellation()
@@ -83,19 +84,21 @@ enum ProjectExporter {
 		project: TrimatoProject, mediaURLs: [UUID: URL], timeRange: ProjectTimeRange?,
 		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode, settings: AudioExportSettings, video: VideoExportSettings,
 		progress: @escaping @MainActor @Sendable (Double) -> Void,
-		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration
+		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration, output: ProjectTrackExport
 	) async throws {
 		try Task.checkCancellation()
 		try ExportFileCommit.protectSources(Array(mediaURLs.values), destination: outputURL)
 		ExportReport.current?.stage("Building project composition")
-        let result = try await ProjectCompositionBuilder.build(
-            project: project,
+		let snapshot = try output.snapshot(project)
+		let result = try await ProjectCompositionBuilder.build(
+			project: snapshot,
             mediaURLs: mediaURLs,
             purpose: .finalExport,
 			progress: { [report = ExportReport.current] value in report?.preparation(value) },
 			preserveHDR: (video.preserveHDR ?? preserveHDR) && (format.isAudioOnly || format.supportsHDR),
-            audioMode: audioMode
-        )
+			audioMode: output == .movie ? audioMode : .highQualityStereo,
+			exportTimeline: output == .movie ? nil : project
+		)
 		if settings != .automatic {
 			ExportReport.current?.event("Audio choice=\(settings.quality.rawValue) channels=\(settings.channels.rawValue) sample rate=\(settings.sampleRate) kbps=\(settings.kbps)")
 		}

@@ -1,0 +1,200 @@
+import SwiftUI
+
+struct ExporterWindow: View {
+	@ObservedObject var session: ExporterSession
+	@ObservedObject var model: ExportFormatSelectionModel
+	@State private var audioExpanded = false
+	@State private var videoExpanded = false
+	@Environment(\.dismiss) private var dismiss
+	@AppStorage(AppPreferenceKey.showMilliseconds) private var milliseconds = true
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 16) {
+			Text(session.purpose.rawValue).editorFont(.headline).accessibilityAddTraits(.isHeader)
+			if let task = session.task {
+				ProgressView(session.status, value: session.progress)
+					.accessibilityValue(ExportProgressSheet.accessibilityValue(session.progress))
+				HStack {
+					if session.purpose == .project || session.purpose == .web {
+						Button("Save Export Report…", action: ExportReportSave.save)
+					}
+					Spacer()
+					Button("Cancel Export") { task.cancel() }.keyboardShortcut(.cancelAction)
+				}
+			} else {
+				ViewThatFits(in: .vertical) {
+					settings.fixedSize(horizontal: false, vertical: true)
+					ScrollView { settings }.accessibilityLabel("Export settings")
+				}
+				.frame(maxHeight: .infinity, alignment: .top)
+				HStack {
+					Spacer()
+					Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+					Button("Export") { session.start() }
+						.keyboardShortcut(.defaultAction)
+						.disabled(ExportNames.clean(session.name).isEmpty ||
+							(session.individual && !session.tracks.contains { session.chosen.contains($0.id) }))
+				}
+			}
+		}
+		.padding(22)
+		.frame(minWidth: 510, minHeight: 340)
+		.onChange(of: session.finished) { _, done in if done { dismiss() } }
+		.onDisappear { session.close() }
+		.sheet(isPresented: Binding(get: { !session.conflicts.isEmpty }, set: { if !$0 { session.cancelConfirmation() } })) {
+			VStack(alignment: .leading, spacing: 16) {
+				Text("Files already exist").editorFont(.headline).accessibilityAddTraits(.isHeader)
+				List(session.conflicts, id: \.self) { Text($0) }.accessibilityLabel("Existing names").frame(height: 150)
+				HStack {
+					Button("Cancel") { session.cancelConfirmation() }.keyboardShortcut(.cancelAction)
+					Spacer()
+					if session.canReplace { Button("Replace", role: .destructive) { session.start(.replace) } }
+					Button("Keep Both") { session.start(.keep) }.keyboardShortcut(.defaultAction)
+				}
+			}.padding().frame(minWidth: 430).editorAppearance()
+		}
+		.sheet(isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
+			VStack(alignment: .leading, spacing: 16) {
+				Text("Export").editorFont(.headline).accessibilityAddTraits(.isHeader)
+				Text(session.issue ?? "").fixedSize(horizontal: false, vertical: true)
+				Button("OK") { session.issue = nil }.keyboardShortcut(.defaultAction)
+			}.padding().frame(width: 440).editorAppearance()
+		}
+	}
+
+	private var settings: some View {
+		VStack(alignment: .leading, spacing: 14) {
+			Form {
+				TextField(session.purpose == .web ? "Folder name" : "File name", text: $session.name)
+			}.formStyle(.columns)
+			Button("Export Destination, \(session.destination.label)") {
+				guard let window = NSApp.keyWindow else { return }
+				Task {
+					if let url = await ExportDestination.choose(in: window, initial: session.destination.folder) {
+						session.destination = ExportDestination(projectURL: session.projectURL, override: url)
+					}
+				}
+			}
+			.lineLimit(nil)
+			if let marked = session.marked, session.purpose != .frame {
+				Toggle("Export marked range only, \(time(marked.start)) to \(time(marked.end))", isOn: $session.useMarks)
+			}
+			options
+		}
+		.pickerStyle(.menu)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.padding(6)
+	}
+
+	private func time(_ value: ProjectTime) -> String {
+		ProjectTimecodeFormatter.string(value, milliseconds: milliseconds)
+	}
+
+	@ViewBuilder private var options: some View {
+		switch session.purpose {
+		case .waveform:
+			WaveformImageOptionsControls(format: $session.waveformFormat, options: $session.waveformOptions)
+		case .transcript, .captions:
+			Picker("Format", selection: $session.textFormat) {
+				ForEach(ExportTextFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+			}
+		case .frame:
+			LabeledContent("Frame", value: time(session.time))
+			if model.hasCaptions { Toggle("Include captions", isOn: $model.includeCaptions) }
+		case .web, .project, .clip:
+			if session.purpose == .web {
+				LabeledContent("Poster frame", value: time(session.time))
+			} else {
+				if session.kinds.count > 1 {
+					Picker("Export type", selection: $session.kind) {
+						ForEach(session.kinds, id: \.self) { kind in
+							Text(session.purpose == .clip && kind == .movie ? "Video" : kind.rawValue).tag(kind)
+						}
+					}
+				}
+				if session.purpose == .project { ProjectTrackExportView(session: session) }
+			}
+			formats
+			companions
+			estimate
+		}
+	}
+
+	@ViewBuilder private var formats: some View {
+		let video = session.outputs.contains { !$0.isAudio }
+		let audio = session.outputs.contains { $0.isAudio || $0 == .movie }
+		if session.purpose != .web && (video || session.kind == .audio) {
+			Picker(session.kind == .separate ? "Video format" : "Format", selection: $model.selectedFormat) {
+				ForEach(model.availableFormats, id: \.self) { Text($0.title).tag($0) }
+			}
+		}
+		if video, model.selectedFormat != .original, let context = session.picture {
+			VideoExportSettingsView(context: context, format: model.selectedFormat,
+				audio: session.kind == .movie ? session.soundSettings : .automatic, settings: $model.video, expanded: $videoExpanded)
+		}
+		if session.kind == .movie && model.offersAudioChoice {
+			Picker("Audio", selection: $model.audioMode) {
+				ForEach(ExportAudioMode.allCases) { mode in
+					Text(mode == .highQualityStereo && session.soundSettings.channels == .mono ? "Mix to mono" : mode.title)
+						.tag(mode).disabled(mode == .preserveSpatial && model.spatialUnavailableReason != nil)
+				}
+			}
+		}
+		if session.kind == .separate && audio {
+			Picker("Audio format", selection: $session.audioFormat) {
+				ForEach(model.allFormats.filter(\.isAudioOnly), id: \.self) { Text($0.title).tag($0) }
+			}
+		}
+		if audio, model.allowsAudioSettings, let sound = session.sound {
+			AudioExportSettingsView(context: sound, format: session.soundFormat,
+				settings: session.soundFormat.usesAAC ? $model.compressed : $model.lossless, expanded: $audioExpanded)
+		}
+	}
+
+	@ViewBuilder private var companions: some View {
+		if model.hasCaptions {
+			Toggle("Include captions", isOn: $model.includeCaptions)
+			if model.includeCaptions {
+				if session.purpose == .web {
+					Picker("Caption language", selection: $session.language) {
+						ForEach(Locale.LanguageCode.isoLanguageCodes.map(\.identifier).sorted(), id: \.self) { code in
+							Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
+						}
+					}
+				} else {
+					Picker("Captions", selection: $model.captionDelivery) {
+						ForEach(CaptionDelivery.allCases.filter { $0 != .none && (session.canBurn || $0 != .burnedIn) }, id: \.self) {
+							Text($0.title).tag($0)
+						}
+					}
+				}
+			}
+		}
+		if model.hasDescriptions && session.purpose != .web {
+			Toggle("Export description transcript (WebVTT)", isOn: $model.exportDescriptions)
+		}
+		if model.hasChapters && session.kind != .audio {
+			Toggle("Export YouTube Chapters", isOn: $model.exportChapters)
+		}
+	}
+
+	@ViewBuilder private var estimate: some View {
+		if session.individual {
+			let sizes = session.outputs.compactMap { output -> Int64? in
+				if output.isAudio {
+					return session.sound.flatMap { AudioExportSizeEstimator.bytes($0, session.soundSettings, session.soundFormat) }
+				}
+				return session.picture.flatMap { VideoExportSizeEstimator.bytes($0, format: model.selectedFormat,
+					video: model.selectedVideo, audio: .automatic, sound: nil, spatial: false) }
+			}
+			if !sizes.isEmpty && sizes.count == session.outputs.count {
+				let size = ByteCountFormatter.string(fromByteCount: sizes.reduce(0, +), countStyle: .decimal)
+				Text("Estimated total size, \(size)")
+			}
+		} else {
+			ExportSizeView(context: session.picture, format: model.selectedFormat, video: model.selectedVideo,
+				audio: session.soundSettings, sound: session.sound, spatial: session.kind == .movie && model.audioMode == .preserveSpatial)
+				.id(session.useMarks)
+		}
+	}
+}

@@ -58,8 +58,10 @@ struct TrimatoApp: App {
         DocumentGroup(newDocument: { ProjectDocument() }) { file in
             if file.document.project.cuttingBoard != nil {
                 StandaloneClipEditorView(document: file.document).editorAppearance().handlesTrimatoMediaOpening()
+					.onAppear { ExporterSession.open = openWindow }
             } else {
                 EditorWorkspaceView(document: file.document).editorAppearance()
+					.onAppear { ExporterSession.open = openWindow }
             }
         }
         .commands { MixerUndoCommands() }
@@ -299,6 +301,20 @@ struct TrimatoApp: App {
 			}
 		}
 		.windowResizability(.contentSize)
+		.commandsRemoved()
+
+		WindowGroup("Exporter", id: ExporterSession.sceneID, for: UUID.self) { $id in
+			if let id, let session = ExporterSession.windows[id] {
+				ExporterWindow(session: session, model: session.model).editorAppearance()
+			} else {
+				Color.clear.task {
+					if let id { dismissWindow(id: ExporterSession.sceneID, value: id) }
+					else { dismissWindow(id: ExporterSession.sceneID) }
+				}
+			}
+		}
+		.defaultSize(width: 660, height: 660)
+		.windowResizability(.contentMinSize)
 		.commandsRemoved()
 
 		WindowGroup(ImageSequenceImportDraft.title, id: ImageSequenceImportDraft.sceneID, for: UUID.self) { $id in

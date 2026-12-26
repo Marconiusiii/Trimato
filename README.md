@@ -26,6 +26,7 @@ Trimato is free, with optional support. Choose Support Trimato from the Trimato 
 - Preview filter changes in the Cutting Board, then choose Update Clip to save them to the timeline clip. Video filters preserve the clip's audio during playback and clip export.
 - Tap out absolute markers with M or chapter boundaries with Option-M. Export a chapter text file for your YouTube video description.
 - Export a full-resolution PNG from the playhead, or export web video with a poster, optional captions, and an HTML embed fragment.
+- Export individual audio and video tracks as separate, synchronized files for the whole timeline or a marked range.
 - Export video in H.264, HEVC, or ProRes, and audio in AAC, Apple Lossless, FLAC, or WAV. Preserve HDR and compatible iPhone Spatial Audio in supported exports. H.264 exports convert HDR to standard video automatically. Choose the video quality, resolution, frame rate, and bitrate for delivery, or save a ProRes master with optional transparency in ProRes 4444. The movie size estimate includes picture and sound.
 
 ## Requirements
@@ -48,7 +49,11 @@ Deleting material from inside a clip creates a numbered edit point at the join. 
 
 Generated images and silence can supply the additional media needed for adjoining transitions while keeping the timeline length unchanged.
 
-For a smaller workshop recording, choose Audio only, Compressed audio (M4A AAC), then Speech, standard. Review the estimated size for the selected range. Expand Audio settings to choose channels, sample rate, and an available AAC bitrate. Default keeps the usual export behavior. [Compare audio export options in the Manual.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/saving-and-exporting.html#audio-quality)
+Press Command-E to open the Exporter. Check the file name and Export Destination, choose your output and format, then choose Export. Set the default in Settings > Storage > Export Destination. Project Folder creates Exports beside your project. Custom Folder uses one destination for all projects. Choose When Exporting remembers the last folder used with that option across projects.
+
+Choose Audio Only or Video Only to export a full mix or picture, individual tracks, or both. Choose Individual Video and Audio Tracks to save each selected track in its own file. [Learn how to export tracks.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/saving-and-exporting.html#individual-tracks)
+
+For a smaller workshop recording, choose Audio Only, Compressed audio (M4A AAC), then Speech, standard. Review the estimated size for the selected range. Expand Audio settings to choose channels, sample rate, and an available AAC bitrate. Default keeps the usual export behavior. [Compare audio export options in the Manual.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/saving-and-exporting.html#audio-quality)
 
 If a project export stalls, choose Save Export Report in the export window or Help > Save Export Report after reopening Trimato. Save the report before starting another project export. Trimato keeps the latest report locally and sends nothing automatically.
 

@@ -20,18 +20,32 @@
 <p>Apply drafts with Add or Update in their editors before saving. Closing with Don’t Save discards project changes since the last save.</p>
 <p><a href="projects-and-media.html">Review Auto-Save, quitting, and project media storage.</a></p>
 <h2>Choose the range</h2>
-<p>Set both In and Out in Editor to export a range, with In before Out. Clear both to export the complete timeline.</p>
+<p>Set both In and Out in Editor to export a range, with In before Out. In the Exporter, turn off Export marked range only to export the complete timeline without clearing your marks.</p>
 <p>Choose an audio track and turn on Mute Track to silence it in preview and export. Turn it off to restore its sound.</p>
 <h2>Export a project</h2>
 <ol>
 <li>For written captions, choose Timeline &gt; Captions &gt; Finalize Captions and resolve any passages identified in the results.</li>
 <li>Press Command-E or choose File &gt; Export Project.</li>
-<li>Enter a filename and choose a location and format.</li>
+<li>In the Exporter, enter a file name. Check the folder shown on Export Destination. Choose that button to change folders.</li>
+<li>Choose an export type and format. For a finished movie with sound, choose Video and Audio.</li>
 <li>For captions, turn on Include captions and choose Burn Captions into Video, WebVTT Sidecar File, or SRT Sidecar File.</li>
 <li>Choose Export.</li>
 </ol>
 <p>Burn Captions into Video places captions in the picture. Sidecar options save a caption file beside the media with a matching filename. Include captions starts off for ordinary exports.</p>
-<p>When Export complete appears, open the saved media at the chosen location. A completion sound plays when enabled in Settings &gt; General. macOS sends a notification with the filename when export notifications are allowed.</p>
+<p>When the Exporter closes, open the saved media in the destination folder. A completion sound plays when enabled in Settings &gt; General. macOS sends a notification with the filename when export notifications are allowed.</p>
+<p>If a name is already in use, choose Keep Both to number the new file, or Cancel to change the name. Replace overwrites the listed files and is available only when they can be replaced. If you cancel while exporting several files, the files already finished stay in the destination folder.</p>
+<p><a href="settings-storage.html">Choose a default export destination for all projects.</a></p>
+<h2 id="individual-tracks">Export individual tracks</h2>
+<p>To give someone separate recordings of your voice and music, export each audio track as its own file. The files line up when you place them at the same starting point in another editor.</p>
+<ol>
+	<li>Press Command-E. Choose Audio Only for sound or Video Only for a silent picture. If the project has only one type of media, Trimato selects it for you.</li>
+	<li>For Output, choose Individual Tracks. To save a combined version as well, choose Full Mix and Individual Tracks for audio or Full Video and Individual Tracks for video.</li>
+	<li>Check the tracks you want. To start with just one track, select it in Timeline and choose Export Track from the track menu.</li>
+	<li>Choose the format and quality, check Export Destination, then choose Export.</li>
+</ol>
+<p>To create both picture and sound files in one pass, choose Individual Video and Audio Tracks as the export type. Select the tracks and choose a separate format for video and audio.</p>
+<p>Trimato adds the track name to each file name. Tracks cover the same duration, including gaps before the first clip and after the last one. Gaps are silent in audio and black in ordinary video. To layer a track over another picture, use ProRes 4444 with transparency.</p>
+<p>Full Mix respects muted tracks. Selecting a muted track for individual export includes its sound in its own file without changing the project. To export captions alongside individual tracks, choose a separate caption file.</p>
 <h2>Choose a video format</h2>
 <p>Sending a movie to friends? Choose MP4 for broad compatibility (H.264). Keeping a high-quality copy of your finished film? Try ProRes, standard quality (422). You can make a smaller copy to share later.</p>
 <p>MP4 and QuickTime Movie describe the file that holds the picture and sound. H.264, HEVC, and ProRes describe how the picture is stored. Choosing QuickTime instead of MP4 alone won’t improve the picture.</p>
@@ -88,7 +102,7 @@
 <p>Sharing a workshop or interview? Try Speech, standard. An 89-minute recording takes about 43 MB. If the music or the position of voices matters, try Standard to keep the left and right sides separate.</p>
 <ol>
 	<li>Set In and Out to export part of a recording, or clear both to export the whole thing.</li>
-	<li>Press Command-E. If Export type appears, choose Audio only. Choose Compressed audio (M4A AAC) for Format.</li>
+	<li>Press Command-E. If Export type appears, choose Audio Only. Choose Compressed audio (M4A AAC) for Format.</li>
 	<li>Choose Audio quality and check Estimated file size. Choose Export.</li>
 </ol>
 <p>Default keeps Trimato’s usual sound quality. When Trimato knows the target, you’ll hear or see a choice like Default (160 kbps, stereo). Automatic means the encoder chooses that setting during export. The next export starts with Default. Your mix includes track levels, fades, master volume, and any lowering of background sound during descriptions.</p>
@@ -147,16 +161,16 @@
 <p>With project In and Out set, captions use that range and their exported times begin at zero. Clear both points for the complete caption track.</p>
 <p>Plain Text begins with the project title and places each caption in its own paragraph. WebVTT and SRT include cue times.</p>
 <h2>Export a frame</h2>
-<p>Place the project playhead on the frame, then press Command-Shift-P or choose File &gt; Export Frame. Choose Include captions if wanted, then Continue and save the PNG.</p>
+<p>Place the project playhead on the frame, then press Command-Shift-P or choose File &gt; Export Frame. Choose Include captions if wanted, check Export Destination, then choose Export to save the PNG.</p>
 <p>The image uses the project’s full dimensions, picture edits, effects, and titles at the captured time. Color is converted to SDR.</p>
 <h2>Export web video</h2>
 <ol>
 <li>Place the playhead on the poster frame, within the export range.</li>
 <li>Press Command-Shift-E or choose File &gt; Export Web Video.</li>
 <li>Review Poster frame, Video quality, and Audio quality when available. Adjust Video settings or Audio settings, then review Include captions. Choose the caption language when including captions.</li>
-<li>Choose Continue, select a destination folder, then choose Export.</li>
+<li>Check the folder name and Export Destination, then choose Export.</li>
 </ol>
-<p>The Web Video folder contains video.mp4, poster.png, embed.txt, and captions.vtt when captions are included. A numbered folder is created when an earlier export has the same name.</p>
+<p>The Web Video folder contains video.mp4, poster.png, embed.txt, and captions.vtt when captions are included. If a folder already has that name, choose Keep Both to create a numbered folder.</p>
 <p>Upload the files to your site and paste the HTML from embed.txt into your page’s HTML editor. Adjust the file paths to match their uploaded locations. The player includes native controls, a poster, a download link, and the chosen caption track. Video uses H.264 MP4 and SDR color.</p>
 <p>Serve captions from the player’s website or configure cross-origin access for them. Review the published video, captions, and audio description in the browsers your audience uses.</p>
 <h2>YouTube chapters</h2>

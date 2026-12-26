@@ -35,45 +35,9 @@ nonisolated struct WaveformImageOptions: Equatable, Sendable {
 	var detail = Detail.moreDetail
 }
 
-@MainActor
-final class WaveformImageSavePanel {
-    private let panel = NSSavePanel()
-    private var format = WaveformImageFormat.svg
-	private var options = WaveformImageOptions()
-
-    init(baseName: String) {
-        panel.title = "Export Waveform Image"
-        panel.prompt = "Export"
-        panel.allowsOtherFileTypes = false
-        panel.isExtensionHidden = false
-        panel.allowedContentTypes = [format.contentType]
-        panel.nameFieldStringValue = "\(baseName).\(format.rawValue)"
-		let accessory = NSHostingView(rootView: WaveformImageOptionsControls(
-			formatChanged: { [weak self] in self?.selectFormat($0) },
-			optionsChanged: { [weak self] in self?.options = $0 }
-		).editorAppearance())
-		accessory.frame = NSRect(x: 0, y: 0, width: 350, height: max(104, accessory.fittingSize.height))
-        panel.accessoryView = accessory
-    }
-
-    private func selectFormat(_ format: WaveformImageFormat) {
-        self.format = format
-        panel.allowedContentTypes = [format.contentType]
-        let name = panel.nameFieldStringValue as NSString
-        panel.nameFieldStringValue = "\(name.deletingPathExtension).\(format.rawValue)"
-    }
-
-	func selection(parentWindow: NSWindow) async -> (url: URL, format: WaveformImageFormat, options: WaveformImageOptions)? {
-		guard await panel.beginSheetModal(for: parentWindow) == .OK, let url = panel.url else { return nil }
-		return (url, format, options)
-	}
-}
-
 struct WaveformImageOptionsControls: View {
-	var formatChanged: (WaveformImageFormat) -> Void
-	var optionsChanged: (WaveformImageOptions) -> Void
-	@State private var format = WaveformImageFormat.svg
-	@State private var options = WaveformImageOptions()
+	@Binding var format: WaveformImageFormat
+	@Binding var options: WaveformImageOptions
 
 	var body: some View {
 		Form {
@@ -90,8 +54,6 @@ struct WaveformImageOptionsControls: View {
 		.formStyle(.columns)
 		.pickerStyle(.menu)
 		.padding(.horizontal)
-		.onChange(of: format) { _, format in formatChanged(format) }
-		.onChange(of: options) { _, options in optionsChanged(options) }
 	}
 }
 

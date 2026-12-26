@@ -226,10 +226,11 @@ final class ExportFormatSelectionModel: ObservableObject {
 		return audioContext.selection(selectedFormat.usesAAC ? compressed : lossless, format: selectedFormat)
 	}
 	var allFormats: [ExportFormat] = []
+	var originalAudio = false
     var offersAudioChoice = false
     var spatialUnavailableReason: String?
     var availableFormats: [ExportFormat] {
-        let formats = allFormats.filter { $0.isAudioOnly == audioOnly }
+		let formats = allFormats.filter { $0.isAudioOnly == audioOnly || (originalAudio && $0 == .original) }
         guard offersAudioChoice, !audioOnly else { return formats }
         return formats.filter { audioMode == .preserveSpatial ? $0.supportsSpatialAudio : $0 != .original }
     }
@@ -253,9 +254,13 @@ final class ExportFormatSelectionModel: ObservableObject {
     }
 }
 
+#if DEBUG
+// Kept for the existing save panel compatibility test only.
 private struct ExportFormatAccessoryView: View {
     static let fieldWidth: CGFloat = 420
     @ObservedObject var model: ExportFormatSelectionModel
+	@State private var videoExpanded = false
+	@State private var audioExpanded = false
     let formats: [ExportFormat]
 
     var body: some View {
@@ -273,7 +278,7 @@ private struct ExportFormatAccessoryView: View {
             }
             .frame(width: Self.fieldWidth)
 			if !model.audioOnly, model.selectedFormat != .original, let context = model.videoContext {
-				VideoExportSettingsView(context: context, format: model.selectedFormat, audio: model.selectedSettings, settings: $model.video)
+				VideoExportSettingsView(context: context, format: model.selectedFormat, audio: model.selectedSettings, settings: $model.video, expanded: $videoExpanded)
 					.frame(width: Self.fieldWidth)
 			}
             if model.offersAudioChoice && !model.audioOnly {
@@ -286,7 +291,7 @@ private struct ExportFormatAccessoryView: View {
 			}
 			if model.allowsAudioSettings, let context = model.sound {
 				AudioExportSettingsView(context: context, format: model.selectedFormat,
-					settings: model.selectedFormat.usesAAC ? $model.compressed : $model.lossless)
+					settings: model.selectedFormat.usesAAC ? $model.compressed : $model.lossless, expanded: $audioExpanded)
 					.frame(width: Self.fieldWidth)
 			}
 			if model.hasCaptions {
@@ -420,83 +425,42 @@ final class ExportSavePanel {
     }
 }
 
-@MainActor
-final class CaptionExportSavePanel {
-    enum Format: CaseIterable {
-        case webVTT
-        case subRip
-        case plainText
+#endif
 
-        var title: String {
-            switch self {
-            case .webVTT: "WebVTT"
-            case .subRip: "SRT"
-            case .plainText: "Plain Text"
-            }
-        }
+enum ExportTextFormat: CaseIterable {
+	case webVTT
+	case subRip
+	case plainText
 
-        var fileExtension: String {
-            switch self {
-            case .webVTT: "vtt"
-            case .subRip: "srt"
-            case .plainText: "txt"
-            }
-        }
+	var title: String {
+		switch self {
+		case .webVTT: "WebVTT"
+		case .subRip: "SRT"
+		case .plainText: "Plain Text"
+		}
+	}
 
-        var contentType: UTType {
-            switch self {
-            case .webVTT: .webVTTCaption
-            case .subRip: .subRipCaption
-            case .plainText: .plainText
-            }
-        }
+	var fileExtension: String {
+		switch self {
+		case .webVTT: "vtt"
+		case .subRip: "srt"
+		case .plainText: "txt"
+		}
+	}
 
-        var captionFileFormat: CaptionFileFormat? {
-            switch self {
-            case .webVTT: .webVTT
-            case .subRip: .subRip
-            case .plainText: nil
-            }
-        }
-    }
+	var contentType: UTType {
+		switch self {
+		case .webVTT: .webVTTCaption
+		case .subRip: .subRipCaption
+		case .plainText: .plainText
+		}
+	}
 
-    private let panel = NSSavePanel()
-    private let formatPicker = NSPopUpButton()
-
-    init(baseName: String, title: String = "Export Captions") {
-        panel.title = title
-        panel.prompt = "Export"
-        panel.nameFieldLabel = "Export As:"
-        panel.nameFieldStringValue = "\(baseName).vtt"
-        panel.allowedContentTypes = [.webVTTCaption]
-        panel.isExtensionHidden = false
-        formatPicker.addItems(withTitles: Format.allCases.map(\.title))
-        formatPicker.target = self
-        formatPicker.action = #selector(formatChanged)
-        let formatLabel = NSTextField(labelWithString: "Format")
-        formatLabel.setAccessibilityElement(false)
-        formatPicker.setAccessibilityTitleUIElement(formatLabel)
-        let accessory = NSStackView(views: [formatLabel, formatPicker])
-        accessory.orientation = .horizontal
-        accessory.spacing = 8
-        accessory.frame = NSRect(x: 0, y: 0, width: 300, height: 28)
-        panel.accessoryView = accessory
-    }
-
-    var selectedFormat: Format {
-        Format.allCases[formatPicker.indexOfSelectedItem]
-    }
-
-    func selection(parentWindow: NSWindow) async -> (URL, Format)? {
-        let response = await panel.beginSheetModal(for: parentWindow)
-        guard response == .OK, let url = panel.url else { return nil }
-        return (url, selectedFormat)
-    }
-
-    @objc private func formatChanged() {
-        let format = selectedFormat
-        panel.allowedContentTypes = [format.contentType]
-        let base = URL(fileURLWithPath: panel.nameFieldStringValue).deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = "\(base).\(format.fileExtension)"
-    }
+	var captionFileFormat: CaptionFileFormat? {
+		switch self {
+		case .webVTT: .webVTT
+		case .subRip: .subRip
+		case .plainText: nil
+		}
+	}
 }

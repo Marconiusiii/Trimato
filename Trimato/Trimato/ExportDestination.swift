@@ -1,0 +1,142 @@
+import AppKit
+
+nonisolated enum ExportDestinationMode: String, CaseIterable {
+	case project = "Project Folder"
+	case custom = "Custom Folder"
+	case choose = "Choose When Exporting"
+}
+
+nonisolated struct ExportProblem: LocalizedError {
+	let message: String
+	init(_ message: String) { self.message = message }
+	var errorDescription: String? { message }
+}
+
+@MainActor
+struct ExportDestination {
+	let folder: URL?
+	private let grant: URL?
+	private let projectParent: URL?
+	private let defaults: UserDefaults
+	private let mode: ExportDestinationMode
+	private let unavailable: Bool
+
+	private static func key(_ parent: URL) -> String {
+		AppPreferenceKey.exportProjectAccess + parent.standardizedFileURL.path
+	}
+
+	static func grantURL(_ data: Data?, refresh key: String, defaults: UserDefaults) -> URL? {
+		guard let data else { return nil }
+		var stale = false
+		guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+			relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+		if stale {
+			let scoped = url.startAccessingSecurityScopedResource()
+			defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+			try? remember(url, key: key, defaults: defaults)
+		}
+		return url
+	}
+
+	static func remember(_ url: URL, key: String, defaults: UserDefaults = .standard) throws {
+		let data = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+		defaults.set(data, forKey: key)
+		defaults.set(url.path, forKey: key + ".path")
+	}
+
+	init(projectURL: URL? = nil, bookmark: Data? = nil, override: URL? = nil, defaults: UserDefaults = .standard) {
+		self.defaults = defaults
+		let choice = ExportDestinationMode(rawValue: defaults.string(forKey: AppPreferenceKey.exportDestination) ?? "") ?? .choose
+		mode = choice == .project && projectURL == nil ? .choose : choice
+		if let override {
+			folder = override
+			grant = override
+			projectParent = nil
+			unavailable = false
+		} else if choice == .project, let parent = projectURL?.deletingLastPathComponent().standardizedFileURL {
+			let key = Self.key(parent)
+			projectParent = parent
+			folder = parent.appendingPathComponent("Exports", isDirectory: true)
+			let existing = Self.grantURL(defaults.data(forKey: key), refresh: key, defaults: defaults)
+				?? Self.grantURL(bookmark, refresh: key, defaults: defaults)
+			grant = existing?.standardizedFileURL == parent ? existing : nil
+			unavailable = false
+		} else {
+			projectParent = nil
+			let key = choice == .custom ? AppPreferenceKey.exportCustom : AppPreferenceKey.exportLast
+			let url = Self.grantURL(defaults.data(forKey: key), refresh: key, defaults: defaults)
+			let saved = defaults.string(forKey: key + ".path")
+			unavailable = url == nil && (saved != nil || defaults.data(forKey: key) != nil)
+			grant = url
+			folder = url ?? saved.map { URL(fileURLWithPath: $0, isDirectory: true) }
+				?? (choice == .custom || unavailable ? nil : URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()).appendingPathComponent("Movies", isDirectory: true))
+		}
+	}
+
+	var label: String {
+		guard let folder else { return unavailable ? "Folder unavailable" : "Choose Folder…" }
+		let path = (folder.path as NSString).abbreviatingWithTildeInPath
+		return unavailable ? path + " (unavailable)" : path
+	}
+
+	static func choose(in window: NSWindow, initial: URL?, title: String = "Choose Export Destination") async -> URL? {
+		let panel = NSOpenPanel()
+		panel.title = title
+		panel.prompt = "Choose"
+		panel.canChooseFiles = false
+		panel.canChooseDirectories = true
+		panel.canCreateDirectories = true
+		panel.allowsMultipleSelection = false
+		panel.directoryURL = initial
+		guard await panel.beginSheetModal(for: window) == .OK else { return nil }
+		return panel.url
+	}
+
+	func access(in window: NSWindow) async throws -> ExportFolderAccess {
+		guard !unavailable, let folder else {
+			throw ExportProblem("Choose an available folder using Export Destination.")
+		}
+		var root = grant
+		if root == nil {
+			let expected = projectParent ?? folder
+			let title = projectParent == nil ? "Choose Export Destination" : "Allow Trimato to create Exports in “\(expected.lastPathComponent)”"
+			guard let chosen = await Self.choose(in: window, initial: expected, title: title) else { throw CancellationError() }
+			try Task.checkCancellation()
+			if projectParent == nil { return try ExportFolderAccess(root: chosen, folder: chosen, create: false) }
+			guard chosen.standardizedFileURL == expected.standardizedFileURL else {
+				throw ExportProblem("Choose “\(expected.lastPathComponent)” to use its Exports folder, or change Export Destination.")
+			}
+			root = chosen
+			try Self.remember(chosen, key: Self.key(expected), defaults: defaults)
+		}
+		return try ExportFolderAccess(root: root ?? folder, folder: folder, create: projectParent != nil)
+	}
+
+	func didExport(to url: URL) throws {
+		if mode == .choose { try Self.remember(url, key: AppPreferenceKey.exportLast, defaults: defaults) }
+	}
+}
+
+final class ExportFolderAccess {
+	let folder: URL
+	private let root: URL
+	private let scoped: Bool
+
+	init(root: URL, folder: URL, create: Bool) throws {
+		self.folder = folder
+		self.root = root
+		scoped = root.startAccessingSecurityScopedResource()
+		let manager = FileManager.default
+		if create && !manager.fileExists(atPath: folder.path) {
+			do { try manager.createDirectory(at: folder, withIntermediateDirectories: false) }
+			catch { throw ExportProblem("Trimato couldn’t create the Exports folder. Choose a writable export destination.") }
+		}
+		guard let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+			values.isDirectory == true, !create || values.isSymbolicLink != true,
+			manager.isWritableFile(atPath: folder.path) else {
+			throw ExportProblem("Trimato can’t save to “\(folder.lastPathComponent)”. Connect the drive or choose a writable folder.")
+		}
+	}
+
+	deinit { if scoped { root.stopAccessingSecurityScopedResource() } }
+}

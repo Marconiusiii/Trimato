@@ -88,11 +88,9 @@ final class ProjectController: ObservableObject {
     }
     @Published var selectedCaptionCueID: UUID?
     @Published var editingMarker: TimelineMarker?
-    @Published var pictureExportRequest: PictureExportRequest?
 	@Published var freezeFrameRequest: FreezeFrameRequest?
 	private var pendingFreezeFrame: (FreezeFrameRequest, ProjectTime)?
 	private var freezeFrameTask: Task<Void, Never>?
-    private var pendingPictureExport: (PictureExportRequest, Bool, String, Bool)?
     @Published var selectedMarkerID: UUID?
     @Published private(set) var isCaptionEditorOpen = false
     @Published var timelineHasKeyboardFocus = false
@@ -139,8 +137,6 @@ final class ProjectController: ObservableObject {
     @Published var presentedError: ProjectPresentedError?
     @Published var captionFinalizationReport: CaptionFinalizationReport?
     @Published private(set) var isExporting = false
-    @Published private(set) var exportProgress: Double?
-	@Published private(set) var isRetryingExport = false
     @Published private(set) var isPresentingExportPanel = false
     @Published private(set) var copiedTimelineClipID: UUID?
     private(set) var movingClipIDs: Set<UUID> = []
@@ -176,7 +172,6 @@ final class ProjectController: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var accessedURLs: [URL] = []
-	private(set) var activeReport: ExportReport?
     private var exportTask: Task<Void, Never>?
     private(set) weak var projectSaveCoordinator: ProjectWindowSaveCoordinator?
     private weak var projectUndoManager: UndoManager?
@@ -382,21 +377,9 @@ final class ProjectController: ObservableObject {
             }, prepareDirectory: { try await RecordingFileStorage.prepareDirectory($0) })
     }
 
-    func exportDescriptions() {
-        guard let cues = project.descriptionTranscriptTrack?.captionCues, !cues.isEmpty,
-              let window = projectSaveCoordinator?.attachedWindow else { return }
-        let panel = CaptionExportSavePanel(baseName: "\(project.name) descriptions", title: "Export Description Transcript")
-        Task { @MainActor [weak self] in
-            guard let self, let (url, format) = await panel.selection(parentWindow: window) else { return }
-            defer { url.stopAccessingSecurityScopedResource() }
-            do {
-                let cues = CaptionFileCodec.cues(cues, within: projectPlayer?.exportRange)
-                let data = try format.captionFileFormat.map { try CaptionFileCodec.encode(cues, format: $0) }
-                    ?? CaptionFileCodec.encodePlainText(cues, projectTitle: project.name)
-                try data.write(to: url, options: .atomic)
-            } catch { presentedError = .export(title: "Description Transcript Could Not Be Exported", message: ExportFailure.message(error, context: .transcript)) }
-        }
-    }
+	func exportDescriptions() {
+		exportText(descriptions: true)
+	}
 
     var captionDraftRange: ProjectTimeRange? {
         projectPlayer?.exportRange
@@ -654,7 +637,7 @@ final class ProjectController: ObservableObject {
     }
 
     var canExportFrame: Bool {
-        !isExporting && !isPresentingExportPanel && pictureExportRequest == nil && project.hasTimelineVideo
+		!isExporting && !isPresentingExportPanel && project.hasTimelineVideo
     }
 
     var canExportProject: Bool {
@@ -847,159 +830,41 @@ final class ProjectController: ObservableObject {
             presentedError = .export(title: "Choose a Frame", message: "Move the playhead inside the export range, then export again.")
             return
         }
-		var request = PictureExportRequest(time: time, range: range, web: web, project: project)
-		guard web, project.hasTimelineAudio else {
-			pictureExportRequest = request
-			return
-		}
-		isPresentingExportPanel = true
+		guard let window = projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow else { return }
+		let snapshot = project
 		let urls = resolvedMediaURLs()
-		Task { @MainActor [weak self] in
-			request.context = await AudioExportContext.project(request.project, urls: urls, range: range)
-			request.context?.web = true
-			guard let self else { return }
-			self.isPresentingExportPanel = false
-			self.pictureExportRequest = request
+		isPresentingExportPanel = true
+		Task {
+			defer { isPresentingExportPanel = false }
+			let audio = web ? await AudioExportContext.project(snapshot, urls: urls, range: range) : nil
+			let picture = web ? VideoExportContext.project(snapshot, range: range, hdr: false, web: true) : nil
+			let session = ExporterSession(web ? .web : .frame, origin: window, name: web ? "Web Video" : snapshot.name + " Frame",
+				project: snapshot, projectURL: projectSaveCoordinator?.projectURL, urls: urls, range: range,
+				time: time, audio: audio, video: picture)
+			session.context = web ? .web : .frame
+			presentExporter(session)
 		}
-    }
+	}
 
-	func confirmPictureExport(_ request: PictureExportRequest, captions: Bool, language: String, chapters: Bool = false, settings: AudioExportSettings = .automatic, video: VideoExportSettings = .automatic) {
-		var request = request
-		request.video = video
-		request.settings = settings
-		pendingPictureExport = (request, captions, language, chapters)
-        pictureExportRequest = nil
-    }
-
-    func pictureExportSheetDismissed() {
-        guard let (request, captions, language, chapters) = pendingPictureExport else { return }
-        pendingPictureExport = nil
-        guard let window = NSApp.keyWindow else { return }
-        if captions && request.project.captionTrack?.captionCues.contains(where: \.isDraft) == true {
-            presentedError = .export(title: "Finalize Captions Before Exporting", message: "Choose Timeline > Captions > Finalize Captions, then export again.")
-            return
-        }
-        isPresentingExportPanel = true
-        Task { @MainActor in
-            defer { isPresentingExportPanel = false }
-            let destination: URL
-            if request.web {
-                let panel = NSOpenPanel()
-                panel.title = "Export Web Video"
-                panel.prompt = "Export"
-                panel.canChooseFiles = false
-                panel.canChooseDirectories = true
-                panel.canCreateDirectories = true
-                panel.allowsMultipleSelection = false
-                guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
-                destination = url
-            } else {
-                let panel = NSSavePanel()
-                panel.title = "Export Frame"
-                panel.prompt = "Export"
-                panel.allowedContentTypes = [.png]
-                panel.nameFieldStringValue = request.project.name + ".png"
-                guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
-                destination = url
-            }
-            startPictureExport(request, destination: destination, captions: captions, language: language, chapters: chapters)
-        }
-    }
-
-    private func startPictureExport(_ request: PictureExportRequest, destination: URL, captions: Bool, language: String, chapters: Bool) {
-        let urls = resolvedMediaURLs()
-        let chapterData: Data?
-        do {
-            chapterData = request.web && chapters
-                ? try ChapterFileCodec.encode(markers: request.project.markerTrack?.markers ?? [],
-                                              duration: request.project.duration, within: request.range) : nil
-        } catch {
-            presentedError = .export(title: "Chapters Could Not Be Exported", message: ExportFailure.message(error, context: .project))
-            return
-        }
-		let report = request.web ? ExportReport(project: request.project, format: .h264MP4, audio: .highQualityStereo,
-			range: request.range, destination: destination, captions: captions ? .webVTT : .none,
-			descriptions: false, chapters: chapters, web: true) : nil
-		activeReport = report
-		report?.stage("Rendering web poster")
-        isExporting = true
-        exportProgress = nil
-        exportTask = Task { @MainActor in
-            let scoped = destination.startAccessingSecurityScopedResource()
-            defer {
-                if scoped { destination.stopAccessingSecurityScopedResource() }
-                isExporting = false
-                exportProgress = nil
-                exportTask = nil
-				activeReport = nil
-            }
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            do {
-                try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: temporary) }
-                let png = try await ProjectFrameExporter.png(project: request.project, mediaURLs: urls, at: request.time, captions: captions && !request.web)
-                if request.web {
-                    let package = temporary.appendingPathComponent("Web Video")
-                    try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-                    try png.write(to: package.appendingPathComponent("poster.png"))
-                    if let chapterData { try chapterData.write(to: package.appendingPathComponent("chapters.txt")) }
-                    var movie = request.project
-                    for index in movie.tracks.indices where movie.tracks[index].kind == .captions { movie.tracks[index].captionCues = [] }
-					try await ExportReport.$current.withValue(report) { [weak self] in
-						try await ProjectExporter.export(project: movie, mediaURLs: urls, timeRange: request.range,
-							format: .h264MP4, to: package.appendingPathComponent("video.mp4"), audioMode: .highQualityStereo, settings: request.settings, video: request.video,
-							progress: { [weak self] value in
-								report?.progress(value)
-								self?.exportProgress = value
-							}, preserveHDR: false, webOptimized: true)
-					}
-					report?.stage("Writing web files")
-                    if captions {
-                        let cues = CaptionFileCodec.cues(request.project.captionTrack?.captionCues ?? [], within: request.range)
-                        try CaptionFileCodec.encode(cues, format: .webVTT).write(to: package.appendingPathComponent("captions.vtt"))
-                    }
-                    let markup = WebVideoMarkup.fragment(title: request.project.name, captions: captions, language: language,
-                        languageName: Locale.current.localizedString(forLanguageCode: language) ?? language)
-                    try Data(markup.utf8).write(to: package.appendingPathComponent("embed.txt"))
-                    try Task.checkCancellation()
-                    var output = destination.appendingPathComponent("Web Video")
-                    var suffix = 2
-                    while FileManager.default.fileExists(atPath: output.path) {
-                        output = destination.appendingPathComponent("Web Video \(suffix)")
-                        suffix += 1
-                    }
-                    try FileManager.default.moveItem(at: package, to: output)
-                } else {
-                    try ExportFileCommit.protectSources(Array(urls.values), destination: destination)
-                    let staged = temporary.appendingPathComponent("frame.png")
-                    try png.write(to: staged)
-                    try ExportFileCommit.commit(staged, to: destination)
-                }
-				report?.finish(.completed)
-                InterfaceSounds.shared.exportCompleted()
-                ExportNotificationCenter.postExportCompleted(filename: request.web ? "Web Video" : destination.lastPathComponent)
-            } catch is CancellationError {
-				report?.finish(.cancelled)
-            } catch {
-				report?.failure(error)
-				report?.finish(.failed)
-				presentedError = .export(title: request.web ? "Web Video Could Not Be Exported" : "Frame Could Not Be Exported",
-					message: ExportFailure.message(error, context: request.web ? .web : .frame, report: report))
-            }
-        }
-    }
-
-    func exportProject() {
-        guard canExportProject, NSApp.modalWindow == nil else { return }
-        let exportRange = projectPlayer?.exportRange
-        let urls = resolvedMediaURLs()
-        let requiredIDs = Set(project.tracks.flatMap(\.clips).map(\.assetID) + project.primaryTimeline.map(\.assetID) + project.cutaways.map(\.assetID))
-		if let missing = requiredIDs.first(where: { urls[$0] == nil }) {
-			presentedError = .export(title: "Media Is Offline", message: ExportFailure.offline(project.asset(id: missing)?.name))
-			return
+	private func presentExporter(_ session: ExporterSession) {
+		session.valid = { [weak self, weak session] in
+			guard let self, let session else { return false }
+			return self.project == session.project && self.projectSaveCoordinator?.projectURL == session.projectURL
 		}
+		session.available = { [weak self] in self?.isExporting == false }
+		session.running = { [weak self] task in
+			self?.isExporting = task != nil
+			self?.exportTask = task
+		}
+		session.present()
+	}
 
-        guard let parentWindow = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+	func exportProject(track: UUID? = nil) {
+		guard canExportProject, NSApp.modalWindow == nil,
+			let parentWindow = projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow else { return }
+		let exportRange = projectPlayer?.exportRange
+		let urls = resolvedMediaURLs()
+		let snapshot = project
         isPresentingExportPanel = true
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1038,188 +903,32 @@ final class ProjectController: ObservableObject {
 			picture?.spatialBitRate = spatialRate
 			picture?.start = exportRange?.start.cmTime ?? .zero
 			picture?.estimateAsset = self.projectPlayer?.player.currentItem?.asset
-			let savePanel = ExportSavePanel(
-                title: "Export Project", baseName: self.project.name, formats: formats,
-                hasCaptions: self.project.captionTrack?.captionCues.isEmpty == false,
-                hasDescriptions: self.project.descriptionTranscriptTrack?.captionCues.isEmpty == false,
-                hasChapters: self.project.markerTrack?.markers.contains(where: { $0.type == .chapter }) == true,
-				offersAudioChoice: hasSpatial, spatialUnavailableReason: spatialReason, audioContext: context, videoContext: picture)
-            let selection = await savePanel.selection(parentWindow: parentWindow)
-            guard let selection else { return }
-            self.startProjectExport(
-                format: selection.format,
-                outputURL: selection.url,
-                exportRange: exportRange,
-                mediaURLs: urls,
-                captionDelivery: selection.captionDelivery,
-				exportDescriptions: selection.exportDescriptions, audioMode: selection.audioMode, settings: selection.settings, video: selection.video,
-				exportChapters: selection.exportChapters,
-				retryFormat: selection.format == .compactMP4 && formats.contains(.h264MP4) ? .h264MP4 : nil
-            )
-        }
-    }
-
-    private func startProjectExport(
-        format: ExportFormat,
-        outputURL: URL,
-        exportRange: ProjectTimeRange?,
-        mediaURLs: [UUID: URL],
-        captionDelivery: CaptionDelivery,
-        exportDescriptions: Bool,
-        audioMode: ExportAudioMode,
-		settings: AudioExportSettings, video: VideoExportSettings,
-		exportChapters: Bool = false,
-		retryFormat: ExportFormat? = nil
-    ) {
-        if captionDelivery != .none,
-           project.captionTrack?.captionCues.contains(where: \.isDraft) == true {
-            outputURL.stopAccessingSecurityScopedResource()
-            presentedError = .export(
-                title: "Finalize Captions Before Exporting",
-                message: "Choose Timeline > Captions > Finalize Captions, then export the project."
-            )
-            return
-        }
-        var projectSnapshot = project
-        if captionDelivery != .burnedIn {
-            for index in projectSnapshot.tracks.indices where projectSnapshot.tracks[index].kind == .captions && projectSnapshot.tracks[index].recordingPurpose != .descriptionTranscript {
-                projectSnapshot.tracks[index].captionCues = []
-            }
-        }
-        let sidecarCues = CaptionFileCodec.cues(
-            project.captionTrack?.captionCues ?? [],
-            within: exportRange
-        )
-        let chapterData: Data?
-        do {
-            chapterData = exportChapters && !format.isAudioOnly
-                ? try ChapterFileCodec.encode(markers: project.markerTrack?.markers ?? [],
-                                              duration: project.duration, within: exportRange) : nil
-        } catch {
-            outputURL.stopAccessingSecurityScopedResource()
-            presentedError = .export(title: "Chapters Could Not Be Exported", message: ExportFailure.message(error, context: .project))
-            return
-        }
-		let report = ExportReport(project: project, format: format, audio: audioMode, range: exportRange,
-			destination: outputURL, captions: captionDelivery, descriptions: exportDescriptions, chapters: exportChapters)
-		activeReport = report
-        isExporting = true
-        exportProgress = 0
-        announce("Export started")
-        exportTask = Task { @MainActor in
-            defer { outputURL.stopAccessingSecurityScopedResource() }
-            var mediaWasSaved = false
-			var remaining: [ExportFailure.Companion] = []
-            do {
-                var companionFiles: [(ExportFailure.Companion, URL, Data)] = []
-                if let chapterData {
-                    companionFiles.append((.chapters, outputURL.deletingPathExtension().appendingPathExtension("chapters.txt"), chapterData))
-                }
-                if let sidecarFormat = captionDelivery.sidecarFormat {
-                    let data = try CaptionFileCodec.encode(sidecarCues, format: sidecarFormat)
-                    companionFiles.append((.captions, outputURL.deletingPathExtension().appendingPathExtension(sidecarFormat.fileExtension), data))
-                }
-                if exportDescriptions {
-                    let cues = CaptionFileCodec.cues(projectSnapshot.descriptionTranscriptTrack?.captionCues ?? [], within: exportRange)
-                    companionFiles.append((.descriptions, outputURL.deletingPathExtension().appendingPathExtension("descriptions.vtt"),
-                                           try CaptionFileCodec.encode(cues, format: .webVTT)))
-                }
-				try await ExportReport.$current.withValue(report) { [weak self] in
-					try await ProjectExporter.export(
-						project: projectSnapshot,
-						mediaURLs: mediaURLs,
-						timeRange: exportRange,
-						format: format,
-						to: outputURL, audioMode: audioMode, settings: settings, video: video,
-						onRetry: { [weak self] in self?.isRetryingExport = true }
-					) { [weak self] progress in
-						report.progress(progress)
-						guard let self else { return }
-						let value = min(progress, 0.99)
-						if self.exportProgress != value { self.exportProgress = value }
-					}
-				}
-				report.stage("Writing companion files")
-                mediaWasSaved = true
-				remaining = companionFiles.map { $0.0 }
-				for (kind, url, data) in companionFiles {
-					report.event("Saving " + kind.rawValue)
-					try RelatedExportFileWriter.write(data, to: url, relatedTo: outputURL)
-					remaining.removeFirst()
-                }
-				report.finish(.completed)
-                isExporting = false
-                exportProgress = nil
-                InterfaceSounds.shared.exportCompleted()
-                ExportNotificationCenter.postExportCompleted(filename: outputURL.lastPathComponent)
-                announce("Export complete")
-            } catch is CancellationError {
-				report.finish(.cancelled)
-                isExporting = false
-                exportProgress = nil
-				if mediaWasSaved && !remaining.isEmpty {
-					presentedError = .export(title: "Export Partly Completed",
-						message: ExportFailure.partial(filename: outputURL.lastPathComponent, remaining: remaining, error: CancellationError()))
-				} else { announce("Export canceled") }
-			} catch {
-				report.failure(error)
-				report.finish(.failed)
-				isExporting = false
-				exportProgress = nil
-				presentedError = .export(
-					title: mediaWasSaved ? "Export Partly Completed" : "Export Failed",
-					message: mediaWasSaved
-						? ExportFailure.partial(filename: outputURL.lastPathComponent, remaining: remaining, error: error)
-						: ExportFailure.message(error, context: .project, report: report, retryFormat: retryFormat)
-				)
-			}
-			isRetryingExport = false
-			activeReport = nil
-            exportTask = nil
-        }
-    }
+			guard self.project == snapshot, !formats.isEmpty else { return }
+			let session = ExporterSession(.project, origin: parentWindow, name: snapshot.name, project: snapshot,
+				projectURL: self.projectSaveCoordinator?.projectURL, urls: urls, range: exportRange,
+				formats: formats, audio: context, video: picture, spatial: hasSpatial, reason: spatialReason, track: track)
+			self.presentExporter(session)
+		}
+	}
 
     func cancelExport() {
         guard isExporting else { return }
-		activeReport?.event("Cancellation requested")
         exportTask?.cancel()
         announce("Canceling export")
     }
 
-    func exportCaptions() {
-        guard let cues = project.captionTrack?.captionCues, !cues.isEmpty,
-              NSApp.modalWindow == nil,
-              let parentWindow = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        guard !cues.contains(where: \.isDraft) else {
-            presentedError = .export(
-                title: "Finalize Captions Before Exporting",
-                message: "Choose Timeline > Captions > Finalize Captions, then export the caption track."
-            )
-            return
-        }
-        let panel = CaptionExportSavePanel(baseName: project.name)
-        Task { @MainActor [weak self] in
-            guard let self, let (url, format) = await panel.selection(parentWindow: parentWindow) else { return }
-            defer { url.stopAccessingSecurityScopedResource() }
-            do {
-                let range = self.projectPlayer?.exportRange
-                let exportedCues = CaptionFileCodec.cues(cues, within: range)
-                let data: Data
-                if let captionFormat = format.captionFileFormat {
-                    data = try CaptionFileCodec.encode(exportedCues, format: captionFormat)
-                } else {
-                    data = try CaptionFileCodec.encodePlainText(exportedCues, projectTitle: self.project.name)
-                }
-                try data.write(to: url, options: .atomic)
-                self.announce("Captions exported")
-            } catch {
-                self.presentedError = .export(
-                    title: "Captions Could Not Be Exported",
-                    message: ExportFailure.message(error, context: .captions)
-                )
-            }
-        }
-    }
+	func exportCaptions() {
+		exportText(descriptions: false)
+	}
+
+	private func exportText(descriptions: Bool) {
+		guard !isExporting, let window = projectSaveCoordinator?.attachedWindow ?? NSApp.keyWindow else { return }
+		let session = ExporterSession(descriptions ? .transcript : .captions, origin: window,
+			name: project.name + (descriptions ? " descriptions" : ""), project: project,
+			projectURL: projectSaveCoordinator?.projectURL, urls: resolvedMediaURLs(), range: projectPlayer?.exportRange)
+		session.context = descriptions ? .transcript : .captions
+		presentExporter(session)
+	}
 
     var project: TrimatoProject { document.project }
 

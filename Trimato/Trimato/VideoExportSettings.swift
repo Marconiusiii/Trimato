@@ -77,7 +77,7 @@ nonisolated struct VideoExportSettings: Equatable, Sendable {
 nonisolated struct VideoExportContext {
 	let size: CGSize
 	let rate: Double
-	let duration: Double
+	var duration: Double
 	var clip = false
 	var hdr = false
 	var ffmpeg = false

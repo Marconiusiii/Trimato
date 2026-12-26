@@ -61,7 +61,7 @@ nonisolated struct AudioExportSettings: Codable, Equatable, Sendable {
 }
 
 nonisolated struct AudioExportContext: Sendable {
-	let duration: Double
+	var duration: Double
 	let source: AudioProcessingFormat
 	var ffmpeg = false
 	var mixed = false
