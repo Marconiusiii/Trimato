@@ -15,6 +15,7 @@ nonisolated struct ExportProblem: LocalizedError {
 @MainActor
 struct ExportDestination {
 	let folder: URL?
+	let label: String
 	private let grant: URL?
 	private let projectParent: URL?
 	private let defaults: UserDefaults
@@ -71,12 +72,29 @@ struct ExportDestination {
 			folder = url ?? saved.map { URL(fileURLWithPath: $0, isDirectory: true) }
 				?? (choice == .custom || unavailable ? nil : URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()).appendingPathComponent("Movies", isDirectory: true))
 		}
+		if let folder {
+			let name = Self.displayName(for: folder)
+			label = unavailable ? name + " (unavailable)" : name
+		} else {
+			label = unavailable ? "Folder unavailable" : "Choose Folder…"
+		}
 	}
 
-	var label: String {
-		guard let folder else { return unavailable ? "Folder unavailable" : "Choose Folder…" }
-		let path = (folder.path as NSString).abbreviatingWithTildeInPath
-		return unavailable ? path + " (unavailable)" : path
+	static func displayName(for folder: URL) -> String {
+		let manager = FileManager.default
+		let home = URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory(), isDirectory: true)
+		let parent = folder.deletingLastPathComponent()
+		let components = folder.pathComponents
+		let names = manager.componentsToDisplay(forPath: folder.path)
+		let leaf = names?.last ?? manager.displayName(atPath: folder.path)
+		if parent.path == home.path || components.count <= 2 { return leaf }
+		if components[1] == "Volumes", components.count <= 4 {
+			if components.count == 3 { return leaf }
+			let volume = URL(fileURLWithPath: "/Volumes", isDirectory: true).appendingPathComponent(components[2])
+			return manager.displayName(atPath: volume.path) + ", " + leaf
+		}
+		let container = names?.dropLast().last ?? manager.displayName(atPath: parent.path)
+		return container + ", " + leaf
 	}
 
 	static func choose(in window: NSWindow, initial: URL?, title: String = "Choose Export Destination") async -> URL? {

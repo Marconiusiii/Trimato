@@ -20,18 +20,43 @@ import AppKit
 			ExporterSession(.project, origin: nil, name: project.name, project: project, urls: urls,
 				range: range, formats: ExportFormat.projectFormats, track: track)
 		}
+		for size in InterfaceTextSize.allCases {
+			for total in [0, 1, 6, 7, 18, 43, 200] {
+				let first = ExportPage(total: total, page: 0, textSize: size)
+				var indices: [Int] = []
+				for index in 0..<first.count {
+					let page = ExportPage(total: total, page: index, textSize: size)
+					precondition(page.index == index && page.rows.count <= Int(6 / size.scale))
+					indices.append(contentsOf: page.rows)
+				}
+				precondition(indices == Array(0..<total))
+				precondition(ExportPage(total: total, page: 500, textSize: size).index == first.count - 1)
+			}
+		}
+		var large = project
+		large.tracks = (0..<43).map { TimelineTrack(name: "Track \($0)", kind: .audio, clips: [clip()]) }
+		let batch = ExporterSession(.project, origin: nil, name: "Batch", project: large, urls: urls, formats: [.wav])
+		precondition(ExporterTab.available(in: batch) == [.audio])
+		batch.delivery = .tracks
+		precondition(ExporterTab.available(in: batch) == [.tracks, .audio])
+		batch.chosen = [large.tracks[0].id, large.tracks[42].id]
+		precondition(Set(batch.outputs.compactMap(\.trackID)) == batch.chosen)
+		print("PASS pagination through 200 items at all text sizes and selections across pages")
 		let export = session()
 		precondition(export.duration == 2 && export.outputs == [.movie])
 		export.useMarks = false
 		precondition(export.duration == 4)
 		export.kind = .audio
+		precondition(ExporterTab.available(in: export) == [.audio])
 		export.delivery = .both
 		precondition(export.model.audioOnly && export.outputs.count == 3)
 		export.kind = .separate
+		precondition(ExporterTab.available(in: export) == [.tracks, .video, .audio])
 		export.audioFormat = .wav
 		let names = try export.jobs().map(\.name)
 		precondition(Set(names) == ["Sample - Picture.mp4", "Sample - Voice.wav", "Sample - Voice 2.wav"])
 		export.chosen = []
+		precondition(ExporterTab.available(in: export) == [.tracks])
 		do { _ = try export.jobs(); fatalError("Allowed empty export") } catch {}
 		let single = session(extra.id)
 		precondition(single.outputs == [.audio(extra.id)] && single.model.selectedFormat == .m4a)
@@ -60,6 +85,7 @@ import AppKit
 		}
 		let movie = session()
 		movie.model.includeCaptions = true
+		precondition(ExporterTab.available(in: movie).contains(.companions))
 		movie.kind = .video
 		movie.delivery = .both
 		let burned = try movie.jobs()

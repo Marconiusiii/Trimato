@@ -15,6 +15,13 @@ import AppKit
 			defaults.removePersistentDomain(forName: root.lastPathComponent)
 			try? manager.removeItem(at: root)
 		}
+		let home = URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory(), isDirectory: true)
+		let movies = home.appendingPathComponent("Movies", isDirectory: true)
+		precondition(ExportDestination.displayName(for: movies) == manager.displayName(atPath: movies.path))
+		let nested = movies.appendingPathComponent("Buddy the Cat/Exports", isDirectory: true)
+		precondition(ExportDestination.displayName(for: nested) == "Buddy the Cat, Exports")
+		let drive = URL(fileURLWithPath: "/Volumes/External SSD/Finished Videos", isDirectory: true)
+		precondition(ExportDestination.displayName(for: drive) == "External SSD, Finished Videos")
 		let project = root.appendingPathComponent("A.trimato")
 		let another = custom.appendingPathComponent("B.trimato")
 		let chosen = ExportDestination(projectURL: project, override: last, defaults: defaults)
@@ -24,6 +31,7 @@ import AppKit
 			let destination = ExportDestination(projectURL: project, defaults: defaults)
 			precondition(destination.folder?.standardizedFileURL == expected.standardizedFileURL, destination.label)
 			precondition(!destination.label.contains("unavailable"))
+			precondition(!destination.label.contains("~/") && !destination.label.contains("/"))
 		}
 		verify(another, last)
 		defaults.set(ExportDestinationMode.custom.rawValue, forKey: AppPreferenceKey.exportDestination)

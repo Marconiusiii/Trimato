@@ -27,8 +27,8 @@
 <li>For written captions, choose Timeline &gt; Captions &gt; Finalize Captions and resolve any passages identified in the results.</li>
 <li>Press Command-E or choose File &gt; Export Project.</li>
 <li>In the Exporter, enter a file name. Check the folder shown on Export Destination. Choose that button to change folders.</li>
-<li>Choose an export type and format. For a finished movie with sound, choose Video and Audio.</li>
-<li>For captions, turn on Include captions and choose Burn Captions into Video, WebVTT Sidecar File, or SRT Sidecar File.</li>
+<li>Choose an export type. For a finished movie with sound, choose Video and Audio. Choose a format in the Video tab and review sound quality in the Audio tab when available.</li>
+<li>For captions, open the Captions and Chapters tab, turn on Include captions, and choose Burn Captions into Video, WebVTT Sidecar File, or SRT Sidecar File.</li>
 <li>Choose Export.</li>
 </ol>
 <p>Burn Captions into Video places captions in the picture. Sidecar options save a caption file beside the media with a matching filename. Include captions starts off for ordinary exports.</p>
@@ -40,10 +40,10 @@
 <ol>
 	<li>Press Command-E. Choose Audio Only for sound or Video Only for a silent picture. If the project has only one type of media, Trimato selects it for you.</li>
 	<li>For Output, choose Individual Tracks. To save a combined version as well, choose Full Mix and Individual Tracks for audio or Full Video and Individual Tracks for video.</li>
-	<li>Check the tracks you want. To start with just one track, select it in Timeline and choose Export Track from the track menu.</li>
-	<li>Choose the format and quality, check Export Destination, then choose Export.</li>
+	<li>Open the Tracks tab and check the tracks you want. For longer lists, use Next Page and Previous Page. Select All and Deselect All affect every page. To start with just one track, select it in Timeline and choose Export Track from the track menu.</li>
+	<li>Choose the format and quality in the Audio or Video tab, check Export Destination, then choose Export.</li>
 </ol>
-<p>To create both picture and sound files in one pass, choose Individual Video and Audio Tracks as the export type. Select the tracks and choose a separate format for video and audio.</p>
+<p>To create both picture and sound files in one pass, choose Individual Video and Audio Tracks as the export type. Choose the tracks in the Tracks tab, then choose a format in each of the Video and Audio tabs.</p>
 <p>Trimato adds the track name to each file name. Tracks cover the same duration, including gaps before the first clip and after the last one. Gaps are silent in audio and black in ordinary video. To layer a track over another picture, use ProRes 4444 with transparency.</p>
 <p>Full Mix respects muted tracks. Selecting a muted track for individual export includes its sound in its own file without changing the project. To export captions alongside individual tracks, choose a separate caption file.</p>
 <h2>Choose a video format</h2>
@@ -102,7 +102,7 @@
 <p>Sharing a workshop or interview? Try Speech, standard. An 89-minute recording takes about 43 MB. If the music or the position of voices matters, try Standard to keep the left and right sides separate.</p>
 <ol>
 	<li>Set In and Out to export part of a recording, or clear both to export the whole thing.</li>
-	<li>Press Command-E. If Export type appears, choose Audio Only. Choose Compressed audio (M4A AAC) for Format.</li>
+	<li>Press Command-E. If Export type appears, choose Audio Only. In the Audio tab, choose Compressed audio (M4A AAC) for Format.</li>
 	<li>Choose Audio quality and check Estimated file size. Choose Export.</li>
 </ol>
 <p>Default keeps Trimato’s usual sound quality. When Trimato knows the target, you’ll hear or see a choice like Default (160 kbps, stereo). Automatic means the encoder chooses that setting during export. The next export starts with Default. Your mix includes track levels, fades, master volume, and any lowering of background sound during descriptions.</p>
@@ -138,8 +138,8 @@
 <h2 id="spatial-audio">Export iPhone Spatial Audio</h2>
 <ol>
 <li>Choose Export Project or Export Clip.</li>
-<li>Set Audio to Preserve Spatial Audio or High-quality Stereo.</li>
-<li>Choose a compatible Format, then export.</li>
+<li>In the Audio tab, set Audio to Preserve Spatial Audio or High-quality Stereo.</li>
+<li>In the Video tab, choose a compatible format, then export.</li>
 </ol>
 <p>Preserve Spatial Audio uses compatible QuickTime movies with spatial channels and a stereo playback alternative. Supported volume changes, mute, fades, Cross Fade, and Fade Out/In retain spatial sound.</p>
 <p>Ordered cuts from one recording with unchanged audio keep the original encoding. Combining recordings or applying supported audio changes uses uncompressed audio and produces larger files.</p>
@@ -167,7 +167,7 @@
 <ol>
 <li>Place the playhead on the poster frame, within the export range.</li>
 <li>Press Command-Shift-E or choose File &gt; Export Web Video.</li>
-<li>Review Poster frame, Video quality, and Audio quality when available. Adjust Video settings or Audio settings, then review Include captions. Choose the caption language when including captions.</li>
+<li>Check the poster frame. Review quality in the Video and Audio tabs when available. To include captions, open Captions and Chapters, turn on Include captions, and choose the language.</li>
 <li>Check the folder name and Export Destination, then choose Export.</li>
 </ol>
 <p>The Web Video folder contains video.mp4, poster.png, embed.txt, and captions.vtt when captions are included. If a folder already has that name, choose Keep Both to create a numbered folder.</p>
@@ -177,7 +177,7 @@
 <ol>
 <li>Press Option-M in Editor to add a Chapter. Edit its title in the Markers track.</li>
 <li>Add at least three Chapters, starting at 00:00. Allow at least 10 seconds for each, including the last.</li>
-<li>In Export Project, keep Export YouTube Chapters checked.</li>
+<li>In the Captions and Chapters tab, keep Export YouTube Chapters checked.</li>
 <li>Open the chapters.txt companion file and paste its timestamps and titles into the video’s description in YouTube Studio.</li>
 </ol>
 <p>For a range export, chapter times begin at the exported movie’s start. A range beginning inside a Chapter uses that title at 00:00, followed by Chapters within the range.</p>

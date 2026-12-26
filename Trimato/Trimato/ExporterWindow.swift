@@ -1,15 +1,44 @@
 import SwiftUI
 
+enum ExporterTab: String {
+	case tracks = "Tracks"
+	case video = "Video"
+	case audio = "Audio"
+	case companions = "Captions and Chapters"
+
+	static func available(in session: ExporterSession) -> [Self] {
+		let model = session.model
+		let outputs = session.outputs
+		var result: [Self] = []
+		if session.individual { result.append(.tracks) }
+		if session.kind == .movie || session.kind == .video || outputs.contains(where: { !$0.isAudio }) {
+			result.append(.video)
+		}
+		if session.kind == .audio || outputs.contains(where: \.isAudio) ||
+			(session.kind == .movie && (model.offersAudioChoice || (model.allowsAudioSettings && session.sound != nil))) {
+			result.append(.audio)
+		}
+		if model.hasCaptions || (model.hasDescriptions && session.purpose != .web) || (model.hasChapters && session.kind != .audio) {
+			result.append(.companions)
+		}
+		return result
+	}
+}
+
 struct ExporterWindow: View {
 	@ObservedObject var session: ExporterSession
 	@ObservedObject var model: ExportFormatSelectionModel
+	@AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
+	@State private var selectedTab: ExporterTab?
+	@State private var trackPage = 0
+	@State private var conflictPage = 0
 	@State private var audioExpanded = false
 	@State private var videoExpanded = false
 	@Environment(\.dismiss) private var dismiss
 	@AppStorage(AppPreferenceKey.showMilliseconds) private var milliseconds = true
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 16) {
+		VStack(alignment: .leading, spacing: 10) {
 			Text(session.purpose.rawValue).editorFont(.headline).accessibilityAddTraits(.isHeader)
 			if let task = session.task {
 				ProgressView(session.status, value: session.progress)
@@ -22,11 +51,8 @@ struct ExporterWindow: View {
 					Button("Cancel Export") { task.cancel() }.keyboardShortcut(.cancelAction)
 				}
 			} else {
-				ViewThatFits(in: .vertical) {
-					settings.fixedSize(horizontal: false, vertical: true)
-					ScrollView { settings }.accessibilityLabel("Export settings")
-				}
-				.frame(maxHeight: .infinity, alignment: .top)
+				settings
+				Spacer(minLength: 0)
 				HStack {
 					Spacer()
 					Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -37,21 +63,30 @@ struct ExporterWindow: View {
 				}
 			}
 		}
-		.padding(22)
-		.frame(minWidth: 510, minHeight: 340)
+		.padding(16)
+		.frame(minWidth: 510 + 220 * (textSize.scale - 1), minHeight: 340)
+		.onChange(of: session.kind) { _, _ in trackPage = 0 }
 		.onChange(of: session.finished) { _, done in if done { dismiss() } }
 		.onDisappear { session.close() }
 		.sheet(isPresented: Binding(get: { !session.conflicts.isEmpty }, set: { if !$0 { session.cancelConfirmation() } })) {
 			VStack(alignment: .leading, spacing: 16) {
 				Text("Files already exist").editorFont(.headline).accessibilityAddTraits(.isHeader)
-				List(session.conflicts, id: \.self) { Text($0) }.accessibilityLabel("Existing names").frame(height: 150)
+				let page = ExportPage(total: session.conflicts.count, page: conflictPage, textSize: textSize)
+				ForEach(session.conflicts[page.rows], id: \.self) { name in
+					Text(name).lineLimit(2).truncationMode(.middle)
+				}
+				ExportPageButtons(page: page, index: $conflictPage)
 				HStack {
 					Button("Cancel") { session.cancelConfirmation() }.keyboardShortcut(.cancelAction)
 					Spacer()
 					if session.canReplace { Button("Replace", role: .destructive) { session.start(.replace) } }
 					Button("Keep Both") { session.start(.keep) }.keyboardShortcut(.defaultAction)
 				}
-			}.padding().frame(minWidth: 430).editorAppearance()
+			}
+			.padding()
+			.frame(width: 430 + 210 * (textSize.scale - 1))
+			.editorAppearance()
+			.onDisappear { conflictPage = 0 }
 		}
 		.sheet(isPresented: Binding(get: { session.issue != nil }, set: { if !$0 { session.issue = nil } })) {
 			VStack(alignment: .leading, spacing: 16) {
@@ -63,7 +98,7 @@ struct ExporterWindow: View {
 	}
 
 	private var settings: some View {
-		VStack(alignment: .leading, spacing: 14) {
+		VStack(alignment: .leading, spacing: 9) {
 			Form {
 				TextField(session.purpose == .web ? "Folder name" : "File name", text: $session.name)
 			}.formStyle(.columns)
@@ -83,7 +118,6 @@ struct ExporterWindow: View {
 		}
 		.pickerStyle(.menu)
 		.frame(maxWidth: .infinity, alignment: .leading)
-		.padding(6)
 	}
 
 	private func time(_ value: ProjectTime) -> String {
@@ -112,25 +146,61 @@ struct ExporterWindow: View {
 						}
 					}
 				}
-				if session.purpose == .project { ProjectTrackExportView(session: session) }
+				if session.purpose == .project && (session.kind == .audio || session.kind == .video) {
+					Picker("Output", selection: $session.delivery) {
+						ForEach(TrackDelivery.allCases, id: \.self) { mode in
+							Text(mode.label(video: session.kind == .video)).tag(mode)
+						}
+					}
+				}
 			}
-			formats
-			companions
+			tabs
 			estimate
 		}
 	}
 
-	@ViewBuilder private var formats: some View {
-		let video = session.outputs.contains { !$0.isAudio }
-		let audio = session.outputs.contains { $0.isAudio || $0 == .movie }
-		if session.purpose != .web && (video || session.kind == .audio) {
+	private var tabs: some View {
+		let available = ExporterTab.available(in: session)
+		let current = selectedTab.flatMap { available.contains($0) ? $0 : nil } ?? available.first ?? .video
+		return TabView(selection: Binding(get: { current }, set: { selectedTab = $0 })) {
+			ForEach(available, id: \.self) { tab in
+				VStack(alignment: .leading, spacing: 8) {
+					switch tab {
+					case .tracks: ProjectTrackExportView(session: session, index: $trackPage)
+					case .video: videoOptions
+					case .audio: audioOptions
+					case .companions: companions
+					}
+				}
+				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+				.padding(10)
+				.tabItem { Text(tab.rawValue) }
+				.tag(tab)
+			}
+		}
+		.frame(minHeight: 310 + 80 * (textSize.scale - 1))
+		.onChange(of: available, initial: true) { _, _ in
+			if selectedTab != current { selectedTab = current }
+		}
+	}
+
+	@ViewBuilder private var videoOptions: some View {
+		if session.purpose != .web {
 			Picker(session.kind == .separate ? "Video format" : "Format", selection: $model.selectedFormat) {
 				ForEach(model.availableFormats, id: \.self) { Text($0.title).tag($0) }
 			}
 		}
-		if video, model.selectedFormat != .original, let context = session.picture {
+		if model.selectedFormat != .original, let context = session.picture {
 			VideoExportSettingsView(context: context, format: model.selectedFormat,
 				audio: session.kind == .movie ? session.soundSettings : .automatic, settings: $model.video, expanded: $videoExpanded)
+		}
+	}
+
+	@ViewBuilder private var audioOptions: some View {
+		if session.kind == .audio {
+			Picker("Format", selection: $model.selectedFormat) {
+				ForEach(model.availableFormats, id: \.self) { Text($0.title).tag($0) }
+			}
 		}
 		if session.kind == .movie && model.offersAudioChoice {
 			Picker("Audio", selection: $model.audioMode) {
@@ -140,12 +210,12 @@ struct ExporterWindow: View {
 				}
 			}
 		}
-		if session.kind == .separate && audio {
+		if session.kind == .separate {
 			Picker("Audio format", selection: $session.audioFormat) {
 				ForEach(model.allFormats.filter(\.isAudioOnly), id: \.self) { Text($0.title).tag($0) }
 			}
 		}
-		if audio, model.allowsAudioSettings, let sound = session.sound {
+		if model.allowsAudioSettings, let sound = session.sound {
 			AudioExportSettingsView(context: sound, format: session.soundFormat,
 				settings: session.soundFormat.usesAAC ? $model.compressed : $model.lossless, expanded: $audioExpanded)
 		}
