@@ -37,12 +37,17 @@
 <p>Choose Import Files in Project or press Command-Shift-I. Select audio, video, SRT or WebVTT captions, or folders containing supported files, then choose Open.</p>
 <p>Supported video containers include MKV, WebM, TS, MTS, M2TS, VOB, WMV, and FLV. Playback and export depend on the codecs inside each file.</p>
 <p>Imported media appears in Project Source. Use a clip’s Actions or context menu to open Cutting Board or place the clip on a track.</p>
-<p>Import JPEG, PNG, and HEIC/HEIF photos and graphics with Import Files, folder import, paste, or drag and drop. Project Source shows a media-type icon and provides its type to VoiceOver, including Image, Video, Audio, and generated media. Missing sources retain their Source Missing status.</p>
-<p>Open an imported image to use the <a href="clip-editor.html">Image Cutting Board.</a> Set its duration and appearance, then place it on a video track. Transparent graphics can appear above other video. Relink Media accepts another supported image when an image source is missing.</p>
+	<h3>Import photos and graphics</h3>
+	<p>Trimato supports a wide range of image formats, including JPEG, PNG, TIFF, HEIC, WebP, AVIF, and compatible camera RAW files. Additional formats are available depending on your version of macOS.</p>
+	<p>Import photos and graphics using Import Files, drag and drop, or paste them into Project Source.</p>
+	<p>Open an imported image in the <a href="clip-editor.html">Image Cutting Board</a> to set its duration, adjust its appearance, and add it to the timeline.</p>
+	<p>Images can contain up to 100 megapixels, with a maximum width or height of 16,384 pixels.</p>
+	<p>Project Source shows a media-type icon and provides its type to VoiceOver, including Image, Video, Audio, and generated media. Missing sources retain their Source Missing status.</p>
+	<p>Transparent graphics can appear above other video. Relink Media accepts another supported image when an image source is missing.</p>
 	<h3>Import an image sequence</h3>
 	<ol>
 		<li>In a saved project, choose Import Image Sequence from File or from the Project pane.</li>
-		<li>Select the sequence folder, one numbered frame, or the JPEG, PNG, or HEIF images you want to include, then select Choose. Trimato finds matching frames in the same folder when you choose one numbered image. If macOS asks for folder access, choose the folder that contains the frames. Use images with matching dimensions. Trimato puts the files in numeric filename order, so frame2.png plays before frame10.png.</li>
+		<li>Select the sequence folder, one numbered frame, or the images you want to include, then select Choose. Trimato finds matching frames in the same folder when you choose one numbered image. If macOS asks for folder access, choose the folder that contains the frames. Use images with matching dimensions. Trimato puts the files in numeric filename order, so frame2.png plays before frame10.png.</li>
 		<li>In the Import Image Sequence window, choose Frames per Second. Trimato starts with the project frame rate, or 30 frames per second if the project has no frame rate.</li>
 		<li>Enter the number of playthroughs in Loop Count. Leave it at 1 to play the sequence once.</li>
 		<li>Leave Preserve Transparency checked to let lower video tracks show through. Uncheck it to render transparent areas against black. Select Import.</li>

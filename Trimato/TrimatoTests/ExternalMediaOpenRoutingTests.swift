@@ -30,6 +30,14 @@ struct ExternalMediaOpenRoutingTests {
         #expect(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: true) == .ignore)
     }
 
+	@Test func imagesRequireAnActiveProject() {
+		for ext in ["tiff", "gif", "webp", "svg", "pdf", "heic", "avif"] {
+			let url = URL(fileURLWithPath: "/tmp/Photo." + ext)
+			#expect(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: false) == .ignore)
+			#expect(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: true) == .activeProject)
+		}
+	}
+
     @Test func unrelatedFilesAreIgnored() {
         let url = URL(fileURLWithPath: "/tmp/Notes.txt")
         #expect(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: false) == .ignore)
@@ -39,6 +47,11 @@ struct ExternalMediaOpenRoutingTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+		let imageURL = directory.appendingPathComponent("Drawing.svg")
+		try Data().write(to: imageURL)
+		let imageReference = try #require((imageURL as NSURL).fileReferenceURL() as URL?)
+		#expect(ExternalMediaOpenCoordinator.route(for: imageReference, hasActiveProject: false) == .ignore)
+		#expect(ExternalMediaOpenCoordinator.route(for: imageReference, hasActiveProject: true) == .activeProject)
         let mediaURL = directory.appendingPathComponent("Network Interview.mov")
         try Data().write(to: mediaURL)
         let referenceURL = try #require((mediaURL as NSURL).fileReferenceURL() as URL?)

@@ -24,19 +24,45 @@
 
     <p>Open a source clip from Project Source to start with its complete audio or video. Mark a range and append it to the timeline. When you close and reopen the source editor, those markers are cleared. Open a clip from Timeline Clips to restore that timeline instance’s saved range.</p>
 
-    <h2>Edit photos and graphics</h2>
-    <p>Import a JPEG, PNG, or HEIC/HEIF image into a project, then open it from Project Source to use the Image Cutting Board. New images start at five seconds. Images can contain up to 100 megapixels, with no side longer than 16384 pixels.</p>
-    <ol>
-        <li>In Duration in Seconds, type a number from 0.01 to 86400, such as 5.0.</li>
-        <li>Choose Original Size, Fit, or Fill, then choose Position. Enter Scale, Horizontal Offset, Vertical Offset, and Rotation. Scale and offsets use percentages; rotation uses degrees. Use Flip Horizontally to mirror the image.</li>
-        <li>Leave Transparent Background on to show underlying video through empty areas. Turn it off and choose a named color from Background Color. For an exact color, choose Custom. Enter the color in the fields for your Color Entry preference in Settings &gt; General.</li>
-        <li>Enter Opacity as a percentage, then choose Blend Mode. Normal places the image over the content beneath it. Multiply darkens, Screen lightens, Overlay changes contrast, and Add or Subtract combines color values.</li>
-        <li>Choose Preview in Project to see the image over the current project. The preview starts at the Editor playhead and ends after the duration you entered. For example, a 5.0-second image at 10 seconds previews 10 through 15 seconds. Use the preview playhead, playback controls, or the usual Cutting Board shortcuts. When paused, VoiceOver can navigate to the preview frame. Close the preview to return to Preview in Project.</li>
-        <li>Choose a Video Track, then Append or Add at Playhead. Add at Playhead offers Insert and Split or Insert and Replace.</li>
-    </ol>
-    <p>Appearance fields show their units with the value. Type a number with or without its unit symbol, then press Return or move to the next control. Use Up or Down in the field, or its stepper, to adjust the value by one unit.</p>
-    <p>Each append or insert creates an image clip with the duration and appearance currently set in the Cutting Board. Closing the source image does not save these adjustments to the source or ask you to save them. Open an image from Timeline Clips and choose Update Image to change only that placement. Reset Values restores the appearance controls without changing duration.</p>
-    <p>Images play for their chosen duration and are included in project exports. Import images into a project rather than using the welcome window's Trim a Clip command. Keep original image files available, or consolidate them with the project's other media. Projects containing images require a version of Trimato with image support.</p>
+	<h2>Edit photos and graphics</h2>
+	<p>Open a photo or graphic from Project Source to prepare it in the Image Cutting Board. Images have a default duration of five seconds.</p>
+	<h3>Adjust image settings</h3>
+	<p>Use the sliders to adjust duration, scale, horizontal and vertical offsets, rotation, and opacity.</p>
+	<ul>
+		<li>Arrow keys adjust the value by one increment.</li>
+		<li>Shift-Arrow adjusts the value by ten increments.</li>
+		<li>Return or clicking the numerical value allows you to enter an exact value.</li>
+		<li>Enter Value is also available in the VoiceOver Actions menu.</li>
+	</ul>
+	<p>Duration adjusts in tenths of a second. Scale, offsets, and opacity adjust in percentage points. Rotation adjusts in degrees.</p>
+	<p>All adjustments accept decimal values.</p>
+	<h3>Size and position</h3>
+	<p>Choose Original Size, Fit, or Fill, then choose a position for your image. Use Scale and the horizontal and vertical offsets to fine-tune its size and placement.</p>
+	<p>Use Rotation to turn the image and Flip Horizontally to mirror it.</p>
+	<h3>Background and transparency</h3>
+	<p>Leave Transparent Background selected to allow underlying video to show through transparent areas.</p>
+	<p>Deselect Transparent Background to choose a background color. Choose Custom to enter a color using the color format selected in Settings &gt; General.</p>
+	<h3>Opacity and blending</h3>
+	<p>Adjust Opacity to control how much of the underlying video shows through the image.</p>
+	<p>Choose a Blend Mode to change how the image combines with the content beneath it.</p>
+	<ul>
+		<li>Normal displays the image using its original colors.</li>
+		<li>Multiply darkens the result.</li>
+		<li>Screen lightens the result.</li>
+		<li>Overlay increases contrast.</li>
+		<li>Add combines color values to brighten the result.</li>
+		<li>Subtract removes color values to darken the result.</li>
+	</ul>
+	<p>Reset Values restores the default appearance without changing the image duration.</p>
+	<h3>Preview in Project</h3>
+	<p>Preview in Project shows how the image will appear alongside the other tracks in your project.</p>
+	<p>The preview begins at the Editor playhead and lasts for the duration of the image. For example, a five-second image placed at 10 seconds previews the project from 10 to 15 seconds.</p>
+	<p>The usual Cutting Board playback shortcuts are available during preview.</p>
+	<h3>Add an image to the timeline</h3>
+	<p>Choose a Video Track, then choose Append, Add at Playhead, or Add to Track.</p>
+	<p>Each placement creates an independent image clip. You can use the same source image multiple times with different durations, positions, and appearances.</p>
+	<p>To change an existing placement, open the image from Timeline Clips and choose Update Image after making your adjustments.</p>
+	<p>Adjustments never change the original source image.</p>
 
     <h2>Continue after a standalone edit</h2>
     <ul>

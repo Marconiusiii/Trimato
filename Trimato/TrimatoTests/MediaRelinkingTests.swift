@@ -127,6 +127,8 @@ struct MediaRelinkingTests {
         let file = child.appendingPathComponent("Interview.mov")
         try Data("Interview fixture".utf8).write(to: file)
         try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Alias.mov"), withDestinationURL: file)
-        #expect(try await MediaRelinking.files(in: folder) == [file])
+		let files = try await MediaRelinking.files(in: folder)
+		#expect(files.map { $0.resolvingSymlinksInPath() } == [file.resolvingSymlinksInPath()])
+		#expect(files.map(\.lastPathComponent) == ["Interview.mov"])
     }
 }

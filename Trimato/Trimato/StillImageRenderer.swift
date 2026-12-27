@@ -1,23 +1,66 @@
 import AVFoundation
 import CoreImage
 import ImageIO
+import AppKit
 import UniformTypeIdentifiers
 
 nonisolated enum StillImageRenderer {
-    static func decode(_ url: URL) throws -> CIImage {
-        try Task.checkCancellation()
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
-              MediaSelection.imageTypes.contains(where: { type.conforms(to: $0) }),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...16384).contains(width), (1...16384).contains(height), width * height <= 100_000_000,
-              let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]), !image.extent.isEmpty else {
-            throw MediaSourceError.unreadable("Could not open the image. Choose a JPEG, PNG, or HEIF image up to 100 megapixels.")
-        }
-        return image
-    }
+	private static func checkSize(_ size: CGSize) throws {
+		guard (1...16384).contains(size.width), (1...16384).contains(size.height),
+			ceil(size.width) * ceil(size.height) <= 100_000_000 else {
+			throw MediaSourceError.unreadable("Choose an image up to 100 megapixels with no side longer than 16,384 pixels.")
+		}
+	}
+
+	static func decode(_ url: URL) throws -> CIImage {
+		try Task.checkCancellation()
+		let error = MediaSourceError.unreadable("Could not open \(url.lastPathComponent). Save a copy as PNG or TIFF and import the copy.")
+		if url.pathExtension.lowercased() == "pdf" || (url.pathExtension.isEmpty && (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType) == .pdf) {
+			guard let document = CGPDFDocument(url as CFURL), document.isUnlocked,
+				let page = document.page(at: 1) else { throw error }
+			var size = page.getBoxRect(.cropBox).size
+			if page.rotationAngle % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
+			try checkSize(size)
+			guard let bitmap = CGContext(data: nil, width: Int(ceil(size.width)), height: Int(ceil(size.height)),
+				bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw error }
+			bitmap.concatenate(page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size), rotate: 0, preserveAspectRatio: true))
+			bitmap.drawPDFPage(page)
+			guard let image = bitmap.makeImage() else { throw error }
+			return CIImage(cgImage: image)
+		}
+
+		if let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0 {
+			// Keep the primary still in HEIF containers and the first frame of animations.
+			let index = CGImageSourceGetPrimaryImageIndex(source)
+			guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+				let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+				let height = properties[kCGImagePropertyPixelHeight] as? CGFloat else { throw error }
+			try checkSize(CGSize(width: width, height: height))
+			if let image = CGImageSourceCreateImageAtIndex(source, index, nil) {
+				try checkSize(CGSize(width: image.width, height: image.height))
+				let orientation = properties[kCGImagePropertyOrientation] as? Int32 ?? 1
+				return CIImage(cgImage: image).oriented(forExifOrientation: orientation)
+			}
+			if let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) {
+				try checkSize(image.extent.size)
+				return image
+			}
+			throw error
+		}
+
+		// AppKit also supplies image representations such as SVG outside Image I/O.
+		guard MediaSelection.isImage(url), let representation = NSImage(contentsOf: url) else { throw error }
+		try checkSize(representation.size)
+		// A nil reference context can silently use the display's backing scale.
+		guard let reference = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+			bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+			let image = representation.cgImage(forProposedRect: nil,
+				context: NSGraphicsContext(cgContext: reference, flipped: false), hints: nil) else { throw error }
+		try checkSize(CGSize(width: image.width, height: image.height))
+		return CIImage(cgImage: image)
+	}
 
     static func importRecord(_ url: URL) throws -> MediaAssetRecord {
         let image = try decode(url)

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// File selection is shared; decoding still determines whether a particular
@@ -7,11 +8,21 @@ import UniformTypeIdentifiers
 nonisolated enum MediaSelection {
     static let additionalExtensions = ["mkv", "webm", "ts", "mts", "m2ts", "vob", "wmv", "flv"]
 
-    static let imageTypes: [UTType] = [.jpeg, .png, .heic, .heif]
+	// Ask this Mac which image readers are installed. These types are candidates,
+	// not a guarantee that any individual file can be decoded.
+	static let imageTypes: [UTType] = {
+		let identifiers = (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []) + NSImage.imageTypes
+		let types = identifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .image) }
+		return Array(Set(types + [.svg, .pdf])).sorted { $0.identifier < $1.identifier }
+	}()
 
     static func isImage(_ url: URL) -> Bool {
-        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
-        return imageTypes.contains { type.conforms(to: $0) }
+		guard url.isFileURL else { return false }
+		if let type = UTType(filenameExtension: url.pathExtension), !type.isDynamic {
+			return imageTypes.contains { type.conforms(to: $0) }
+		}
+		guard let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType else { return false }
+		return imageTypes.contains { type.conforms(to: $0) }
     }
 
     static var mediaTypes: [UTType] {

@@ -39,6 +39,7 @@ struct UIArchitectureTests {
             "ProjectWindowSaveCoordinator.swift",
             "TimelineContextMenuKeyBridge.swift",
 			"TrackPauseTable.swift",
+			"NumericAdjustmentControl.swift",
             "VideoPlayerView.swift",
         ])
 

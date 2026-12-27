@@ -16,8 +16,8 @@ struct ImageCuttingBoard: View {
     @State private var backgroundColorInput: CustomColorInput?
     @State private var backgroundColorPending = false
     @FocusState private var backgroundColorFocus: ColorEntryField?
-    @State private var numericEdits: [NumericField: String] = [:]
-    @FocusState private var focusedField: NumericField?
+	@State private var numericInput = NumericAdjustmentSession()
+	@State private var numericError: String?
     init(context: ClipPlacementCommandContext) {
         self.context = context
         self.controller = context.controller
@@ -63,9 +63,7 @@ struct ImageCuttingBoard: View {
             }
 			Group {
 				HStack(spacing: EditorTheme.dialogPadding) {
-					Form {
-						numericField(.duration)
-					}
+					numericField(.duration)
 					Form {
 						Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
 							ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -78,22 +76,14 @@ struct ImageCuttingBoard: View {
 							ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
 						}
 					}
-					Form {
-						numericField(.scale)
-					}
+					numericField(.scale)
 				}
 				HStack(spacing: EditorTheme.dialogPadding) {
-					Form {
-						numericField(.horizontalOffset)
-					}
-					Form {
-						numericField(.verticalOffset)
-					}
+					numericField(.horizontal)
+					numericField(.vertical)
 				}
 				HStack(spacing: EditorTheme.dialogPadding) {
-					Form {
-						numericField(.rotation)
-					}
+					numericField(.rotation)
 					Form {
 						Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
 					}
@@ -126,9 +116,7 @@ struct ImageCuttingBoard: View {
 					}
 				}
 				HStack(spacing: EditorTheme.dialogPadding) {
-					Form {
-						numericField(.opacity)
-					}
+					numericField(.opacity)
 					Form {
 						Picker("Blend Mode", selection: appearance.blend) {
 							ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -138,9 +126,12 @@ struct ImageCuttingBoard: View {
 			}
 			.formStyle(.columns)
 			.disabled(!sourceReady)
+			if let numericError {
+				Text(numericError).frame(minWidth: 480, alignment: .leading)
+			}
 			HStack(spacing: EditorTheme.actionSpacing) {
 				Button("Reset Values") {
-					guard commitNumericEdits() else { return }
+					guard numericInput.commit() else { return }
 					resetBackgroundInput()
 					customBackgroundSelected = false
 					context.imageDraft = ImageAppearance()
@@ -207,9 +198,6 @@ struct ImageCuttingBoard: View {
         }
         .onChange(of: backgroundColorFocus) { previous, focused in
             if previous != nil && focused == nil && !context.closeConfirmationRequested { _ = commitBackgroundColor() }
-        }
-        .onChange(of: focusedField) { previous, _ in
-            if let previous, !context.closeConfirmationRequested { _ = commitNumericEdit(previous) }
         }
         .onAppear { context.commitImageInput = commitImageEdits }
         .task(id: PreviewIdentity(asset: asset, appearance: context.imageDraft, size: frameSize, missing: sourceMissing)) {
@@ -326,58 +314,14 @@ struct ImageCuttingBoard: View {
     }
 
     private func updatePendingInput() {
-        context.hasPendingImageInput = !numericEdits.isEmpty || backgroundColorPending
+		context.hasPendingImageInput = numericInput.pending || backgroundColorPending
     }
 
     private func commitImageEdits() -> Bool {
-        commitNumericEdits() && commitBackgroundColor()
+		numericInput.commit() && commitBackgroundColor()
     }
 
-    private enum NumericField: String, CaseIterable {
-        case duration = "Duration in Seconds"
-        case scale = "Scale"
-        case horizontalOffset = "Horizontal Offset"
-        case verticalOffset = "Vertical Offset"
-        case rotation = "Rotation"
-        case opacity = "Opacity"
-
-        var range: ClosedRange<Double> {
-            switch self {
-            case .duration: 0.01...86400
-            case .scale: 0...400
-            case .horizontalOffset, .verticalOffset: -200...200
-            case .rotation: -180...180
-            case .opacity: 0...100
-            }
-        }
-
-        var unit: String {
-            switch self {
-            case .duration: ""
-            case .rotation: "°"
-            default: "%"
-            }
-        }
-    }
-
-    private static let formatters = Dictionary(uniqueKeysWithValues: NumericField.allCases.map { field in
-        let formatter = NumberFormatter()
-        if field.unit == "%" {
-            formatter.numberStyle = .percent
-            // Image settings store percentage points.
-            formatter.multiplier = 1
-        } else {
-            formatter.numberStyle = .decimal
-            formatter.positiveSuffix = field.unit
-            formatter.negativeSuffix = field.unit
-        }
-        formatter.usesGroupingSeparator = false
-        formatter.minimumFractionDigits = field == .duration ? 1 : 0
-        formatter.maximumFractionDigits = 6
-        return (field, formatter)
-    })
-
-    private func value(for field: NumericField) -> Binding<Double> {
+	private func value(for field: NumericSetting) -> Binding<Double> {
         let frame = CGRect(origin: .zero, size: frameSize)
         switch field {
         case .duration: return $context.imageSeconds
@@ -385,8 +329,8 @@ struct ImageCuttingBoard: View {
             return Binding(get: { appearance.wrappedValue.scale }, set: {
                 appearance.wrappedValue.setScale($0, imageSize: imageSize, frame: frame, still: true)
             })
-        case .horizontalOffset: return appearance.horizontal
-        case .verticalOffset: return appearance.vertical
+		case .horizontal: return appearance.horizontal
+		case .vertical: return appearance.vertical
         case .rotation:
             return Binding(get: { appearance.wrappedValue.rotation ?? 0 }, set: {
                 appearance.wrappedValue.setRotation($0, imageSize: imageSize, frame: frame)
@@ -395,57 +339,10 @@ struct ImageCuttingBoard: View {
         }
     }
 
-    private func formattedValue(_ field: NumericField) -> String {
-        Self.formatters[field]!.string(from: NSNumber(value: value(for: field).wrappedValue)) ?? ""
-    }
-
-    private func numericField(_ field: NumericField) -> some View {
-		TextField(field.rawValue, text: Binding(
-			get: { numericEdits[field] ?? formattedValue(field) },
-			set: {
-				numericEdits[field] = $0
-				updatePendingInput()
-			}
-		))
-		.frame(minWidth: 120)
-		.focused($focusedField, equals: field)
-		.onSubmit { _ = commitNumericEdit(field) }
-		.onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
-			guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-			step(field, by: key.key == .upArrow ? 1 : -1)
-			return .handled
-		}
+	private func numericField(_ field: NumericSetting) -> some View {
+		NumericAdjustmentControl(setting: field, value: value(for: field), session: numericInput,
+			pendingChanged: updatePendingInput, validation: { numericError = $0 })
 	}
-
-    @discardableResult
-    private func commitNumericEdit(_ field: NumericField) -> Bool {
-        guard let edit = numericEdits[field] else { return true }
-        let formatter = Self.formatters[field]!
-        let input = edit.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The system formatter parses the unit when supplied. Try the locale's
-        // suffix as well so users can enter a plain number.
-        let suffix = input.hasPrefix(formatter.minusSign) ? formatter.negativeSuffix : formatter.positiveSuffix
-        guard let number = (formatter.number(from: input) ?? formatter.number(from: input + (suffix ?? "")))?.doubleValue,
-              field.range.contains(number) else {
-            context.presentedError = ProjectPresentedError(title: "Invalid \(field.rawValue)",
-                message: "Enter a value from \(formatter.string(from: NSNumber(value: field.range.lowerBound)) ?? "") to \(formatter.string(from: NSNumber(value: field.range.upperBound)) ?? "").")
-            return false
-        }
-        value(for: field).wrappedValue = number
-        numericEdits[field] = nil
-        updatePendingInput()
-        return true
-    }
-
-    private func commitNumericEdits() -> Bool {
-        NumericField.allCases.allSatisfy { commitNumericEdit($0) }
-    }
-
-    private func step(_ field: NumericField, by amount: Double) {
-        guard commitNumericEdit(field) else { return }
-        let binding = value(for: field)
-        binding.wrappedValue = min(max(binding.wrappedValue + amount, field.range.lowerBound), field.range.upperBound)
-    }
 
     private func report(_ error: Error) { context.presentedError = ProjectPresentedError(title: "Could Not Prepare Image", message: error.localizedDescription) }
     private func place(_ action: PlacementAction) {
@@ -468,7 +365,7 @@ struct ImagePreviewRequest: Identifiable {
     let range: ProjectTimeRange
     let imageName: String
 
-    nonisolated static func make(project: TrimatoProject, source: MediaAssetRecord,
+	@MainActor static func make(project: TrimatoProject, source: MediaAssetRecord,
                                  at start: ProjectTime, seconds: Double, settings: ImageAppearance) throws -> Self {
         try StillImageRenderer.validate(seconds: seconds, settings: settings)
         var draft = project

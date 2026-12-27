@@ -10,7 +10,7 @@ Trimato is free, with optional support. Choose Support Trimato from the Trimato 
 
 ## Features
 
-- Import JPEG, PNG, and HEIC/HEIF photos and graphics. Use the Image Cutting Board to set duration, sizing, placement, transparency, and blending over video.
+- Import photos and graphics supported by macOS, including TIFF, WebP, compatible camera RAW files, SVG graphics, and the first page of a PDF. Animated images import as stills. Use the Image Cutting Board to set duration, sizing, placement, transparency, and blending over video. Adjust sliders with the arrow keys, use Shift for larger steps, or press Return or click the value for exact entry.
 
 - Edit standalone audio and video clips or arrange multiple tracks in a saved `.trimato` project.
 - Mark ranges, split and trim clips, and make non-destructive edits that preserve the original media. Confirm deletion of populated tracks and continue through Timeline Clips after removing content.

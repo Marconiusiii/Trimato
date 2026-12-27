@@ -81,7 +81,45 @@ struct GeneratorColorCheckHost: View {
         precondition(source.image != nil && source.duration.seconds == 5 && !source.hasAudio && source.hasVideo)
         precondition(source.mediaKind == .image && source.mediaKind.symbol == "photo")
         precondition(MediaSelection.isSupportedMedia(url))
-        precondition(!MediaSelection.isSupportedMedia(directory.appendingPathComponent("graphic.svg")))
+		let svg = directory.appendingPathComponent("graphic.svg")
+		try Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="32" height="32" fill="red"/></svg>"#.utf8).write(to: svg)
+		let pdf = directory.appendingPathComponent("graphic.pdf")
+		var pageRect = rect
+		let pdfContext = CGContext(pdf as CFURL, mediaBox: &pageRect, nil)!
+		for color in [NSColor.red, NSColor.blue] {
+			pdfContext.beginPDFPage(nil)
+			pdfContext.setFillColor(color.cgColor)
+			pdfContext.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+			pdfContext.endPDFPage()
+		}
+		pdfContext.closePDF()
+		// Lossless 64 by 32 red rectangle. Image I/O reads WebP but may lack a writer.
+		let webp = directory.appendingPathComponent("graphic.webp")
+		try Data(base64Encoded: "UklGRiIAAABXRUJQVlA4TBUAAAAvP8AHAAcQ/Y/+B4CE8P+8GtH/1AcA")!.write(to: webp)
+		var samples = [svg, pdf, webp]
+		let writers = CGImageDestinationCopyTypeIdentifiers() as! [String]
+		for ext in ["tiff", "bmp", "gif", "jp2", "heic", "avif", "tga"] {
+			guard let type = UTType(filenameExtension: ext), writers.contains(type.identifier) else { continue }
+			let sample = directory.appendingPathComponent("graphic." + ext)
+			guard let output = CGImageDestinationCreateWithURL(sample as CFURL, type.identifier as CFString, 1, nil) else { continue }
+			CGImageDestinationAddImage(output, cg, nil)
+			precondition(CGImageDestinationFinalize(output))
+			samples.append(sample)
+		}
+		for sample in samples {
+			print("Checking", sample.lastPathComponent)
+			precondition(MediaSelection.isSupportedMedia(sample) && MediaSelection.isImage(sample))
+			let record = try await ProjectImportCoordinator.importAsset(at: sample)
+			precondition(record.image != nil && record.naturalWidth == 64 && record.naturalHeight == 32)
+			let still = try StillImageRenderer.decode(sample)
+			var bytes = [UInt8](repeating: 0, count: 64 * 32 * 4)
+			CIContext().render(still, toBitmap: &bytes, rowBytes: 256, bounds: rect, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+			precondition(bytes[0] > 50 && bytes[2] < 40 && bytes[3] > 50, "Missing red pixel in \(sample.lastPathComponent)")
+			if sample == svg || sample == pdf { precondition(bytes[255] == 0) }
+			let thumbnail = try await StillImageRenderer.preview(source: sample, settings: ImageAppearance(), size: rect.size)
+			precondition(thumbnail.width == 64 && thumbnail.height == 32)
+		}
+		print("PASS: imports, pixel colors and vector transparency", samples.map(\.pathExtension))
         var settings = ImageAppearance()
         settings.rotation = 90; settings.flippedHorizontally = true; settings.scale = 75
         settings.imageTransparent = false
@@ -138,7 +176,22 @@ struct GeneratorColorCheckHost: View {
         precondition(reopened.asset(id: source.id)?.image == source.image)
         print("PASS: image import, format selection, metadata, appearance, duration validation, independent instances, and project round trip")
         if !CommandLine.arguments.contains("--controls-only") {
-        let urls = [source.id: url]
+		let sequence = try ImageSequenceImporter.sequence(at: [svg, pdf, webp])
+		let movie = directory.appendingPathComponent("Sequence.mov")
+		let sequenceRecord = try await ImageSequenceImporter.render(sequence, frameRate: 12, loopCount: 2,
+			preserveTransparency: true, to: movie)
+		precondition(sequenceRecord.duration == ProjectTime(seconds: 0.5))
+		print("PASS: mixed-format image sequence with two loops")
+		for sample in [svg, pdf, webp] {
+			let result = try await ProjectCompositionBuilder.build(project: reopened, mediaURLs: [source.id: sample])
+			defer { result.temporaryMediaURLs.forEach { try? FileManager.default.removeItem(at: $0) } }
+			let generator = AVAssetImageGenerator(asset: result.composition)
+			generator.videoComposition = result.videoComposition
+			let frame = try await generator.image(at: .zero).image
+			precondition(frame.width == 64 && frame.height == 64)
+			print("PASS: composed", sample.pathExtension)
+		}
+		let urls = [source.id: url]
         for blend in ImageAppearance.Blend.allCases {
             var draft = reopened
             settings.blend = blend
@@ -246,6 +299,7 @@ struct GeneratorColorCheckHost: View {
         defer { preferences.removePersistentDomain(forName: preferenceDomain) }
 		preferences.set(InterfaceTextSize.standard.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
         let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext)
+			.frame(minWidth: 740)
             .environment(\.accessibilityEnabled, true).defaultAppStorage(preferences))
 		boardController.sizingOptions = .minSize
         let board = boardController.view
@@ -298,12 +352,17 @@ struct GeneratorColorCheckHost: View {
 				NSLocalizedDescriptionKey: "Image Cutting Board. " + failures.joined(separator: ". ")
 			])
 		}
-		let fields = elements.filter { read($0, "accessibilityRole") as? String == "AXTextField" }
-        precondition(fields.count == 6, "Expected six editable accessibility fields, found \(fields.count)")
+		let fields = elements.filter { read($0, "accessibilityRole") as? String == "AXSlider" }
+		precondition(fields.count == 6, "Expected six accessible sliders, found \(fields.count)")
         func nativeFields(_ view: NSView) -> [NSTextField] {
             (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? view.subviews.flatMap(nativeFields)
         }
-        let native = nativeFields(board)
+		func sliders(_ view: NSView) -> [NumericValueSlider] {
+			if let slider = view as? NumericValueSlider { return [slider] }
+			return view.subviews.flatMap(sliders)
+		}
+		let native = sliders(board)
+		precondition(nativeFields(board).isEmpty)
         precondition(native.count == 6)
         let expectedLabels = ["Duration in Seconds", "Scale", "Horizontal Offset", "Vertical Offset", "Rotation", "Opacity"]
 		func fieldLabel(_ field: NSObject, in elements: [NSObject]) -> String? {
@@ -319,7 +378,7 @@ struct GeneratorColorCheckHost: View {
 		}
 		let fieldLabels = fields.compactMap { fieldLabel($0, in: elements) }
 		precondition(fieldLabels == expectedLabels, "Unexpected numeric labels: \(fieldLabels)")
-		func verifyFieldOrder(_ inputs: [NSTextField], in view: NSView, window: NSWindow) {
+		func verifyFieldOrder(_ inputs: [NSView], in view: NSView, window: NSWindow) {
 			let frames = inputs.map { $0.convert($0.bounds, to: view) }
 			for frame in frames {
 				precondition(view.bounds.contains(frame), "Field \(frame) outside window \(view.bounds)")
@@ -340,74 +399,110 @@ struct GeneratorColorCheckHost: View {
 		verifyFieldOrder(native, in: board, window: window)
         print("PASS: all six visible labels and the native keyboard field order match the linear layout")
 
-        let entries = ["2.75", "125.5", "-12.25", "18.75", "45.25", "63.5"]
-        let units = ["", "%", "%", "%", "°", "%"]
-        for includesUnit in [false, true] {
-            for (index, number) in entries.enumerated() {
-                let entry = number + (includesUnit ? units[index] : "")
-                let field = native[index]
-                precondition(window.makeFirstResponder(field))
-                guard let editor = field.currentEditor() as? NSTextView else { fatalError("Native field editor unavailable") }
-                editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
-                for character in entry {
-                    editor.insertText(String(character), replacementRange: editor.selectedRange())
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                precondition(editor.string == entry, "Text changed before commit: expected \(entry), got \(editor.string)")
-                precondition(window.makeFirstResponder(nil))
-                try await Task.sleep(for: .milliseconds(20))
-                let actual: Double
-                switch index {
-                case 0: actual = sourceContext.imageSeconds
-                case 1: actual = sourceContext.imageDraft!.scale
-                case 2: actual = sourceContext.imageDraft!.horizontal
-                case 3: actual = sourceContext.imageDraft!.vertical
-                case 4: actual = sourceContext.imageDraft!.rotation!
-                default: actual = sourceContext.imageDraft!.opacity
-                }
-                precondition(abs(actual - Double(number)!) < 0.00001, "Typed value did not reach image settings: \(entry), got \(actual)")
-                let displayed = field.stringValue
-                precondition(index == 0 ? displayed == number : displayed.hasSuffix(units[index]), "Field is missing its unit: \(displayed)")
-                let accessible = field.cell?.accessibilityValue() as? String
-                precondition(accessible == displayed, "Accessible field value does not include the displayed unit")
-            }
-        }
-        print("PASS: six native fields accept numbers with or without units and expose formatted values with units")
-        let scaleField = native[1]
-        precondition(window.makeFirstResponder(scaleField))
-        guard let scaleEditor = scaleField.currentEditor() as? NSTextView else { fatalError("Scale editor unavailable") }
-        scaleEditor.setSelectedRange(NSRange(location: 0, length: (scaleEditor.string as NSString).length))
-        for digit in ["2", "5"] {
-            scaleEditor.insertText(digit, replacementRange: scaleEditor.selectedRange())
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        precondition(scaleEditor.string == "25")
-        func sendArrow(_ character: String, keyCode: UInt16) async throws {
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: character, charactersIgnoringModifiers: character,
-                isARepeat: false, keyCode: keyCode)!
-            window.sendEvent(event)
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try await sendArrow("\u{F700}", keyCode: 126)
-        precondition(sourceContext.imageDraft?.scale == 26, "Up Arrow did not adjust the focused field")
-        try await sendArrow("\u{F701}", keyCode: 125)
-        precondition(sourceContext.imageDraft?.scale == 25, "Down Arrow did not adjust the focused field")
-        let steppers = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXIncrementor" }
-        precondition(steppers.isEmpty, "Found \(steppers.count) separate accessibility steppers")
-        precondition(accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXTextField" }.count == 6)
-        print("PASS: six editable accessibility fields and no separate stepper stops")
-        let opacityField = native[5]
-        precondition(window.makeFirstResponder(opacityField))
-        guard let opacityEditor = opacityField.currentEditor() as? NSTextView else { fatalError("Opacity editor unavailable") }
-        opacityEditor.setSelectedRange(NSRange(location: 0, length: (opacityEditor.string as NSString).length))
-        for digit in ["2", "5"] {
-            opacityEditor.insertText(digit, replacementRange: opacityEditor.selectedRange())
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        precondition(window.makeFirstResponder(nil))
-        try await Task.sleep(for: .milliseconds(25))
+		func press(_ keyCode: UInt16, _ char:String, shift: Bool = false, repeating: Bool = false) async throws {
+			let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: repeating, keyCode: keyCode)!
+			window.sendEvent(event)
+			try await Task.sleep(for:.milliseconds(15))
+		}
+		func pause() async throws { try await Task.sleep(for: .milliseconds(45)) }
+		func verify(_ editing: Int? = nil) {
+			let tree = accessibilityElements()
+			let controls = tree.filter { ["AXSlider", "AXTextField"].contains(read($0,"accessibilityRole") as? String ?? "") }
+			precondition(controls.count == 6, "Extra focusable value")
+			for (index, control) in controls.enumerated() {
+				let slider = native[index]
+				precondition(fieldLabel(control, in: tree) == slider.setting.rawValue)
+				precondition(read(control, "accessibilityRole") as? String == (index == editing ? "AXTextField" : "AXSlider"))
+				if index != editing {
+					precondition(read(control, "accessibilityValueDescription") as? String == slider.displayValue)
+					precondition((read(control,"accessibilityCustomActions") as? [NSAccessibilityCustomAction])?.map(\.name) == ["Enter Value"])
+				}
+			}
+		}
+		let up = "\u{F700}", down = "\u{F701}", left = "\u{F702}", right = "\u{F703}"
+		verify()
+		for (i,slider) in native.enumerated() {
+			let setting = slider.setting
+			guard let cell = slider.cell as? NumericValueCell else { fatalError() }
+			print("Check",setting.rawValue,slider.convert(slider.bounds,to:board))
+			precondition(window.makeFirstResponder(slider) && window.firstResponder === slider)
+			let initial = slider.doubleValue
+			let unit = i == 0 ? 0.1 : 1.0
+			for count in 1...5 {
+				try await press(125,down,repeating:count > 1)
+				precondition(abs(slider.doubleValue - (initial - Double(count)*unit)) < 1e-8,"Down \(slider.doubleValue)")
+			}
+			for count in 1...5 {
+				try await press(126,up,repeating:count > 1)
+				precondition(abs(slider.doubleValue - (initial - Double(5-count)*unit)) < 1e-8)
+			}
+			for (a,b,c,d) in [(UInt16(123),left,UInt16(124),right),(125,down,126,up)] {
+				try await press(a,b,shift:true)
+				precondition(abs(slider.doubleValue - (initial - 10*unit)) < 1e-8)
+				try await press(c,d,shift:true)
+				precondition(slider.doubleValue == initial)
+			}
+			for _ in 0..<8 {
+				precondition(cell.accessibilityPerformDecrement() && abs(slider.doubleValue - (initial-unit)) < 1e-8)
+				precondition(cell.accessibilityPerformIncrement() && slider.doubleValue == initial)
+			}
+			verify()
+			try await press(36,"\r")
+			try await pause()
+			verify(i)
+			guard let editor = window.firstResponder as? NSTextView else { fatalError("No editor") }
+			precondition(editor.selectedRange() == NSRange(location:0,length:(editor.string as NSString).length),"Missing selection \(editor.selectedRange())")
+			let number = (2...4).contains(i) ? "-15.375" : "25.375"
+			for c in number {
+				editor.insertText(String(c),replacementRange:editor.selectedRange())
+				try await Task.sleep(for:.milliseconds(15))
+			}
+			precondition(editor.string == number && slider.doubleValue == initial)
+			try await press(36,"\r")
+			try await pause()
+			print("Committed",slider.doubleValue,slider.displayValue)
+			precondition(slider.doubleValue == Double(number) && window.firstResponder === slider)
+			verify()
+			let enter = cell.accessibilityCustomActions()!.first!
+			precondition(enter.handler?() == true)
+			try await pause()
+			verify(i)
+			let edit = window.firstResponder as! NSTextView
+			edit.insertText("73",replacementRange:edit.selectedRange())
+			try await press(53,"\u{1b}")
+			try await pause()
+			precondition(window.firstResponder === slider && slider.doubleValue == Double(number),"Cancel failed")
+			verify()
+			try await press(36,"\r")
+			let invalid = window.firstResponder as! NSTextView
+			invalid.insertText("9999999",replacementRange:invalid.selectedRange())
+			try await press(36,"\r")
+			verify(i)
+			precondition(window.firstResponder === invalid)
+			precondition(board.bounds.height <= 760, "Validation expanded window to \(board.bounds)")
+			invalid.selectAll(nil)
+			invalid.insertText("12.625" + setting.unit,replacementRange:invalid.selectedRange())
+			try await press(36,"\r")
+			precondition(slider.doubleValue == 12.625)
+			verify()
+			let slot = slider.superview as! NSStackView
+			let readout = slot.views.compactMap { $0 as? NumericReadout }.first!
+			precondition(!readout.isAccessibilityElement())
+			precondition(slot.views.compactMap { $0 as? NSImageView }.first?.image != nil)
+			let point = readout.convert(CGPoint(x: 6, y: 6), to: nil)
+			let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+				windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+			window.sendEvent(event)
+			try await pause()
+			verify(i)
+			let input = nativeFields(board).first!
+			try await type(["2.75", "125.5", "-12.25", "18.75", "45.25", "25"][i], in: input, window: window)
+			try await press(48, "\t")
+			try await pause()
+			verify()
+		}
+		precondition(sourceContext.imageSeconds == 2.75 && sourceContext.imageDraft?.opacity == 25)
+		print("PASS: repeated arrows, Shift, accessibility actions, Return, Escape, range validation, mouse and Tab")
         precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXColorWell" })
         func visibleText() -> [String] {
             accessibilityElements().map { read($0, "accessibilityValue") }.compactMap {
@@ -419,7 +514,7 @@ struct GeneratorColorCheckHost: View {
         sourceContext.imageDraft?.imageBackground = .black
         try await Task.sleep(for: .milliseconds(100))
         precondition(visibleText().contains("Background Color"))
-        precondition(nativeFields(board).count == 6, "Named color should require no extra text field")
+		precondition(nativeFields(board).isEmpty, "Named color should require no extra text field")
         let namedMenus = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXPopUpButton" }
         print("Named color menu values:", namedMenus.map { String(describing: read($0, "accessibilityValue")) })
         precondition(namedMenus.contains {
@@ -429,16 +524,16 @@ struct GeneratorColorCheckHost: View {
         sourceContext.imageDraft?.imageBackground = ImageBackgroundColor(red: 18.0 / 255, green: 52.0 / 255, blue: 86.0 / 255)
         try await Task.sleep(for: .milliseconds(100))
         let rgbFields = nativeFields(board)
-        precondition(rgbFields.count == 9)
-        precondition(Array(rgbFields[5...7]).map(\.stringValue) == ["18", "52", "86"])
+		precondition(rgbFields.count == 3)
+		precondition(Array(rgbFields).map(\.stringValue) == ["18", "52", "86"])
         precondition(visibleText().filter { ["Red", "Green", "Blue", "Opacity"].contains($0) } == ["Red", "Green", "Blue", "Opacity"])
-        try await type("256", in: rgbFields[5], window: window)
+		try await type("256", in: rgbFields[0], window: window)
         let beforeInvalidColor = placementController.project
         precondition(sourceContext.place(.append, onTrack: track) == nil)
         precondition(placementController.project == beforeInvalidColor && placementFeedback.isEmpty)
         precondition(sourceContext.presentedError?.message.contains("0 to 255") == true)
         sourceContext.presentedError = nil
-        for (field, value) in zip(rgbFields[5...7], ["125", "0", "255"]) {
+		for (field, value) in zip(rgbFields, ["125", "0", "255"]) {
             try await type(value, in: field, window: window)
         }
         guard let append = accessibilityElements().first(where: {
@@ -458,9 +553,7 @@ struct GeneratorColorCheckHost: View {
                      "Append lost the pending RGB background color")
         precondition(placementFeedback == ["Clip appended"], "Append must confirm exactly once")
         print("PASS: Image Cutting Board restores RGB values, rejects 256, and appends a color typed one digit at a time")
-        print("PASS: field arrows adjust the typed value, and Append commits a pending edit")
-        precondition(!accessibilityElements().contains { read($0, "accessibilityRole") as? String == "AXSlider" })
-        print("PASS: Image Cutting Board contains native numeric fields and no sliders or scroll area")
+		print("PASS: Image Cutting Board contains native sliders and no scroll area")
         guard let reset = accessibilityElements().first(where: {
             read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == "Reset Values"
         }) else { fatalError("Reset Values button unavailable") }
@@ -494,15 +587,15 @@ struct GeneratorColorCheckHost: View {
 				host.setContentSize(host.contentMinSize)
 				view.layoutSubtreeIfNeeded()
 				let controls = accessibilityElements(in: view)
-				let inputs = controls.filter { read($0, "accessibilityRole") as? String == "AXTextField" }
+				let inputs = controls.filter { ["AXSlider","AXTextField"].contains(read($0, "accessibilityRole") as? String ?? "") }
 				let labels = inputs.compactMap { fieldLabel($0, in: controls) }
 				let colors = format.fields.map { $0 == .hexadecimal ? "Background Color Hexadecimal" : $0.rawValue }
 				let expected = Array(expectedLabels.prefix(5)) + colors + ["Opacity"]
 				print("Image layout", size.title, format.rawValue, host.contentMinSize)
 				precondition(labels == expected, "Unexpected field order or missing label: \(labels)")
-				precondition(!containsScrollView(view) && nativeFields(view).count == expected.count)
+				precondition(!containsScrollView(view) && nativeFields(view).count == colors.count)
 				precondition(!controls.contains { ["AXScrollArea", "AXIncrementor"].contains(read($0, "accessibilityRole") as? String ?? "") })
-				verifyFieldOrder(nativeFields(view), in: view, window: host)
+				verifyFieldOrder(sliders(view), in: view, window: host)
 			}
 		}
 		preferences.set(InterfaceTextSize.standard.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
@@ -523,7 +616,7 @@ struct GeneratorColorCheckHost: View {
         placementController.activeTimelineTrackID = track
         sourceContext.imageTrackID = destinationTrackID
         func type(_ text: String, in field: NSTextField, window: NSWindow) async throws {
-            precondition(window.makeFirstResponder(field))
+			if field.currentEditor() == nil { precondition(window.makeFirstResponder(field)) }
             guard let editor = field.currentEditor() as? NSTextView else { fatalError("Image field editor unavailable") }
             editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
             if text.isEmpty { editor.deleteBackward(nil) }
@@ -533,6 +626,7 @@ struct GeneratorColorCheckHost: View {
             }
             precondition(editor.string == text)
         }
+		precondition(sliders(board)[0].enter?() == true)
         try await type("3.25", in: nativeFields(board)[0], window: window)
         router.perform(.append)
         try await Task.sleep(for: .milliseconds(30))
@@ -558,8 +652,10 @@ struct GeneratorColorCheckHost: View {
         sourceContext.dismissTrackPlacement()
         sourceContext.finishImageTrackPlacement()
         sourceContext.finishImageTrackPlacement()
-        try await Task.sleep(for: .milliseconds(30))
-        precondition(placementFeedback == ["Clip appended", "Clip appended", "Clip appended"])
+		for _ in 0..<100 where placementFeedback.count < 3 {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		precondition(placementFeedback == ["Clip appended", "Clip appended", "Clip appended"], "Unexpected feedback \(placementFeedback)")
         precondition(placementController.project.asset(id: source.id) == source)
         print("PASS: Add to Track routes to the shared sheet and new-track placement confirms once after dismissal")
 
@@ -571,6 +667,7 @@ struct GeneratorColorCheckHost: View {
         let closingController = ClipEditorWindowController(title: "Image close check", rootView: EmptyView(), commandContext: closingContext)
         window.contentViewController = closingHost
         try await Task.sleep(for: .milliseconds(100))
+		precondition(sliders(closingHost.view)[0].enter?() == true)
         guard let closingDuration = nativeFields(closingHost.view).first else { fatalError("Timeline image duration field unavailable") }
         try await type("4.5", in: closingDuration, window: window)
         precondition(closingContext.hasUncommittedChanges && closingContext.hasPendingQuitChanges)
@@ -615,7 +712,7 @@ struct GeneratorColorCheckHost: View {
         }
         precondition(actualContext.imageSourceReady)
         try await Task.sleep(for: .milliseconds(100))
-        precondition(nativeFields(actualHost.view).first?.stringValue == "5.0")
+		precondition(sliders(actualHost.view).first?.displayValue == "5.0")
         func button(_ name: String, in root: NSView) -> NSObject? {
             accessibilityElements(in: root).first {
                 read($0, "accessibilityRole") as? String == "AXButton" && read($0, "accessibilityLabel") as? String == name
@@ -861,7 +958,7 @@ struct GeneratorColorCheckHost: View {
         precondition(sourceContext.imageDraft?.imageBackground == originalColor)
         precondition(visibleText().contains("Hue in Degrees") && !visibleText().contains("Red"))
         let imageHSL = nativeFields(board)
-        for (field, value) in zip(imageHSL[5...7], ["240", "100", "50"]) {
+		for (field, value) in zip(imageHSL, ["240", "100", "50"]) {
             try await type(value, in: field, window: window)
         }
         precondition(sourceContext.prepareImageInput())
@@ -869,7 +966,7 @@ struct GeneratorColorCheckHost: View {
         preferences.set(ColorEntryFormat.hexadecimal.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
         try await Task.sleep(for: .milliseconds(100))
         precondition(visibleText().contains("Background Color Hexadecimal") && !visibleText().contains("Hue in Degrees"))
-        let imageHex = nativeFields(board)[5]
+		let imageHex = nativeFields(board)[0]
         precondition(imageHex.stringValue == "0000FF")
         try await type("FF8000", in: imageHex, window: window)
         precondition(sourceContext.prepareImageInput())

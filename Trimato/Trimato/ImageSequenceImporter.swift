@@ -55,7 +55,7 @@ nonisolated enum ImageSequenceImporter {
 			return try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
 		}
 		guard !images.isEmpty, folder != nil || images.count == candidates.count else {
-			throw MediaFileHandlingError(message: "Choose JPEG, PNG, or HEIF images for the sequence.")
+			throw MediaFileHandlingError(message: "Choose a folder or a frame from an image sequence your Mac can open.")
 		}
 		let frames = ordered(images)
 		let name = folder?.lastPathComponent ?? frames[0].deletingPathExtension().lastPathComponent
