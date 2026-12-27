@@ -41,6 +41,13 @@ import AVFoundation
 			for child in read("accessibilityChildren") as? [NSObject] ?? [] { walk(child) }
 		}
 		walk(window.contentView!)
+		func playheads(_ view: NSView) -> [NativePlayheadSlider.PlayheadSlider] {
+			if let slider = view as? NativePlayheadSlider.PlayheadSlider { return [slider] }
+			return view.subviews.flatMap(playheads)
+		}
+		let targets = playheads(window.contentView!)
+		precondition(targets.count == 1 && targets[0].entryFocus?.window === window,
+			"Expected one opening playhead attached to the board window")
 		precondition(elements == (video ? ["preview", "slider"] : ["slider"]), "\(name) order \(elements)")
 		print("PASS: \(video ? "video preview and playhead" : "audio playhead") for \(name)")
 	}

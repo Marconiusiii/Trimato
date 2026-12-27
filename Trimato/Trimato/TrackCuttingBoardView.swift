@@ -297,10 +297,7 @@ struct TrackCuttingBoardView: View {
 	private var openingRequest: ClipEditorEntryRequest {
 		ClipEditorEntryRequest(owner: entryFocus,
 			ready: player.canControlPlayback && !player.isPreparing && player.errorMessage == nil,
-			willEnter: player.refreshAccessibilityValueForFocus, completed: {},
-			focusPreview: session.track.kind == .video ? { [focus = $previewFocus] in
-				focus.wrappedValue = .videoFrame
-			} : nil)
+			willEnter: player.refreshAccessibilityValueForFocus, completed: {})
 	}
 
     private var playbackArea: some View {

@@ -941,6 +941,11 @@ struct GeneratorColorCheckHost: View {
             read($0, "accessibilityRole") as? String == "AXSlider" &&
             read($0, "accessibilityIdentifier") as? String == "trimato.image-preview.playhead"
         })
+		func previewSlider(_ view: NSView) -> NativePlayheadSlider.PlayheadSlider? {
+			if let slider = view as? NativePlayheadSlider.PlayheadSlider { return slider }
+			return view.subviews.lazy.compactMap(previewSlider).first
+		}
+		precondition(previewSlider(previewHost.view)?.entryFocus?.window === window)
         let transportLabels = previewElements().compactMap { read($0, "accessibilityLabel") as? String }
         precondition(transportLabels.filter { $0 == "Play" }.count == 1 && !transportLabels.contains("Pause"))
         for label in ["Step backward one frame", "Step forward one frame", "Skip back 10 seconds", "Skip forward 10 seconds"] {

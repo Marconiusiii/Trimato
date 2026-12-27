@@ -512,7 +512,6 @@ struct ClipEditorSessionTests {
         case "timeline": selection = .timelineClip(clipID)
         default: selection = try #require(controller.editorClipSelection(at: .zero))
         }
-		let previewIdentifier = hasVideo ? "trimato.cutting-board.frame" : ClipEditorAccessibilityIdentifier.playhead
         let existingWindows = Set(NSApp.windows.map(\.windowNumber))
         defer {
             for window in NSApp.windows where !existingWindows.contains(window.windowNumber) { window.close() }
@@ -521,19 +520,19 @@ struct ClipEditorSessionTests {
         let router = ClipEditorCommandRouter.shared
         for _ in 0..<1000 {
             if router.activeContext?.canPlace == true,
-				focusedAccessibilityIdentifier() == previewIdentifier { break }
+				focusedAccessibilityIdentifier() == ClipEditorAccessibilityIdentifier.playhead { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         let context = try #require(router.activeContext)
         let editorWindow = try #require(context.hostWindow)
         try #require(context.editSelection == selection && context.canPlace)
-		try #require(focusedAccessibilityIdentifier() == previewIdentifier)
-        let responder = try #require(editorWindow.firstResponder)
+		try #require(focusedAccessibilityIdentifier() == ClipEditorAccessibilityIdentifier.playhead)
+		let responder = try #require(editorWindow.firstResponder as? NativePlayheadSlider.PlayheadSlider)
 
         func checkFocus() throws {
             try #require(editorWindow.isKeyWindow)
             try #require(editorWindow.firstResponder === responder)
-			try #require(focusedAccessibilityIdentifier() == previewIdentifier)
+			try #require(focusedAccessibilityIdentifier() == ClipEditorAccessibilityIdentifier.playhead)
             try #require(projectWindow.attachedSheet == nil && editorWindow.attachedSheet == nil)
             try #require(router.activeContext === context && context.canPlace)
         }

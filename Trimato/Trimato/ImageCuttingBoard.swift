@@ -9,8 +9,6 @@ struct ImageCuttingBoard: View {
     @ObservedObject private var mediaFiles: ProjectMediaFiles
     @State private var readyAsset: MediaAssetRecord?
     @State private var loadFailed = false
-	@AccessibilityFocusState(for: .voiceOver) private var previewFocused: Bool
-	@State private var previewEntry = ClipEditorEntryFocusPolicy()
     @State private var preview: NSImage?
     @State private var previewRequest: ImagePreviewRequest?
     @State private var customBackgroundSelected = false
@@ -63,15 +61,6 @@ struct ImageCuttingBoard: View {
                 Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
 					.accessibilityIdentifier("trimato.cutting-board.image-preview")
-					.accessibilityFocused($previewFocused)
-					.onChange(of: context.isKeyWindow, initial: true) { _, active in
-						guard active, let window = context.hostWindow,
-							previewEntry.consume(ready: sourceReady, isKeyWindow: window.isKeyWindow,
-								hasSheet: window.attachedSheet != nil) else { return }
-						if NSWorkspace.shared.isVoiceOverEnabled { previewFocused = true }
-						ClipLoadingSpeech.post(ClipLoadingSpeech.announcement(
-							String(localized: "Image Ready"), completed: true))
-					}
             }
 			Group {
 				HStack(spacing: EditorTheme.dialogPadding) {
@@ -246,10 +235,15 @@ struct ImageCuttingBoard: View {
             do {
                 let image = try await StillImageRenderer.preview(source: source, settings: appearance.wrappedValue, size: frameSize)
                 try Task.checkCancellation()
+				let wasReady = sourceReady
                 preview = NSImage(cgImage: image, size: .zero)
                 readyAsset = asset
                 context.imageSourceReady = true
                 context.finishOpening()
+				if !wasReady, context.hostWindow?.isKeyWindow == true {
+					ClipLoadingSpeech.post(ClipLoadingSpeech.announcement(
+						String(localized: "Image Ready"), completed: true))
+				}
             } catch {
                 guard !Task.isCancelled else { return }
                 if sourceReady { report(error) }
@@ -386,6 +380,7 @@ struct ImagePreviewRequest: Identifiable {
 }
 
 struct ImageProjectPreview: View {
+	@StateObject private var entryFocus = ClipEditorEntryFocus()
     let project: TrimatoProject
     let urls: [UUID: URL]
     let start: ProjectTime
@@ -418,7 +413,10 @@ struct ImageProjectPreview: View {
             VStack(spacing: 10) {
                 if player.isPreparing { ProgressView("Preparing Preview") }
                 if let error = player.errorMessage { Text(error) }
-                ImagePreviewPlayhead(player: player, clock: player.playbackClock)
+				ImagePreviewPlayhead(player: player, clock: player.playbackClock,
+					entry: ClipEditorEntryRequest(owner: entryFocus,
+						ready: player.canControlPlayback && !player.isPreparing && player.errorMessage == nil,
+						willEnter: player.refreshAccessibilityValueForFocus, completed: {}))
                     .disabled(!player.canControlPlayback)
                     .tint(EditorTheme.playhead)
                 CuttingBoardPlaybackControls(
@@ -448,6 +446,7 @@ private struct ImagePreviewPlayhead: View {
     @AppStorage(AppPreferenceKey.timecodeFeedback) private var feedback = TimecodeFeedback.whenStopped
     let player: ProjectPlayerViewModel
     @ObservedObject var clock: ProjectPlaybackClock
+	let entry: ClipEditorEntryRequest
 
     var body: some View {
         NativePlayheadSlider(value: Binding(get: { player.playbackFraction(at: clock.time) }, set: player.seek(toFraction:)),
@@ -457,6 +456,7 @@ private struct ImagePreviewPlayhead: View {
                                  : player.playheadAccessibilityValue
             }, feedback: feedback, isMoving: { player.isPlayheadMoving },
             announcesValueChanges: { player.announcesPlayheadValueChanges },
+			clipEntry: entry,
             onWindowReady: { slider in
                 if let window = slider.window { player.scopeCuttingBoardKeyboardCommands(to: window) }
             })
