@@ -789,9 +789,9 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
         self.commandContext = commandContext
         commandContext.beginOpening()
         let hostingController = NSHostingController(rootView: rootView.editorAppearance())
-		let videoBoard = commandContext.editsVideo && commandContext.controller.asset(for: commandContext.editSelection)?.image == nil
+		let sizeToContent = commandContext.imageDraft != nil || commandContext.editsVideo
 		let openingSize = NSSize(width: 900, height: 760)
-		if videoBoard {
+		if sizeToContent {
 			hostingController.sizingOptions = .minSize
 		}
         let window = NSWindow(
@@ -806,7 +806,7 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
         window.collectionBehavior.insert(.fullScreenAuxiliary)
         window.isExcludedFromWindowsMenu = false
         window.isReleasedWhenClosed = false
-		if videoBoard {
+		if sizeToContent {
 			let minimum = window.contentMinSize
 			window.setContentSize(NSSize(width: max(openingSize.width, minimum.width),
 				height: max(openingSize.height, minimum.height)))
@@ -939,7 +939,7 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-private struct ClipEditorWindowView: View {
+struct ClipEditorWindowView: View {
 	@AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
     @ObservedObject var controller: ProjectController
     let asset: MediaAssetRecord
@@ -976,8 +976,14 @@ private struct ClipEditorWindowView: View {
         ) {
             commandContext.presentedError = nil
         }
-		.frame(minWidth: 740, minHeight: asset.image == nil && commandContext.editsVideo
-			? ClipEditorLayout.minimumVideoContentHeight(textSize: textSize, hasAudio: asset.hasAudio) : 580)
+		.frame(minWidth: asset.image == nil ? 740 : max(740, 560 * textSize.scale),
+			minHeight: minimumContentHeight)
+	}
+
+	private var minimumContentHeight: CGFloat? {
+		if asset.image != nil { return nil }
+		guard commandContext.editsVideo else { return 580 }
+		return ClipEditorLayout.minimumVideoContentHeight(textSize: textSize, hasAudio: asset.hasAudio)
     }
 }
 

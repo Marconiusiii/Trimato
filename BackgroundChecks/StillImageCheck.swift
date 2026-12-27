@@ -212,7 +212,7 @@ struct GeneratorColorCheckHost: View {
         NSApplication.shared.setActivationPolicy(.prohibited)
         NSApplication.shared.finishLaunching()
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let window = MetadataWindow(contentRect: NSRect(x: -20000, y: -20000, width: 500, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = MetadataWindow(contentRect: NSRect(x: -20000, y: -20000, width: 500, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.alphaValue = 0; window.ignoresMouseEvents = true
         window.contentViewController = NSHostingController(rootView: SourceMetadataHost(controller: controller))
         window.orderBack(nil)
@@ -244,11 +244,13 @@ struct GeneratorColorCheckHost: View {
         let preferenceDomain = "Trimato.ColorEntryCheck.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: preferenceDomain)!
         defer { preferences.removePersistentDomain(forName: preferenceDomain) }
+		preferences.set(InterfaceTextSize.standard.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
         let boardController = NSHostingController(rootView: ImageCuttingBoard(context: sourceContext)
             .environment(\.accessibilityEnabled, true).defaultAppStorage(preferences))
+		boardController.sizingOptions = .minSize
         let board = boardController.view
-        board.frame = NSRect(x: 0, y: 0, width: 740, height: 580)
-        window.contentViewController = boardController
+		window.contentViewController = boardController
+		window.setContentSize(NSSize(width: 900, height: 760))
         board.layoutSubtreeIfNeeded()
         func containsScrollView(_ view: NSView) -> Bool {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
@@ -304,24 +306,38 @@ struct GeneratorColorCheckHost: View {
         let native = nativeFields(board)
         precondition(native.count == 6)
         let expectedLabels = ["Duration in Seconds", "Scale", "Horizontal Offset", "Vertical Offset", "Rotation", "Opacity"]
-        let labelValues = accessibilityElements().filter { read($0, "accessibilityRole") as? String == "AXStaticText" }.compactMap { element -> String? in
-            let value = read(element, "accessibilityValue")
-            return (value as? NSAttributedString)?.string ?? value as? String
-        }
-        print("Visible field labels: \(labelValues)")
-        precondition(expectedLabels.allSatisfy { labelValues.contains($0) }, "A visible field label is missing")
-        let fieldLabels = labelValues.filter { expectedLabels.contains($0) }
-        precondition(fieldLabels == expectedLabels, "Numeric field labels are out of order")
-        let positions = native.map { $0.convert($0.bounds, to: board).midY }
-        precondition(zip(positions, positions.dropFirst()).allSatisfy { $0 < $1 }, "Numeric fields are not in vertical order")
-        window.recalculateKeyViewLoop()
-        var keyView: NSView? = native.first
-        var visitedKeys = Set<ObjectIdentifier>(), keyboardFields: [ObjectIdentifier] = []
-        while let current = keyView, visitedKeys.insert(ObjectIdentifier(current)).inserted {
-            if native.contains(where: { $0 === current }) { keyboardFields.append(ObjectIdentifier(current)) }
-            keyView = current.nextValidKeyView
-        }
-        precondition(keyboardFields == native.map(ObjectIdentifier.init), "Keyboard field order differs from visual order")
+		func fieldLabel(_ field: NSObject, in elements: [NSObject]) -> String? {
+			let title = read(field, "accessibilityTitleUIElement") as? NSObject
+			let label = title ?? elements.first { item in
+				let targets = read(item, "accessibilityServesAsTitleForUIElements") as? [NSObject]
+				return targets?.contains { $0 === field } == true
+			}
+			let linked = label.flatMap { read($0, "accessibilityValue") }
+			return [linked, read(field, "accessibilityTitle"), read(field, "accessibilityLabel")]
+				.compactMap { ($0 as? NSAttributedString)?.string ?? $0 as? String }
+				.first { !$0.isEmpty }
+		}
+		let fieldLabels = fields.compactMap { fieldLabel($0, in: elements) }
+		precondition(fieldLabels == expectedLabels, "Unexpected numeric labels: \(fieldLabels)")
+		func verifyFieldOrder(_ inputs: [NSTextField], in view: NSView, window: NSWindow) {
+			let frames = inputs.map { $0.convert($0.bounds, to: view) }
+			for frame in frames {
+				precondition(view.bounds.contains(frame), "Field \(frame) outside window \(view.bounds)")
+			}
+			for (previous, next) in zip(frames, frames.dropFirst()) {
+				precondition(previous.maxY <= next.minY || (previous.midY == next.midY && previous.maxX <= next.minX),
+					"Numeric fields do not follow reading order")
+			}
+			window.recalculateKeyViewLoop()
+			var keyView: NSView? = inputs.first
+			var visitedKeys = Set<ObjectIdentifier>(), keyboardFields: [ObjectIdentifier] = []
+			while let current = keyView, visitedKeys.insert(ObjectIdentifier(current)).inserted {
+				if inputs.contains(where: { $0 === current }) { keyboardFields.append(ObjectIdentifier(current)) }
+				keyView = current.nextValidKeyView
+			}
+			precondition(keyboardFields == inputs.map(ObjectIdentifier.init), "Keyboard field order differs from visual order")
+		}
+		verifyFieldOrder(native, in: board, window: window)
         print("PASS: all six visible labels and the native keyboard field order match the linear layout")
 
         let entries = ["2.75", "125.5", "-12.25", "18.75", "45.25", "63.5"]
@@ -454,6 +470,43 @@ struct GeneratorColorCheckHost: View {
         precondition(sourceContext.imageDraft == ImageAppearance() && sourceContext.imageSeconds == priorDuration)
         print("PASS: resetting image settings preserves duration")
 
+		for size in InterfaceTextSize.allCases {
+			preferences.set(size.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
+			let selection = EditorSelection.timelineClip(first)
+			let layout = ClipPlacementCommandContext(controller: placementController, editSelection: selection, segments: source.sourceEdit)
+			layout.imageDraft?.imageTransparent = false
+			layout.imageDraft?.imageBackground = ImageBackgroundColor(red: 0.12, green: 0.34, blue: 0.56)
+			let root = ClipEditorWindowView(controller: placementController, asset: source, editSelection: selection,
+				initialSegments: source.sourceEdit, commandContext: layout)
+				.editorAppearance().environment(\.accessibilityEnabled, true).defaultAppStorage(preferences)
+			let owner = ClipEditorWindowController(title: "Image layout", rootView: root, commandContext: layout)
+			defer { owner.close() }
+			guard let host = owner.window, let view = host.contentView else { fatalError("Missing Cutting Board") }
+			for _ in 0..<100 {
+				view.layoutSubtreeIfNeeded()
+				if layout.imageSourceReady { break }
+				try await Task.sleep(for: .milliseconds(20))
+			}
+			precondition(layout.imageSourceReady && !host.isVisible)
+			for format in ColorEntryFormat.allCases {
+				preferences.set(format.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+				try await Task.sleep(for: .milliseconds(100))
+				host.setContentSize(host.contentMinSize)
+				view.layoutSubtreeIfNeeded()
+				let controls = accessibilityElements(in: view)
+				let inputs = controls.filter { read($0, "accessibilityRole") as? String == "AXTextField" }
+				let labels = inputs.compactMap { fieldLabel($0, in: controls) }
+				let colors = format.fields.map { $0 == .hexadecimal ? "Background Color Hexadecimal" : $0.rawValue }
+				let expected = Array(expectedLabels.prefix(5)) + colors + ["Opacity"]
+				print("Image layout", size.title, format.rawValue, host.contentMinSize)
+				precondition(labels == expected, "Unexpected field order or missing label: \(labels)")
+				precondition(!containsScrollView(view) && nativeFields(view).count == expected.count)
+				precondition(!controls.contains { ["AXScrollArea", "AXIncrementor"].contains(read($0, "accessibilityRole") as? String ?? "") })
+				verifyFieldOrder(nativeFields(view), in: view, window: host)
+			}
+		}
+		preferences.set(InterfaceTextSize.standard.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
+		preferences.set(ColorEntryFormat.rgb.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
         let router = ClipEditorCommandRouter.shared
         sourceContext.hostWindow = window
         sourceContext.setKeyWindow(true)
@@ -523,7 +576,11 @@ struct GeneratorColorCheckHost: View {
         precondition(closingContext.hasUncommittedChanges && closingContext.hasPendingQuitChanges)
         precondition(!closingController.windowShouldClose(window) && closingContext.closeConfirmationRequested)
         precondition(placementController.project.timelineClip(id: newClipID)?.duration.seconds == 3.25)
-        try await placementController.quitEdits.apply()
+		closingContext.chooseCloseDecision(.cancel)
+		closingContext.completeCloseConfirmation()
+		precondition(!closingContext.closeConfirmationRequested && closingContext.hasPendingQuitChanges)
+		precondition(placementController.project.timelineClip(id: newClipID)?.duration.seconds == 3.25)
+		try await placementController.quitEdits.apply()
         precondition(placementController.project.timelineClip(id: newClipID)?.duration.seconds == 4.5)
         precondition(!closingContext.hasPendingQuitChanges)
         closingController.close()

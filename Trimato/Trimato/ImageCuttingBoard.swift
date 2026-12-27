@@ -18,7 +18,6 @@ struct ImageCuttingBoard: View {
     @FocusState private var backgroundColorFocus: ColorEntryField?
     @State private var numericEdits: [NumericField: String] = [:]
     @FocusState private var focusedField: NumericField?
-    @Namespace private var numericLabels
     init(context: ClipPlacementCommandContext) {
         self.context = context
         self.controller = context.controller
@@ -62,78 +61,117 @@ struct ImageCuttingBoard: View {
                 Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
             }
-            Form {
-                numericField(.duration)
-                Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
-                    ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                Picker("Position", selection: appearance.position) {
-                    ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                numericField(.scale)
-                numericField(.horizontalOffset)
-                numericField(.verticalOffset)
-                numericField(.rotation)
-                Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
-                Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
-                if appearance.wrappedValue.imageTransparent == false {
-                    Picker("Background Color", selection: Binding(get: { backgroundChoice }, set: selectBackground)) {
-                        ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
-                    }
-                    if backgroundChoice == .custom {
-                        ForEach(colorEntryFormat.fields, id: \.self) { field in
-                            TextField(field == .hexadecimal ? "Background Color Hexadecimal" : field.rawValue, text: Binding(
-                                get: { currentBackgroundInput.text(for: field) },
-                                set: {
-                                    var input = currentBackgroundInput
-                                    input.edits[field] = $0
-                                    customBackgroundSelected = true
-                                    backgroundColorInput = input
-                                    backgroundColorPending = true
-                                    updatePendingInput()
-                                }
-                            ), prompt: Text(""))
-                            .focused($backgroundColorFocus, equals: field)
-                            .onSubmit { _ = commitBackgroundColor() }
-                        }
-                    }
-                }
-                numericField(.opacity)
-                Picker("Blend Mode", selection: appearance.blend) {
-                    ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-            }.formStyle(.columns)
-            .disabled(!sourceReady)
-            Button("Reset Values") {
-                guard commitNumericEdits() else { return }
-                resetBackgroundInput()
-                customBackgroundSelected = false
-                context.imageDraft = ImageAppearance()
-                updatePendingInput()
-                if let window = context.hostWindow, window.isKeyWindow {
-                    NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-                        .announcement: String(localized: "Image settings reset"),
-                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
-                    ])
-                }
-            }
-            .disabled(!sourceReady)
-            Button("Preview in Project", action: makePreview)
-                .disabled(!sourceReady)
-            if context.isTimelineEntry {
-                Button("Update Image") { context.performUpdate() }
-                    .disabled(!sourceReady || !context.canUpdate)
-            }
-            Picker("Video Track", selection: $context.imageTrackID) {
-                ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
-            }
-            Button("Append") { place(.append) }.disabled(!sourceReady || context.imageTrackID == nil)
-            Menu("Add at Playhead") {
-                Button("Insert and Split") { place(.insert) }
-                Button("Insert and Replace") { place(.replaceRemainder) }
-            }.disabled(!sourceReady || context.imageTrackID == nil)
-            Button("Add to Track…") { context.requestTrackPlacement(.append) }
-                .disabled(!sourceReady)
+			Group {
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Form {
+						numericField(.duration)
+					}
+					Form {
+						Picker("Sizing", selection: Binding(get: { appearance.wrappedValue.imageSizing ?? .fit }, set: { appearance.wrappedValue.imageSizing = $0 })) {
+							ForEach(ImageAppearance.ImageSizing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+						}
+					}
+				}
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Form {
+						Picker("Position", selection: appearance.position) {
+							ForEach(ImagePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+						}
+					}
+					Form {
+						numericField(.scale)
+					}
+				}
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Form {
+						numericField(.horizontalOffset)
+					}
+					Form {
+						numericField(.verticalOffset)
+					}
+				}
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Form {
+						numericField(.rotation)
+					}
+					Form {
+						Toggle("Flip Horizontally", isOn: Binding(get: { appearance.wrappedValue.flippedHorizontally ?? false }, set: { appearance.wrappedValue.flippedHorizontally = $0 }))
+					}
+				}
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Toggle("Transparent Background", isOn: Binding(get: { appearance.wrappedValue.imageTransparent ?? true }, set: { appearance.wrappedValue.imageTransparent = $0 }))
+					if appearance.wrappedValue.imageTransparent == false {
+						Picker("Background Color", selection: Binding(get: { backgroundChoice }, set: selectBackground)) {
+							ForEach(TextColorChoice.allCases) { Text($0.title).tag($0) }
+						}
+					}
+				}
+				if appearance.wrappedValue.imageTransparent == false && backgroundChoice == .custom {
+					Form {
+						ForEach(colorEntryFormat.fields, id: \.self) { field in
+							TextField(field == .hexadecimal ? "Background Color Hexadecimal" : field.rawValue, text: Binding(
+								get: { currentBackgroundInput.text(for: field) },
+								set: {
+									var input = currentBackgroundInput
+									input.edits[field] = $0
+									customBackgroundSelected = true
+									backgroundColorInput = input
+									backgroundColorPending = true
+									updatePendingInput()
+								}
+							), prompt: Text(""))
+							.focused($backgroundColorFocus, equals: field)
+							.onSubmit { _ = commitBackgroundColor() }
+						}
+					}
+				}
+				HStack(spacing: EditorTheme.dialogPadding) {
+					Form {
+						numericField(.opacity)
+					}
+					Form {
+						Picker("Blend Mode", selection: appearance.blend) {
+							ForEach(ImageAppearance.Blend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+						}
+					}
+				}
+			}
+			.formStyle(.columns)
+			.disabled(!sourceReady)
+			HStack(spacing: EditorTheme.actionSpacing) {
+				Button("Reset Values") {
+					guard commitNumericEdits() else { return }
+					resetBackgroundInput()
+					customBackgroundSelected = false
+					context.imageDraft = ImageAppearance()
+					updatePendingInput()
+					if let window = context.hostWindow, window.isKeyWindow {
+						NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+							.announcement: String(localized: "Image settings reset"),
+							.priority: NSAccessibilityPriorityLevel.high.rawValue,
+						])
+					}
+				}
+				.disabled(!sourceReady)
+				Button("Preview in Project", action: makePreview)
+					.disabled(!sourceReady)
+				if context.isTimelineEntry {
+					Button("Update Image") { context.performUpdate() }
+						.disabled(!sourceReady || !context.canUpdate)
+				}
+			}
+			HStack(spacing: EditorTheme.actionSpacing) {
+				Picker("Video Track", selection: $context.imageTrackID) {
+					ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
+				}
+				Button("Append") { place(.append) }.disabled(!sourceReady || context.imageTrackID == nil)
+				Menu("Add at Playhead") {
+					Button("Insert and Split") { place(.insert) }
+					Button("Insert and Replace") { place(.replaceRemainder) }
+				}.disabled(!sourceReady || context.imageTrackID == nil)
+				Button("Add to Track…") { context.requestTrackPlacement(.append) }
+					.disabled(!sourceReady)
+			}
         }
         .pickerStyle(.menu)
         .padding()
@@ -150,8 +188,7 @@ struct ImageCuttingBoard: View {
                 .padding(.horizontal, EditorTheme.dialogPadding)
                 .padding(.vertical, 10)
                 .background(EditorTheme.raisedSurface)
-            ScrollView { imageControls }
-                .scrollBounceBehavior(.basedOnSize)
+			imageControls
             Divider()
             HStack {
                 Spacer()
@@ -363,39 +400,22 @@ struct ImageCuttingBoard: View {
     }
 
     private func numericField(_ field: NumericField) -> some View {
-        LabeledContent {
-            HStack {
-                TextField(field.rawValue, text: Binding(
-                    get: { numericEdits[field] ?? formattedValue(field) },
-                    set: {
-                        numericEdits[field] = $0
-                        updatePendingInput()
-                    }
-                ), prompt: Text(""))
-                .labelsHidden()
-                .accessibilityLabeledPair(role: .content, id: field, in: numericLabels)
-                .frame(minWidth: 120)
-                .focused($focusedField, equals: field)
-                .onSubmit { _ = commitNumericEdit(field) }
-                .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
-                    guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-                    step(field, by: key.key == .upArrow ? 1 : -1)
-                    return .handled
-                }
-                Stepper("\(field.rawValue) adjustment", onIncrement: {
-                    step(field, by: 1)
-                }, onDecrement: {
-                    step(field, by: -1)
-                })
-                .labelsHidden()
-                // The editable field also adjusts with Up and Down.
-                .accessibilityHidden(true)
-            }
-        } label: {
-            Text(field.rawValue)
-                .accessibilityLabeledPair(role: .label, id: field, in: numericLabels)
-        }
-    }
+		TextField(field.rawValue, text: Binding(
+			get: { numericEdits[field] ?? formattedValue(field) },
+			set: {
+				numericEdits[field] = $0
+				updatePendingInput()
+			}
+		))
+		.frame(minWidth: 120)
+		.focused($focusedField, equals: field)
+		.onSubmit { _ = commitNumericEdit(field) }
+		.onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { key in
+			guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+			step(field, by: key.key == .upArrow ? 1 : -1)
+			return .handled
+		}
+	}
 
     @discardableResult
     private func commitNumericEdit(_ field: NumericField) -> Bool {
