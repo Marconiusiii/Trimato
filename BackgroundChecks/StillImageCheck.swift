@@ -403,6 +403,15 @@ struct GeneratorColorCheckHost: View {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
         }
 		let initialScroll = containsScrollView(board)
+		func trackEnabled(in view: NSView) -> Bool {
+			guard let picker = accessibilityElements(in: view).first(where: {
+				read($0, "accessibilityIdentifier") as? String == "trimato.cutting-board.image-track"
+			}), let enabled = read(picker, "isAccessibilityEnabled") as? Bool else {
+				fatalError("Video Track picker state unavailable")
+			}
+			return enabled
+		}
+		precondition(!sourceContext.imageSourceReady && !trackEnabled(in: board))
         for _ in 0..<100 {
             if sourceContext.imageSourceReady { break }
             try await Task.sleep(for: .milliseconds(20))
@@ -424,6 +433,8 @@ struct GeneratorColorCheckHost: View {
             element.responds(to: NSSelectorFromString(key)) ? element.value(forKey: key) : nil
         }
 		let elements = accessibilityElements()
+		precondition(trackEnabled(in: board))
+		print("PASS: Video Track becomes available only after image preparation")
 		let scrollCount = elements.filter { read($0, "accessibilityRole") as? String == "AXScrollArea" }.count
 		let readyScroll = containsScrollView(board)
 		let separateSteppers = elements.filter {
@@ -1022,6 +1033,7 @@ struct GeneratorColorCheckHost: View {
         window.contentViewController = missingHost
         try await Task.sleep(for: .milliseconds(100))
         let recoveryMessages = accessibilityElements(in: missingHost.view).compactMap { read($0, "accessibilityValue") as? String }
+		precondition(!trackEnabled(in: missingHost.view))
         precondition(recoveryMessages.contains { $0.contains("Relink") && $0.contains("Project Source") })
         precondition(!missingContext.canPlace && missingContext.place(.append, onTrack: track) == nil)
         precondition(missingController.project == missingProject)
