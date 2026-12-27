@@ -403,6 +403,9 @@ struct GeneratorColorCheckHost: View {
             view is NSScrollView || view.subviews.contains(where: containsScrollView)
         }
 		let initialScroll = containsScrollView(board)
+		sourceContext.hostWindow = window
+		window.simulatesKeyWindow = true
+		sourceContext.setKeyWindow(true)
 		func trackEnabled(in view: NSView) -> Bool {
 			guard let picker = accessibilityElements(in: view).first(where: {
 				read($0, "accessibilityIdentifier") as? String == "trimato.cutting-board.image-track"
@@ -411,7 +414,7 @@ struct GeneratorColorCheckHost: View {
 			}
 			return enabled
 		}
-		precondition(!sourceContext.imageSourceReady && !trackEnabled(in: board))
+		precondition(!sourceContext.imageSourceReady && trackEnabled(in: board))
         for _ in 0..<100 {
             if sourceContext.imageSourceReady { break }
             try await Task.sleep(for: .milliseconds(20))
@@ -434,7 +437,7 @@ struct GeneratorColorCheckHost: View {
         }
 		let elements = accessibilityElements()
 		precondition(trackEnabled(in: board))
-		print("PASS: Video Track becomes available only after image preparation")
+		print("PASS: Video Track remains available throughout preparation")
 		let scrollCount = elements.filter { read($0, "accessibilityRole") as? String == "AXScrollArea" }.count
 		let readyScroll = containsScrollView(board)
 		let separateSteppers = elements.filter {
@@ -463,6 +466,32 @@ struct GeneratorColorCheckHost: View {
 			!["AXSlider", "AXPopUpButton", "AXButton"].contains(read($0, "accessibilityRole") as? String ?? "")
 		})
 		print("PASS: one named source image before the adjustment and placement controls")
+		func verifyImageEntry(in host: NSView) async throws {
+			for _ in 0..<100 {
+				host.layoutSubtreeIfNeeded()
+				let images = accessibilityElements(in: host).filter {
+					read($0, "accessibilityIdentifier") as? String == "trimato.cutting-board.image-preview"
+				}
+				if window.firstResponder === host,
+					images.count == 1,
+					let focused = read(host, "accessibilityFocusedUIElement") as? NSObject,
+					focused === images[0],
+					read(focused, "accessibilityIdentifier") as? String == "trimato.cutting-board.image-preview",
+					read(focused, "accessibilityRole") as? String == "AXImage",
+					read(focused, "isAccessibilityFocused") as? Bool == true {
+					print("PASS: native responder and named image focus in the inactive test window")
+					return
+				}
+				try await Task.sleep(for: .milliseconds(10))
+			}
+			let current = read(host, "accessibilityFocusedUIElement") as? NSObject
+			print("Focus diagnostic", window.firstResponder as Any, current as Any,
+				current.flatMap { read($0, "accessibilityIdentifier") } as Any,
+				current.flatMap { read($0, "isAccessibilityFocused") } as Any,
+				window.attachedSheet as Any, window.isKeyWindow)
+			preconditionFailure("Image did not receive initial focus")
+		}
+		try await verifyImageEntry(in: board)
 		let fields = elements.filter { read($0, "accessibilityRole") as? String == "AXSlider" }
 		precondition(fields.count == 6, "Expected six accessible sliders, found \(fields.count)")
         func nativeFields(_ view: NSView) -> [NSTextField] {
@@ -508,6 +537,19 @@ struct GeneratorColorCheckHost: View {
 			precondition(keyboardFields == inputs.map(ObjectIdentifier.init), "Keyboard field order differs from visual order")
 		}
 		verifyFieldOrder(native, in: board, window: window)
+		let scale = native[1]
+		precondition(window.makeFirstResponder(scale) && window.firstResponder === scale)
+		let savedDraft = sourceContext.imageDraft
+		sourceContext.imageDraft?.opacity = 72
+		try await pause()
+		sourceContext.setKeyWindow(false)
+		try await pause()
+		sourceContext.setKeyWindow(true)
+		try await pause()
+		precondition(window.firstResponder === scale, "Image refresh or reactivation reclaimed focus")
+		sourceContext.imageDraft = savedDraft
+		window.simulatesKeyWindow = false
+		sourceContext.setKeyWindow(false)
         print("PASS: all six visible labels and the native keyboard field order match the linear layout")
 
 		func press(_ keyCode: UInt16, _ char:String, shift: Bool = false, repeating: Bool = false) async throws {
@@ -856,6 +898,11 @@ struct GeneratorColorCheckHost: View {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(actualContext.imageSourceReady)
+		window.simulatesKeyWindow = true
+		actualContext.setKeyWindow(true)
+		try await verifyImageEntry(in: actualHost.view)
+		actualContext.setKeyWindow(false)
+		window.simulatesKeyWindow = false
         try await Task.sleep(for: .milliseconds(100))
 		precondition(sliders(actualHost.view).first?.displayValue == "5.0")
         func button(_ name: String, in root: NSView) -> NSObject? {
@@ -1033,7 +1080,7 @@ struct GeneratorColorCheckHost: View {
         window.contentViewController = missingHost
         try await Task.sleep(for: .milliseconds(100))
         let recoveryMessages = accessibilityElements(in: missingHost.view).compactMap { read($0, "accessibilityValue") as? String }
-		precondition(!trackEnabled(in: missingHost.view))
+		precondition(trackEnabled(in: missingHost.view))
         precondition(recoveryMessages.contains { $0.contains("Relink") && $0.contains("Project Source") })
         precondition(!missingContext.canPlace && missingContext.place(.append, onTrack: track) == nil)
         precondition(missingController.project == missingProject)

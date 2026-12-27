@@ -10,7 +10,8 @@ struct ImageCuttingBoard: View {
     @State private var readyAsset: MediaAssetRecord?
     @State private var loadFailed = false
     @State private var preview: NSImage?
-	@AccessibilityFocusState(for: .voiceOver) private var imageFocused: Bool
+	@FocusState private var imageKeyboardFocus: Bool
+	@AccessibilityFocusState(for: .voiceOver) private var imageVoiceOverFocus: Bool
 	@State private var imageEntry = ClipEditorEntryFocusPolicy()
     @State private var previewRequest: ImagePreviewRequest?
     @State private var customBackgroundSelected = false
@@ -61,14 +62,18 @@ struct ImageCuttingBoard: View {
                 ProgressView("Preparing Image")
             } else if let preview {
                 Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
-                    .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
+					.frame(height: 48)
+					.focusable()
+					.focused($imageKeyboardFocus)
+					.accessibilityLabel(asset?.name ?? "Image")
 					.accessibilityIdentifier("trimato.cutting-board.image-preview")
-					.accessibilityFocused($imageFocused)
+					.accessibilityFocused($imageVoiceOverFocus)
 					.onChange(of: context.isKeyWindow, initial: true) { _, active in
 						guard active, let window = context.hostWindow,
 							imageEntry.consume(ready: sourceReady, isKeyWindow: window.isKeyWindow,
 								hasSheet: window.attachedSheet != nil) else { return }
-						imageFocused = true
+						imageKeyboardFocus = true
+						if !imageVoiceOverFocus { imageVoiceOverFocus = true }
 					}
             }
 			Group {
@@ -167,13 +172,11 @@ struct ImageCuttingBoard: View {
 				Text("Create New Track").tag(nil as UUID?)
 			}
 			.accessibilityIdentifier("trimato.cutting-board.image-track")
-			.disabled(!sourceReady)
 			if context.imageTrackID == nil {
 				Form {
 					TextField("New Track Name", text: $context.newImageTrackName, prompt: Text(""))
 				}
 				.formStyle(.columns)
-				.disabled(!sourceReady)
 			}
 			HStack(spacing: EditorTheme.actionSpacing) {
 				if let action = context.trackPlacementAction {
