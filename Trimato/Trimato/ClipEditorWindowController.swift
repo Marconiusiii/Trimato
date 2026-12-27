@@ -120,8 +120,11 @@ final class ClipEditorCommandRouter: ObservableObject {
         if command == .insertOnTopWithAudio || command == .insertOnTopOverAudio {
             return context.editsVideo && context.imageDraft == nil
         }
-        return true
-    }
+		if context.imageDraft != nil, [.append, .insert, .overwrite].contains(command) {
+			return context.hasImageDestination
+		}
+		return true
+	}
 
     func perform(_ command: ClipEditorPlacementCommand) {
         guard isAvailable(command), let context = activeContext else { return }
@@ -162,11 +165,26 @@ final class ClipPlacementCommandContext: ObservableObject {
 
     @Published var imageDraft: ImageAppearance?
     @Published var imageSeconds = 5.0
-    @Published var imageTrackID: UUID?
+	// A nil image destination is the explicit Create New Track choice.
+	@Published private var selectedImageTrack: UUID?
+	@Published var newImageTrackName = ""
+	var imageTrackID: UUID? {
+		get {
+			guard let id = selectedImageTrack, controller.project.track(id: id)?.kind == .video else { return nil }
+			return id
+		}
+		set {
+			selectedImageTrack = newValue
+			if newValue != nil { newImageTrackName = "" }
+		}
+	}
+
+	var hasImageDestination: Bool {
+		imageTrackID != nil || !newImageTrackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+	}
     @Published var imageSourceReady = false
     @Published var hasPendingImageInput = false
     var commitImageInput: (() -> Bool)?
-    private var imageTrackPlacementConfirmation: PlacementAction?
 
     private var baselineImage: ImageAppearance?
     private var baselineImageSeconds = 5.0
@@ -208,21 +226,6 @@ final class ClipPlacementCommandContext: ObservableObject {
         isOpening = false
     }
 
-    private func confirmImagePlacement(_ placement: PlacementAction) {
-        if trackPlacementAction != nil {
-            imageTrackPlacementConfirmation = placement
-        } else {
-            confirmPlacement(placement)
-        }
-    }
-
-    func finishImageTrackPlacement() {
-        guard trackPlacementAction == nil, let placement = imageTrackPlacementConfirmation,
-              placementFeedback != nil || (hostWindow?.isKeyWindow == true && hostWindow?.attachedSheet == nil) else { return }
-        imageTrackPlacementConfirmation = nil
-        confirmPlacement(placement)
-    }
-
     func prepareImageInput() -> Bool {
         commitImageInput?() ?? !hasPendingImageInput
     }
@@ -255,7 +258,7 @@ final class ClipPlacementCommandContext: ObservableObject {
             baselineImage = imageDraft
             imageSeconds = clip?.duration.seconds ?? source.duration.seconds
             baselineImageSeconds = imageSeconds
-            imageTrackID = controller.activeTimelineTrack.flatMap { $0.kind == .video ? $0.id : nil }
+			selectedImageTrack = controller.activeTimelineTrack.flatMap { $0.kind == .video ? $0.id : nil }
                 ?? controller.project.orderedTimelineTracks.first { $0.kind == .video }?.id
         }
         if case .timelineClip(let id) = editSelection,
@@ -375,7 +378,11 @@ final class ClipPlacementCommandContext: ObservableObject {
             return nil
         }
         if imageDraft != nil {
-            guard imageSourceReady, prepareImageInput(), let imageDraft else { return nil }
+			if trackID == nil, imageTrackID == nil {
+				guard hasImageDestination else { return nil }
+				return createTrackAndPlace(placement, kind: .video, name: newImageTrackName)
+			}
+			guard imageSourceReady, prepareImageInput(), let imageDraft else { return nil }
             guard let destination = trackID ?? imageTrackID,
                   controller.project.track(id: destination)?.kind == .video else {
                 presentPlacementError(placement, trackID: trackID,
@@ -385,7 +392,8 @@ final class ClipPlacementCommandContext: ObservableObject {
             do {
                 let clipID = try controller.placeImage(editing: editSelection, settings: imageDraft,
                     seconds: imageSeconds, placement: placement, trackID: destination)
-                confirmImagePlacement(placement)
+				if trackPlacementAction != nil { dismissTrackPlacement() }
+				confirmPlacement(placement)
                 return clipID
             } catch {
                 presentPlacementError(placement, trackID: destination, message: error.localizedDescription)
@@ -463,7 +471,8 @@ final class ClipPlacementCommandContext: ObservableObject {
                     imageSettings: imageDraft, announcesConfirmation: false
                 )
                 imageTrackID = result.trackID
-                confirmImagePlacement(placement)
+				if trackPlacementAction != nil { dismissTrackPlacement() }
+				confirmPlacement(placement)
                 return result.clipID
             } catch {
                 presentPlacementError(placement, trackID: nil, message: error.localizedDescription)
@@ -616,7 +625,8 @@ struct ClipEditorSourceImageReturn {
         guard controller.workspaceNavigation == navigation,
               controller.project.asset(id: assetID)?.image != nil else { return true }
         guard windowReady else { return false }
-        controller.requestProjectSourceFocus(to: .asset(assetID))
+		TimelineFocusDiagnostics.record("image-return project-source revision=\(navigation.revision)")
+		controller.requestProjectSourceFocus(to: .asset(assetID))
         return true
     }
 }
@@ -677,6 +687,7 @@ final class ClipEditorWindowCoordinator: ObservableObject {
         guard let origin = pendingReturn, let window,
               origin.window === window, !closingAll else { return }
         let windowReady = window.isKeyWindow && window.attachedSheet == nil && controller.acceptsWorkspaceCommands
+		TimelineFocusDiagnostics.record("cutting-board-return ready=\(windowReady) pane=\(controller.workspaceNavigation.pane) \(TimelineFocusDiagnostics.windowState(window))")
         switch origin.destination {
         case .timelineClip(let id):
             guard windowReady else { return }
@@ -871,7 +882,6 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         commandContext.setKeyWindow(true)
-        commandContext.finishImageTrackPlacement()
         ClipEditorCommandRouter.shared.activate(commandContext)
         ExternalMediaOpenCoordinator.shared.activate(controller: commandContext.controller)
     }
@@ -879,7 +889,6 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate {
     func windowDidEndSheet(_ notification: Notification) {
         Task { @MainActor [weak self] in
             self?.finishConfirmedClose()
-            self?.commandContext.finishImageTrackPlacement()
         }
         // Refresh menu ownership after the native sheet has actually detached.
         guard window?.isKeyWindow == true else { return }
@@ -968,7 +977,7 @@ struct ClipEditorWindowView: View {
             ClipEditorCloseConfirmationView(commandContext: commandContext)
         }
         .applicationMessage(
-            commandContext.trackPlacementAction == nil
+			commandContext.trackPlacementAction == nil || commandContext.imageDraft != nil
                 ? commandContext.presentedError.map {
                     ApplicationMessageDescriptor(title: $0.title, message: $0.message)
                 }

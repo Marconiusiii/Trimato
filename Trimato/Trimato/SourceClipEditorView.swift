@@ -657,7 +657,6 @@ struct AddToTrackView: View {
     let addToTrack: (UUID) -> Void
     let createTrackAndAdd: (TimelineTrackKind, String) -> Void
     let cancel: () -> Void
-    var initialTrackID: UUID? = nil
 
     @State private var selectedTrackID: UUID?
     @State private var newTrackName = ""
@@ -668,11 +667,13 @@ struct AddToTrackView: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
 
-            Picker("Track", selection: $selectedTrackID) {
-                ForEach(tracks) { track in
-                    Text(track.name).tag(Optional(track.id))
-                }
-            }
+			if let destination = currentTrackID {
+				Picker("Track", selection: Binding(get: { destination }, set: { selectedTrackID = $0 })) {
+					ForEach(tracks) { track in
+						Text(track.name).tag(track.id)
+					}
+				}
+			}
 
             Divider()
 
@@ -704,16 +705,20 @@ struct AddToTrackView: View {
 
             NativeModalActions(
                 primaryTitle: action.selectedTrackButtonTitle(audioOnly: audioOnly),
-                primaryEnabled: selectedTrackID != nil,
-                cancel: cancel
-            ) {
-                guard let selectedTrackID else { return }
-                addToTrack(selectedTrackID)
+				primaryEnabled: currentTrackID != nil,
+				cancel: cancel
+			) {
+				guard let currentTrackID else { return }
+				addToTrack(currentTrackID)
             }
         }
         .padding(20)
         .frame(width: 420)
-        .onAppear { selectedTrackID = initialTrackID ?? tracks.first?.id }
+	}
+
+	private var currentTrackID: UUID? {
+		if let selectedTrackID, tracks.contains(where: { $0.id == selectedTrackID }) { return selectedTrackID }
+		return tracks.first?.id
     }
 }
 

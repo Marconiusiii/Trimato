@@ -583,16 +583,21 @@ struct ProjectViewerView: View {
             pendingProjectPlayheadFocus = nil
             let target: AccessibilityTarget = viewModel.canControlPlayback && controller.recordingSession == nil ? .playhead : .heading
             viewModel.refreshAccessibilityValueForFocus()
-            // Preserve ownership when a repeated shortcut leaves the observed
-            // VoiceOver target unchanged. Let native keyboard focus perform the
-            // handoff; an accessibility-focus write also reports a window update.
-            if focusedAccessibilityTarget == target {
-                focusScope.recordVoiceOverFocus(true)
-            }
-            paneCommandKeyboardTarget = target
+			let keyboardHere = paneCommandKeyboardTarget == target
+			let voiceOverHere = focusedAccessibilityTarget == target
+			TimelineFocusDiagnostics.record("editor-command target=\(target) keyboardHere=\(keyboardHere) voiceOverHere=\(voiceOverHere)")
+			if EditorAccessibilityFocusScope.needsVoiceOverDestination(
+				voiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled,
+				keyboardAtDestination: keyboardHere, voiceOverAtDestination: voiceOverHere) {
+				focusedAccessibilityTarget = target
+			} else {
+				if voiceOverHere { focusScope.recordVoiceOverFocus(true) }
+				paneCommandKeyboardTarget = target
+			}
         }
         .onChange(of: focusedAccessibilityTarget) { _, target in
-            focusScope.recordVoiceOverFocus(target != nil)
+			TimelineFocusDiagnostics.record("editor-voiceover target=\(String(describing: target))")
+			focusScope.recordVoiceOverFocus(target != nil)
             if target != nil { controller.setProjectInfoTarget(.editor) }
         }
         .onDisappear { focusScope.recordVoiceOverFocus(false) }

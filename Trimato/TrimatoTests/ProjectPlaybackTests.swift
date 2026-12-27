@@ -246,6 +246,19 @@ struct ProjectPlaybackTests {
         #expect(controller.timelineFocusRestoreTarget == .clip(opened.id))
     }
 
+	@Test func editorPaneCommandTargetsOnlyTheMissingDestination() {
+		for voiceOver in [false, true] {
+			for keyboardHere in [false, true] {
+				for voiceOverHere in [false, true] {
+					let request = EditorAccessibilityFocusScope.needsVoiceOverDestination(
+						voiceOverEnabled: voiceOver, keyboardAtDestination: keyboardHere,
+						voiceOverAtDestination: voiceOverHere)
+					#expect(request == (voiceOver && keyboardHere && !voiceOverHere))
+				}
+			}
+		}
+	}
+
     @Test func editorCommandScopeUsesVoiceOverControlFocusInsteadOfStaleKeyboardFocus() {
         #expect(EditorAccessibilityFocusScope.resolveInputFocus(
             voiceOverEnabled: true,

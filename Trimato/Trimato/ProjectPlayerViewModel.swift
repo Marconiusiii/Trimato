@@ -1990,8 +1990,15 @@ final class ProjectPlayerViewModel: ObservableObject {
         guard NSApp.modalWindow == nil,
               !self.isEditingText(in: event.window) else { return event }
 
-        guard self.keyboardCommandsAreActive?() == true,
-              !TimelineKeyboardFocus.isInTimeline else { return event }
+		let commandsActive = keyboardCommandsAreActive?() == true
+		let timelineActive = TimelineKeyboardFocus.isInTimeline
+		#if DEBUG
+		if event.type == .keyDown, !event.isARepeat, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+			[49, 38, 40, 37].contains(event.keyCode), let window = event.window, editorPlayhead?.window === window {
+			TimelineFocusDiagnostics.record("editor-transport active=\(commandsActive) timeline=\(timelineActive) playable=\(canControlPlayback) \(TimelineFocusDiagnostics.windowState(window))")
+		}
+		#endif
+		guard commandsActive, !timelineActive else { return event }
 
         if playbackPreviewRange != nil {
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

@@ -635,6 +635,8 @@ struct ClipEditorSessionTests {
     }
 
     @Test @MainActor func clipMenuCommandsUseOnlyTheCurrentEditorAndRecoverAfterPreparation() throws {
+		// The menu router checks the application's modal window, including when run outside the app.
+		_ = NSApplication.shared
         func makeContext() -> ClipPlacementCommandContext {
             var project = TrimatoProject()
             let source = MediaAssetRecord(name: "Imported", originalPath: "/tmp/imported.mov",
@@ -839,6 +841,66 @@ struct ClipEditorSessionTests {
         #expect(controller.project.format.width == nil)
         #expect(controller.project.format.height == nil)
     }
+
+	@Test @MainActor func imageDestinationCreatesOneUndoablePlacement() throws {
+		for action in [PlacementAction.append, .insert, .replaceRemainder] {
+			let duration = ProjectTime(seconds: 5)
+			let segment = SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: duration))
+			let source = MediaAssetRecord(name: "Overlay", originalPath: "/tmp/Overlay.svg",
+				duration: duration, naturalWidth: 64, naturalHeight: 32, frameRate: 30,
+				hasAudio: false, sourceEdit: [segment], image: ImageAppearance())
+			var project = TrimatoProject()
+			project.media = [source]
+			let primary = project.createTrack(kind: .video, name: "Primary Video")
+			_ = try project.append(asset: source, segments: [segment], toTrack: primary)
+			let controller = ProjectController(document: ProjectDocument(project: project))
+			let undo = UndoManager()
+			undo.groupsByEvent = false
+			controller.installUndoManager(undo)
+			controller.timelinePlayhead = ProjectTime(seconds: 2)
+			let context = ClipPlacementCommandContext(controller: controller,
+				editSelection: .asset(source.id), segments: [segment])
+			context.imageSourceReady = true
+			context.imageSeconds = 2.25
+			context.imageDraft?.opacity = 63
+			#expect(context.imageTrackID == primary)
+			context.imageTrackID = nil
+			context.newImageTrackName = "  "
+			#expect(!context.hasImageDestination)
+			context.place(action)
+			#expect(controller.project == project)
+			context.newImageTrackName = "Logo"
+			#expect(controller.project == project)
+			context.imageTrackID = primary
+			#expect(context.newImageTrackName.isEmpty)
+			context.imageTrackID = nil
+			context.newImageTrackName = "Logo"
+			undo.beginUndoGrouping()
+			context.place(action)
+			undo.endUndoGrouping()
+			let destination = try #require(context.imageTrackID)
+			#expect(destination != primary)
+			let track = try #require(controller.project.track(id: destination))
+			#expect(track.name == "Logo" && track.clips.count == 1)
+			let clip = try #require(track.clips.first)
+			#expect(clip.imageAppearance?.opacity == 63)
+			#expect(clip.duration == ProjectTime(seconds: 2.25))
+			#expect(clip.visibleTimelineStart == ProjectTime(seconds: action == .append ? 0 : 2))
+			#expect(controller.project.asset(id: source.id) == source)
+			#expect(!context.hasUncommittedChanges)
+			undo.undo()
+			#expect(controller.project == project)
+			#expect(context.imageTrackID == nil && !context.hasImageDestination)
+			undo.redo()
+			#expect(context.imageTrackID == destination)
+			#expect(controller.project.track(id: destination) == track)
+			undo.beginUndoGrouping()
+			context.place(.append)
+			undo.endUndoGrouping()
+			#expect(controller.project.tracks.count == project.tracks.count + 1)
+			#expect(controller.project.track(id: destination)?.clips.count == 2)
+		}
+	}
 
     @Test @MainActor func creatingANamedTrackAndAppendingIsOneAtomicProjectChange() throws {
         let originalSegment = SourceSegment(sourceRange: ProjectTimeRange(

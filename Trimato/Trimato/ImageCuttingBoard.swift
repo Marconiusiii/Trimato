@@ -151,17 +151,34 @@ struct ImageCuttingBoard: View {
 						.disabled(!sourceReady || !context.canUpdate)
 				}
 			}
-			HStack(spacing: EditorTheme.actionSpacing) {
-				Picker("Video Track", selection: $context.imageTrackID) {
-					ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
+			Picker("Video Track", selection: $context.imageTrackID) {
+				ForEach(tracks) { Text($0.name).tag(Optional($0.id)) }
+				Divider()
+				Text("Create New Track").tag(nil as UUID?)
+			}
+			if context.imageTrackID == nil {
+				Form {
+					TextField("New Track Name", text: $context.newImageTrackName, prompt: Text(""))
 				}
-				Button("Append") { place(.append) }.disabled(!sourceReady || context.imageTrackID == nil)
-				Menu("Add at Playhead") {
-					Button("Insert and Split") { place(.insert) }
-					Button("Insert and Replace") { place(.replaceRemainder) }
-				}.disabled(!sourceReady || context.imageTrackID == nil)
-				Button("Add to Track…") { context.requestTrackPlacement(.append) }
-					.disabled(!sourceReady)
+				.formStyle(.columns)
+			}
+			HStack(spacing: EditorTheme.actionSpacing) {
+				if let action = context.trackPlacementAction {
+					// Option-E/W/D still require confirmation before changing the project.
+					Button(action == .append ? "Append" : action == .insert ? "Insert and Split" : "Insert and Replace") {
+						place(action)
+					}
+					.disabled(!sourceReady || !context.hasImageDestination)
+					Button("Cancel") { context.dismissTrackPlacement() }
+				} else {
+					Button("Append") { place(.append) }
+						.disabled(!sourceReady || !context.hasImageDestination)
+					Menu("Add at Playhead") {
+						Button("Insert and Split") { place(.insert) }
+						Button("Insert and Replace") { place(.replaceRemainder) }
+					}
+					.disabled(!sourceReady || !context.hasImageDestination)
+				}
 			}
         }
         .pickerStyle(.menu)
@@ -238,26 +255,6 @@ struct ImageCuttingBoard: View {
         .onDisappear {
             context.commitImageInput = nil
             context.imageSourceReady = false
-        }
-        .sheet(isPresented: Binding(
-            get: { context.trackPlacementAction != nil },
-            set: { if !$0 { context.dismissTrackPlacement() } }
-        ), onDismiss: context.finishImageTrackPlacement) {
-            if let action = context.trackPlacementAction {
-                AddToTrackView(commandContext: context, action: action, heading: "Add to Track",
-                    audioOnly: false, tracks: tracks, canCreateAudioTrack: false, canCreateVideoTrack: true,
-                    addToTrack: { trackID in
-                        guard context.place(action, onTrack: trackID) != nil else { return }
-                        context.imageTrackID = trackID
-                        context.dismissTrackPlacement()
-                    },
-                    createTrackAndAdd: { kind, name in
-                        guard context.createTrackAndPlace(action, kind: kind, name: name) != nil else { return }
-                        context.dismissTrackPlacement()
-                    },
-                    cancel: context.dismissTrackPlacement,
-                    initialTrackID: tracks.contains { $0.id == context.imageTrackID } ? context.imageTrackID : nil)
-            }
         }
         .sheet(item: $previewRequest) { request in
             ImageProjectPreview(project: request.project, urls: controller.resolvedMediaURLs(),

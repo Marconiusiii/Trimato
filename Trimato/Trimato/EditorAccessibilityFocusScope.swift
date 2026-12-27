@@ -46,6 +46,13 @@ final class EditorAccessibilityFocusScope: ObservableObject {
         else { commands.release(commandOwner) }
     }
 
+	// Each explicit pane command has one destination. Reassigning an unchanged
+	// keyboard binding cannot deliver a command to a separate VoiceOver cursor.
+	nonisolated static func needsVoiceOverDestination(voiceOverEnabled: Bool,
+		keyboardAtDestination: Bool, voiceOverAtDestination: Bool) -> Bool {
+		voiceOverEnabled && keyboardAtDestination && !voiceOverAtDestination
+	}
+
     var containsInputFocus: Bool {
         Self.resolveInputFocus(
             voiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled,

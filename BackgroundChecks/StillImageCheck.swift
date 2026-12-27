@@ -23,7 +23,7 @@ struct SourceMetadataHost: View {
     var body: some View {
         ProjectSourceOutlineView(controller: controller, selection: $selection, openClipEditor: { _ in },
             requestNewFolder: {}, requestRenameFolder: { _ in }, requestDeleteAsset: { _ in },
-            requestNewTrack: { _, _ in }, focusRequest: ProjectSourceFocusRequest())
+			requestNewTrack: { _, _ in }, focusRequest: controller.projectSourceFocusRequest)
     }
 }
 
@@ -52,6 +52,89 @@ struct GeneratorColorCheckHost: View {
 			print("FAIL \(error.localizedDescription)")
 			exit(1)
 		}
+	}
+
+	@MainActor private static func checkSVGReturn(projectWindow: MetadataWindow, graphic: URL,
+		background: MediaAssetRecord, backgroundURL: URL) async throws {
+		let image = try await ProjectImportCoordinator.importAsset(at: graphic)
+		var project = TrimatoProject(name: "SVG return")
+		project.format.width = 64
+		project.format.height = 32
+		project.format.frameRate = 30
+		project.media = [background, image]
+		let primary = project.createTrack(kind: .video, name: "Primary Video")
+		_ = try project.append(asset: background, segments: nil, toTrack: primary)
+		let controller = ProjectController(document: ProjectDocument(project: project))
+		let sources = NSHostingController(rootView: SourceMetadataHost(controller: controller))
+		projectWindow.contentViewController = sources
+		sources.view.layoutSubtreeIfNeeded()
+		let player = ProjectPlayerViewModel()
+		player.player.isMuted = true
+		let urls = [image.id: graphic, background.id: backgroundURL]
+		func prepare() async throws {
+			player.prepare(project: controller.project, mediaURLs: urls)
+			for _ in 0..<800 where player.isPreparing || !player.canControlPlayback {
+				try await Task.sleep(for: .milliseconds(10))
+			}
+			precondition(!player.isPreparing && player.canControlPlayback && player.errorMessage == nil)
+		}
+		try await prepare()
+		let origin = ClipEditorSourceImageReturn(assetID: image.id, navigation: controller.workspaceNavigation)
+		let context = ClipPlacementCommandContext(controller: controller, editSelection: .asset(image.id),
+			segments: image.sourceEdit)
+		let root = ClipEditorWindowView(controller: controller, asset: image, editSelection: .asset(image.id),
+			initialSegments: image.sourceEdit, commandContext: context)
+		let board = ClipEditorWindowController(title: "SVG check", rootView: root, commandContext: context)
+		guard let host = board.window else { fatalError("Image window unavailable") }
+		for _ in 0..<150 where !context.imageSourceReady {
+			host.contentView?.layoutSubtreeIfNeeded()
+			try await Task.sleep(for: .milliseconds(20))
+		}
+		precondition(context.imageSourceReady && context.imageTrackID == primary && !host.isVisible)
+		context.setKeyWindow(true)
+		ClipEditorCommandRouter.shared.activate(context)
+		context.imageTrackID = nil
+		context.newImageTrackName = "Graphic"
+		ClipEditorCommandRouter.shared.perform(.append)
+		precondition(controller.project.tracks.count == project.tracks.count + 1 && host.attachedSheet == nil)
+		try await prepare()
+		precondition(board.windowShouldClose(host))
+		board.close()
+		precondition(ClipEditorCommandRouter.shared.activeContext == nil && !context.isKeyWindow)
+		precondition(!origin.finishIfReady(in: controller, windowReady: false))
+		projectWindow.simulatesKeyWindow = true
+		defer { projectWindow.simulatesKeyWindow = false }
+		precondition(origin.finishIfReady(in: controller, windowReady: true))
+		for _ in 0..<100 where (projectWindow.firstResponder as? NSButton)?.title != image.name {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		precondition((projectWindow.firstResponder as? NSButton)?.title == image.name)
+		let scope = EditorAccessibilityFocusScope()
+		scope.boundaryView = sources.view
+		player.scopeKeyboardCommands { scope.containsInputFocus }
+		func send(_ name: String, _ key: UInt16) -> Bool {
+			let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+				timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: projectWindow.windowNumber,
+				context: nil, characters: name, charactersIgnoringModifiers: name, isARepeat: false, keyCode: key)!
+			return player.handleEditorKeyEvent(event) == nil
+		}
+		// Simulate observed pane ownership. No live VoiceOver input or focus changes.
+		let slider = NativePlayheadSlider.PlayheadSlider()
+		slider.frame = NSRect(x: 0, y: 0, width: 150, height: 22)
+		projectWindow.contentView = slider
+		scope.boundaryView = slider
+		precondition(projectWindow.makeFirstResponder(slider))
+		for _ in 0..<2 {
+			if NSWorkspace.shared.isVoiceOverEnabled { precondition(!send("k", 40)) }
+			scope.recordVoiceOverFocus(true)
+			precondition(send(" ", 49))
+			for _ in 0..<100 where !player.isPlaying { try await Task.sleep(for: .milliseconds(10)) }
+			precondition(player.isPlaying && send("k", 40))
+			for _ in 0..<100 where player.isPlaying { try await Task.sleep(for: .milliseconds(10)) }
+			precondition(!player.isPlaying)
+			scope.recordVoiceOverFocus(false)
+		}
+		print("PASS: SVG placement, actual rebuild, Cutting Board closure, source return and muted transport with simulated focus")
 	}
 
 	@MainActor private static func check() async throws {
@@ -284,7 +367,8 @@ struct GeneratorColorCheckHost: View {
                         print("Source AX: image=\(button.image != nil) viewRole=\(String(describing: button.accessibilityRole())) viewValue=\(String(describing: button.accessibilityValue())) cellRole=\(String(describing: button.cell?.accessibilityRole())) cellValue=\(String(describing: button.cell?.accessibilityValue()))")
                         precondition(button.image != nil && button.cell?.accessibilityRole() == .button)
                         precondition(button.accessibilityValue() as? String == "Image" && button.cell?.accessibilityValue() as? String == "Image")
-                        foundImage = true
+						precondition(button.acceptsFirstResponder)
+						foundImage = true
                     }
                 }
             }
@@ -292,6 +376,15 @@ struct GeneratorColorCheckHost: View {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(foundImage, "Image source was not available in the native outline")
+		window.simulatesKeyWindow = true
+		let origin = ClipEditorSourceImageReturn(assetID: source.id, navigation: controller.workspaceNavigation)
+		precondition(origin.finishIfReady(in: controller, windowReady: true))
+		for _ in 0..<50 where !(window.firstResponder is NSButton) {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		precondition((window.firstResponder as? NSButton)?.title == source.name)
+		window.simulatesKeyWindow = false
+		try await checkSVGReturn(projectWindow: window, graphic: svg, background: source, backgroundURL: url)
         var placementFeedback: [String] = []
         sourceContext.placementFeedback = { placementFeedback.append($0) }
         let preferenceDomain = "Trimato.ColorEntryCheck.\(UUID().uuidString)"
@@ -596,6 +689,18 @@ struct GeneratorColorCheckHost: View {
 				precondition(!containsScrollView(view) && nativeFields(view).count == colors.count)
 				precondition(!controls.contains { ["AXScrollArea", "AXIncrementor"].contains(read($0, "accessibilityRole") as? String ?? "") })
 				verifyFieldOrder(sliders(view), in: view, window: host)
+				let originalDestination = layout.imageTrackID
+				layout.imageTrackID = nil
+				try await pause()
+				host.setContentSize(host.contentMinSize)
+				view.layoutSubtreeIfNeeded()
+				let newControls = accessibilityElements(in: view)
+				let fields = newControls.filter { read($0, "accessibilityRole") as? String == "AXTextField" }
+				precondition(fields.compactMap { fieldLabel($0, in: newControls) } == colors + ["New Track Name"])
+				precondition(!containsScrollView(view) && host.attachedSheet == nil)
+				guard let nameInput = nativeFields(view).last else { fatalError("Missing track name") }
+				precondition(view.bounds.contains(nameInput.convert(nameInput.bounds, to: view)))
+				layout.imageTrackID = originalDestination
 			}
 		}
 		preferences.set(InterfaceTextSize.standard.rawValue, forKey: AppPreferenceKey.interfaceTextSize)
@@ -635,29 +740,48 @@ struct GeneratorColorCheckHost: View {
         precondition(placementFeedback == ["Clip appended", "Clip appended"])
         print("PASS: shared Append command commits pending text, uses the picked track and confirms exactly once")
 
-        router.perform(.appendToTrack)
-        precondition(sourceContext.trackPlacementAction == .append)
-        let trackCount = placementController.project.tracks.count
-        precondition(sourceContext.createTrackAndPlace(.append, kind: .video, name: "") == nil)
-        precondition(placementController.project.tracks.count == trackCount && placementFeedback.count == 2)
-        sourceContext.presentedError = nil
-        sourceContext.imageDraft?.opacity = 55
-        guard let newClipID = sourceContext.createTrackAndPlace(.append, kind: .video, name: "Image layer"),
-              let newTrackID = sourceContext.imageTrackID else { fatalError("Image track placement failed") }
-        precondition(placementController.project.track(id: newTrackID)?.name == "Image layer")
-        precondition(placementController.project.track(id: newTrackID)?.clips.contains {
-            $0.id == newClipID && $0.duration.seconds == 3.25 && $0.imageAppearance?.opacity == 55
-        } == true)
-        precondition(placementFeedback.count == 2)
-        sourceContext.dismissTrackPlacement()
-        sourceContext.finishImageTrackPlacement()
-        sourceContext.finishImageTrackPlacement()
+		let trackCount = placementController.project.tracks.count
+		precondition(!accessibilityElements().contains { read($0, "accessibilityLabel") as? String == "Add to Track…" })
+		for command in [ClipEditorPlacementCommand.appendToTrack, .insertToTrack, .overwriteOnTrack] {
+			router.perform(command)
+			try await pause()
+			precondition(window.attachedSheet == nil && sourceContext.trackPlacementAction != nil)
+			activate(try requireButton("Cancel", in: board), name: "Cancel")
+			try await pause()
+			precondition(sourceContext.trackPlacementAction == nil && placementController.project.tracks.count == trackCount)
+		}
+		func requireButton(_ name: String, in view: NSView) throws -> NSObject {
+			guard let item = button(name, in: view) else { fatalError("Missing \(name)") }
+			return item
+		}
+		sourceContext.imageTrackID = nil
+		try await pause()
+		precondition(visibleText().contains("Create New Track"))
+		guard let name = nativeFields(board).first else { fatalError("Missing track name") }
+		precondition(nativeFields(board).count == 1 && visibleText().contains("New Track Name"))
+		try await type("   ", in: name, window: window)
+		precondition(!router.isAvailable(.append))
+		router.perform(.append)
+		precondition(placementController.project.tracks.count == trackCount && placementFeedback.count == 2)
+		try await type("Image layer", in: name, window: window)
+		precondition(router.isAvailable(.append) && placementController.project.tracks.count == trackCount)
+		sourceContext.imageDraft?.opacity = 55
+		activate(try requireButton("Append", in: board), name: "Append")
 		for _ in 0..<100 where placementFeedback.count < 3 {
 			try await Task.sleep(for: .milliseconds(10))
 		}
-		precondition(placementFeedback == ["Clip appended", "Clip appended", "Clip appended"], "Unexpected feedback \(placementFeedback)")
-        precondition(placementController.project.asset(id: source.id) == source)
-        print("PASS: Add to Track routes to the shared sheet and new-track placement confirms once after dismissal")
+		guard case .timelineClip(let newClipID) = placementController.selection,
+			let newTrackID = sourceContext.imageTrackID else { fatalError("Image track placement failed") }
+		precondition(placementController.project.track(id: newTrackID)?.name == "Image layer")
+		precondition(placementController.project.track(id: newTrackID)?.clips.contains {
+			$0.id == newClipID && $0.duration.seconds == 3.25 && $0.imageAppearance?.opacity == 55
+		} == true)
+		try await pause()
+		precondition(nativeFields(board).isEmpty && visibleText().contains("Image layer"))
+		precondition(window.attachedSheet == nil && !sourceContext.hasUncommittedChanges)
+		precondition(placementFeedback == ["Clip appended", "Clip appended", "Clip appended"])
+		precondition(placementController.project.asset(id: source.id) == source)
+		print("PASS: inline destination, shortcut cancellation, validation, creation and confirmation without a sheet")
 
         let closingContext = ClipPlacementCommandContext(controller: placementController,
             editSelection: .timelineClip(newClipID), segments: placementController.project.timelineClip(id: newClipID)!.segments)
