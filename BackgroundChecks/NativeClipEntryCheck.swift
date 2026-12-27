@@ -3,6 +3,7 @@ import SwiftUI
 @testable import Trimato
 
 @MainActor final class EntryWindow: NSWindow {
+	var available = false
     var sliderRequests = 0
     var rejectsSlider = false
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -36,24 +37,23 @@ import SwiftUI
             precondition(!window.isVisible && !window.isKeyWindow && !app.isActive)
         }
         let inactive = ClipEditorEntryFocus()
-        inactive.update(.init(owner: inactive, ready: true, willEnter: { prepared += 1 }, completed: { completed += 1 }), slider: slider)
+		slider.configureEntry(.init(owner: inactive, ready: true, willEnter: { prepared += 1 }, completed: { completed += 1 }))
         try await settle()
         precondition(completed == 0 && prepared == 0 && window.sliderRequests == 0, "Inactive window received entry")
-        inactive.disconnect(slider: slider)
+		slider.configureEntry(nil)
 
         // Only availability is supplied by the test. The responder request uses real AppKit.
-        var available = false
-        let entry = ClipEditorEntryFocus(isWindowAvailable: { _ in available })
+		let entry = ClipEditorEntryFocus(voiceOverEnabled: { false }, isWindowAvailable: { ($0 as? EntryWindow)?.available == true })
         func update(_ ready: Bool) {
-            entry.update(.init(owner: entry, ready: ready, willEnter: { prepared += 1 }, completed: {
+			slider.configureEntry(.init(owner: entry, ready: ready, willEnter: { prepared += 1 }, completed: {
                 precondition(window.firstResponder === slider, "Completion preceded native focus")
                 completed += 1
-            }), slider: slider)
+			}, focusPreview: { fatalError("Non-VoiceOver entry requested preview focus") }))
         }
         update(true)
         try await settle()
         precondition(window.sliderRequests == 0 && completed == 0)
-        available = true
+		window.available = true
         update(false)
         try await settle()
         precondition(window.sliderRequests == 0 && completed == 0, "Unready media received entry")
@@ -78,21 +78,56 @@ import SwiftUI
         update(true)
         try await settle()
         precondition(window.firstResponder === other && completed == 1, "Entry stole subsequent user focus")
-        entry.disconnect(slider: slider)
+		slider.configureEntry(nil)
+
+		var previewEvents: [String] = []
+		let preview = ClipEditorEntryFocus(voiceOverEnabled: { true }, isWindowAvailable: { ($0 as? EntryWindow)?.available == true })
+		func updatePreview(_ ready: Bool) {
+			slider.configureEntry(.init(owner: preview, ready: ready, willEnter: {
+				previewEvents.append("playhead")
+			}, completed: { previewEvents.append("ready") },
+				focusPreview: { previewEvents.append("preview") }))
+		}
+		window.available = false
+		updatePreview(true)
+		try await settle()
+		window.available = true
+		updatePreview(false)
+		try await settle()
+		precondition(previewEvents.isEmpty)
+		updatePreview(true)
+		try await settle()
+		precondition(previewEvents == ["preview", "ready"] && window.firstResponder === other)
+		for _ in 0..<5 {
+			updatePreview(false)
+			updatePreview(true)
+			NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+		}
+		try await settle()
+		precondition(previewEvents == ["preview", "ready"] && window.sliderRequests == 2)
+		slider.configureEntry(nil)
+		print("PASS: simulated VoiceOver entry requests the preview once before completion, with no slider request")
 
         let cancelled = ClipEditorEntryFocus(isWindowAvailable: { _ in true })
-        cancelled.update(.init(owner: cancelled, ready: true, willEnter: {}, completed: { completed += 1 }), slider: slider)
-        cancelled.disconnect(slider: slider)
+		slider.configureEntry(.init(owner: cancelled, ready: true, willEnter: {}, completed: { completed += 1 }))
+		slider.configureEntry(nil)
         try await settle()
         precondition(window.firstResponder === other && completed == 1, "Disconnected target received late entry")
 
-        precondition(window.makeFirstResponder(slider))
+		let audio = ClipEditorEntryFocus(voiceOverEnabled: { true }, isWindowAvailable: { _ in true })
+		var audioEvents: [String] = []
+		slider.configureEntry(.init(owner: audio, ready: true, willEnter: { audioEvents.append("playhead") },
+			completed: { audioEvents.append("ready") }))
+		try await settle()
+		precondition(window.firstResponder === slider && audioEvents == ["playhead", "ready"])
+		slider.configureEntry(nil)
+		print("PASS: audio entry with simulated VoiceOver uses the native playhead")
         let previousRequests = window.sliderRequests
         let alreadyFocused = ClipEditorEntryFocus(isWindowAvailable: { _ in true })
-        alreadyFocused.update(.init(owner: alreadyFocused, ready: true, willEnter: {}, completed: { completed += 1 }), slider: slider)
+		slider.configureEntry(.init(owner: alreadyFocused, ready: true, willEnter: {}, completed: { completed += 1 }))
         try await settle()
         precondition(completed == 2 && window.sliderRequests == previousRequests, "Already-focused slider received redundant request")
-        alreadyFocused.disconnect(slider: slider)
+		slider.configureEntry(nil)
         print("PASS: actual native responder, inactive/unready/disabled rejection, failed-request recovery, one completion, no repeated entry, no focus theft, teardown cancellation, and already-focused target")
         print("LIMITATION: window remained invisible and inactive; availability was injected for native request checks, and VoiceOver speech was not exercised")
         window.close()

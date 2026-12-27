@@ -134,6 +134,9 @@ struct TrackCuttingBoardView: View {
     @State private var error: ApplicationMessageDescriptor?
     @AppStorage(AppPreferenceKey.showAudioWaveforms) private var showAudioWaveforms = false
     @AppStorage(AppPreferenceKey.accentColor) private var accentChoice = EditorAccent.teal
+	private enum PreviewTarget: Hashable { case videoFrame }
+	@AccessibilityFocusState(for: .voiceOver) private var previewFocus: PreviewTarget?
+	@StateObject private var entryFocus = ClipEditorEntryFocus()
     @State private var waveformSamples: [Float] = []
     @State private var waveformLoading = false
 
@@ -258,7 +261,10 @@ struct TrackCuttingBoardView: View {
         ZStack {
             EditorTheme.workspace
             if session.track.kind == .video {
-                VideoPlayerView(player: player.player).accessibilityHidden(true)
+				EditorVideoPreview(player: player.player, accessibleFrame: true,
+					frameDescription: player.accessibilityTimecodeLabel,
+					frameIdentifier: "trimato.cutting-board.frame", minimumHeight: 120,
+					focus: $previewFocus, focusTarget: .videoFrame) { EmptyView() }
             } else if showAudioWaveforms {
                 AudioWaveformView(samples: waveformSamples, isLoading: waveformLoading)
             }
@@ -288,10 +294,20 @@ struct TrackCuttingBoardView: View {
             clearIn: player.clearIn, clearOut: player.clearOut) { EmptyView() }
     }
 
+	private var openingRequest: ClipEditorEntryRequest {
+		ClipEditorEntryRequest(owner: entryFocus,
+			ready: player.canControlPlayback && !player.isPreparing && player.errorMessage == nil,
+			willEnter: player.refreshAccessibilityValueForFocus, completed: {},
+			focusPreview: session.track.kind == .video ? { [focus = $previewFocus] in
+				focus.wrappedValue = .videoFrame
+			} : nil)
+	}
+
     private var playbackArea: some View {
         VStack(spacing: 10) {
             TrackCuttingBoardPlayhead(player: player, points: ProjectPlayerViewModel.editPoints(in: boardProject ?? session.baseline, trackID: session.track.id),
-                markers: boardProject?.track(id: session.track.id)?.markers ?? [], label: session.selectedIDs == nil ? "Track playhead" : "Clips playhead")
+				markers: boardProject?.track(id: session.track.id)?.markers ?? [], label: session.selectedIDs == nil ? "Track playhead" : "Clips playhead",
+				entry: openingRequest)
                 .disabled(!player.canControlPlayback)
                 .tint(EditorTheme.playhead)
             Button { jumpInput = player.prepareJumpToTime() } label: {
@@ -513,14 +529,17 @@ struct TrackCuttingBoardPlayhead: View {
     let markers: [TimelineMarker]
     let label: String
     let identifier: String
+	let entry: ClipEditorEntryRequest?
     let onWindowReady: ((NSSlider) -> Void)?
     @ObservedObject private var clock: ProjectPlaybackClock
 
     init(player: ProjectPlayerViewModel, points: [ProjectEditPoint], markers: [TimelineMarker],
          label: String = "Track playhead", identifier: String = "trimato.track-editor.playhead",
+		entry: ClipEditorEntryRequest? = nil,
          onWindowReady: ((NSSlider) -> Void)? = nil) {
         self.label = label
         self.identifier = identifier
+		self.entry = entry
         self.onWindowReady = onWindowReady
         self.player = player
         self.points = points
@@ -539,7 +558,8 @@ struct TrackCuttingBoardPlayhead: View {
                         ? player.spokenTimecode(at: ProjectTime(seconds: fraction * player.duration.seconds))
                         : player.playheadAccessibilityValue
                 }, feedback: feedback, isMoving: { player.isPlayheadMoving },
-                announcesValueChanges: { player.announcesPlayheadValueChanges }, onWindowReady: onWindowReady)
+				announcesValueChanges: { player.announcesPlayheadValueChanges },
+				clipEntry: entry, onWindowReady: onWindowReady)
             Canvas { context, size in
                 let boundaries = points.filter { $0.hasAudio || $0.hasVideo }.map(\.time)
                 for time in boundaries where player.duration.isPositive {

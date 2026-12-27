@@ -57,7 +57,11 @@ struct EntryHost: View {
             precondition(sliders.count == 1, "Editor exposed multiple sliders")
             precondition(read(sliders[0], "accessibilityLabel") as? String == "Clip playhead")
             precondition(read(sliders[0], "accessibilityIdentifier") as? String == ClipEditorAccessibilityIdentifier.playhead)
-            precondition(read(sliders[0], "accessibilityValue") == nil, "On Demand exposed a value")
+			precondition(read(sliders[0], "accessibilityValue") as? String == "", "On Demand exposed a value")
+			if !state.handoffPending && player.hasVideo {
+				precondition(rows.filter { $0.contains("AXImage") && $0.contains("Video frame") }.count == 1,
+					"Expected a single video frame at entry")
+			}
             rows.append("RELATIONSHIPS " + AccessibilityRelationshipProbe.report(sliders[0]))
             rows.append("WINDOW FOCUS " + String(describing: window.firstResponder))
             let result = rows.joined(separator: "\n")

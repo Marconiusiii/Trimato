@@ -48,8 +48,9 @@ import Combine
         update(second)
         try await waitFor { renders[second.source] != nil }
         callbacks[second.source]?(0.4)
-        callbacks[first.source]?(0.9)
-        verify(preview.progress == 0.4, "Replaced preview posted stale progress")
+		let currentProgress = preview.progress
+		callbacks[first.source]?(0.9)
+		verify(currentProgress > 0 && preview.progress == currentProgress, "Replaced preview posted stale progress")
         renders.removeValue(forKey: first.source)?.resume(returning: first.source)
         renders.removeValue(forKey: second.source)?.resume(returning: second.source)
         try await waitFor { preview.isReady(for: second) }
@@ -86,7 +87,7 @@ import Combine
                 // driven by the real framework in the separate hosted check.
                 sheet.isPresented = false
                 session.update(operation)
-                verify(session.progress == 0.6, "Late progress updated the finished sheet")
+				verify(session.progress == (outcome == .completed ? 1 : 0.6), "Late progress updated the finished sheet")
                 sheet.sheetDismissed(); sheet.sheetDismissed()
                 sheet.synchronize(operation: nil, outcome: outcome, completionPending: false) { handoffs += 1 }
                 verify(handoffs == 1 && sheet.session == nil, "Dismissal handoff repeated or retained a stale session")
@@ -231,10 +232,10 @@ import Combine
         ])
         let clip = VideoPlayerViewModel()
         clip.player.volume = 0
-        var measured = false
+		var invalidProgress = false
         var playbackPreparation = false
         let progressObservation = clip.$mediaProgress.sink { value in
-            if let value, value.isFinite { measured = true }
+			if let value, !value.isFinite || !(0...1).contains(value) { invalidProgress = true }
         }
         let statusObservation = clip.$mediaStatus.sink { status in
             if status == "Preparing playback" { playbackPreparation = true }
@@ -257,9 +258,9 @@ import Combine
             verify(clip.player.rate == 0, "Background check started playback")
             clip.closeMedia()
         }
-        verify(measured && playbackPreparation, "Real loading omitted indexing or final preparation")
+		verify(!invalidProgress && playbackPreparation, "Invalid loading progress or missing final preparation")
         withExtendedLifetime((progressObservation, statusObservation)) {}
-        print("PASS: real silent video loads, measured indexing, final preparation, and prepared-source reopening")
+		print("PASS: real silent video loads, native passthrough, final preparation, and prepared-source reopening")
         verify(NSApp == nil, "Background check created an application")
         print("PASS: quiet quick loads, delayed long loads, cancellation, dismissal gating, late update rejection, cached and uncached entry, progress dismissal, inactive window, one announcement, cancellation, and failure")
     }

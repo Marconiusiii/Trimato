@@ -445,6 +445,13 @@ struct GeneratorColorCheckHost: View {
 				NSLocalizedDescriptionKey: "Image Cutting Board. " + failures.joined(separator: ". ")
 			])
 		}
+		let imagePreviews = elements.filter { read($0, "accessibilityIdentifier") as? String == "trimato.cutting-board.image-preview" }
+		precondition(imagePreviews.count == 1 && read(imagePreviews[0], "accessibilityRole") as? String == "AXImage")
+		precondition(read(imagePreviews[0], "accessibilityLabel") as? String == source.name)
+		precondition(elements.prefix { $0 !== imagePreviews[0] }.allSatisfy {
+			!["AXSlider", "AXPopUpButton", "AXButton"].contains(read($0, "accessibilityRole") as? String ?? "")
+		})
+		print("PASS: one named source image before the adjustment and placement controls")
 		let fields = elements.filter { read($0, "accessibilityRole") as? String == "AXSlider" }
 		precondition(fields.count == 6, "Expected six accessible sliders, found \(fields.count)")
         func nativeFields(_ view: NSView) -> [NSTextField] {
@@ -790,8 +797,11 @@ struct GeneratorColorCheckHost: View {
         // Register the normal close and quit handlers, but mount the view in the invisible test window.
         let closingController = ClipEditorWindowController(title: "Image close check", rootView: EmptyView(), commandContext: closingContext)
         window.contentViewController = closingHost
-        try await Task.sleep(for: .milliseconds(100))
-		precondition(sliders(closingHost.view)[0].enter?() == true)
+		for _ in 0..<500 {
+			if sliders(closingHost.view).first?.isEnabled == true && closingContext.effectsReady { break }
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		precondition(sliders(closingHost.view).first?.enter?() == true)
         guard let closingDuration = nativeFields(closingHost.view).first else { fatalError("Timeline image duration field unavailable") }
         try await type("4.5", in: closingDuration, window: window)
         precondition(closingContext.hasUncommittedChanges && closingContext.hasPendingQuitChanges)

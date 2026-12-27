@@ -183,7 +183,10 @@ struct ContentView: View {
                     viewModel.spokenTime(CMTime(seconds: fraction * viewModel.duration, preferredTimescale: 600_000))
                 }, isMoving: { viewModel.isPlayheadMoving }, seek: viewModel.seek,
                 entry: ClipEditorEntryRequest(owner: entryFocus, ready: entryFocusReady,
-                    willEnter: viewModel.refreshAccessibilityValueForFocus, completed: entryCompleted),
+					willEnter: viewModel.refreshAccessibilityValueForFocus, completed: entryCompleted,
+					focusPreview: viewModel.hasVideo ? { [focus = $videoPreviewFocus] in
+						focus.wrappedValue = .videoFrame
+					} : nil),
                 keyboardFocus: $jumpKeyboardFocus, accessibilityFocus: $jumpAccessibilityFocus)
             .disabled(viewModel.duration <= 0)
             .tint(EditorTheme.playhead)
@@ -306,6 +309,7 @@ struct ClipEditorEntryRequest {
     let ready: Bool
     let willEnter: () -> Void
     let completed: () -> Void
+	var focusPreview: (() -> Void)? = nil
 }
 
 @MainActor
@@ -316,26 +320,32 @@ final class ClipEditorEntryFocus: ObservableObject {
     private var ready = false
     private var willEnter: (() -> Void)?
     private var completed: (() -> Void)?
+	private var focusPreview: (() -> Void)?
+	private let voiceOverEnabled: @MainActor () -> Bool
     private var observers: [NSObjectProtocol] = []
     private var delivery: Task<Void, Never>?
     private var windowIsClosing = false
     private let isWindowAvailable: @MainActor (NSWindow) -> Bool
 
-    init(isWindowAvailable: @escaping @MainActor (NSWindow) -> Bool = {
+	init(voiceOverEnabled: @escaping @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled },
+		isWindowAvailable: @escaping @MainActor (NSWindow) -> Bool = {
         $0.isKeyWindow && NSApp?.isActive == true && NSApp?.modalWindow == nil
     }) {
+		self.voiceOverEnabled = voiceOverEnabled
         self.isWindowAvailable = isWindowAvailable
     }
 
     func update(_ request: ClipEditorEntryRequest, slider: NativePlayheadSlider.PlayheadSlider) {
-        guard !windowIsClosing else { return }
+		guard !windowIsClosing else { return }
+		self.slider = slider
+		guard policy.pending else { return }
         if ready != request.ready {
             ClipEntryDiagnostics.record("entry.ready=\(request.ready)")
         }
         ready = request.ready
-        self.slider = slider
         willEnter = request.willEnter
         completed = request.completed
+		focusPreview = request.focusPreview
         schedule()
     }
 
@@ -355,6 +365,7 @@ final class ClipEditorEntryFocus: ObservableObject {
             $0.slider = nil
             $0.willEnter = nil
             $0.completed = nil
+			$0.focusPreview = nil
         }
         observe(NSWindow.didBecomeKeyNotification, object: window) { $0.schedule() }
         observe(NSWindow.willBeginSheetNotification, object: window) { $0.cancelDelivery() }
@@ -381,7 +392,18 @@ final class ClipEditorEntryFocus: ObservableObject {
             guard self.policy.pending, self.ready,
                   let slider = self.slider, let window = self.window,
                   slider.window === window, self.isWindowAvailable(window),
-                  window.attachedSheet == nil, slider.isEnabled, slider.acceptsFirstResponder else { return }
+				  window.attachedSheet == nil, slider.isEnabled else { return }
+			// The slider supplies the board window and media readiness. VoiceOver
+			// enters the preview directly without first visiting the playhead.
+			if let focusPreview, voiceOverEnabled() {
+				guard policy.consume(ready: ready, isKeyWindow: true, hasSheet: false) else { return }
+				self.focusPreview = nil
+				focusPreview()
+				ClipEntryDiagnostics.record("entry.preview \(ClipEntryDiagnostics.window(window))")
+				completed?()
+				return
+			}
+			guard slider.acceptsFirstResponder else { return }
             ClipEntryDiagnostics.record("entry.willEnter \(ClipEntryDiagnostics.window(window))")
             self.willEnter?()
             if window.firstResponder !== slider {
@@ -411,6 +433,7 @@ final class ClipEditorEntryFocus: ObservableObject {
         self.slider = nil
         willEnter = nil
         completed = nil
+		focusPreview = nil
     }
 
     func detachFromWindow(slider: NativePlayheadSlider.PlayheadSlider) {

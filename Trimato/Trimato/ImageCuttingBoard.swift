@@ -9,6 +9,8 @@ struct ImageCuttingBoard: View {
     @ObservedObject private var mediaFiles: ProjectMediaFiles
     @State private var readyAsset: MediaAssetRecord?
     @State private var loadFailed = false
+	@AccessibilityFocusState(for: .voiceOver) private var previewFocused: Bool
+	@State private var previewEntry = ClipEditorEntryFocusPolicy()
     @State private var preview: NSImage?
     @State private var previewRequest: ImagePreviewRequest?
     @State private var customBackgroundSelected = false
@@ -60,6 +62,16 @@ struct ImageCuttingBoard: View {
             } else if let preview {
                 Image(nsImage: preview).resizable().aspectRatio(contentMode: .fit)
                     .frame(height: 48).accessibilityLabel(asset?.name ?? "Image")
+					.accessibilityIdentifier("trimato.cutting-board.image-preview")
+					.accessibilityFocused($previewFocused)
+					.onChange(of: context.isKeyWindow, initial: true) { _, active in
+						guard active, let window = context.hostWindow,
+							previewEntry.consume(ready: sourceReady, isKeyWindow: window.isKeyWindow,
+								hasSheet: window.attachedSheet != nil) else { return }
+						if NSWorkspace.shared.isVoiceOverEnabled { previewFocused = true }
+						ClipLoadingSpeech.post(ClipLoadingSpeech.announcement(
+							String(localized: "Image Ready"), completed: true))
+					}
             }
 			Group {
 				HStack(spacing: EditorTheme.dialogPadding) {
@@ -234,15 +246,10 @@ struct ImageCuttingBoard: View {
             do {
                 let image = try await StillImageRenderer.preview(source: source, settings: appearance.wrappedValue, size: frameSize)
                 try Task.checkCancellation()
-                let wasReady = sourceReady
                 preview = NSImage(cgImage: image, size: .zero)
                 readyAsset = asset
                 context.imageSourceReady = true
                 context.finishOpening()
-                if !wasReady, context.hostWindow?.isKeyWindow == true {
-                    ClipLoadingSpeech.post(ClipLoadingSpeech.announcement(
-                        String(localized: "Image Ready"), completed: true))
-                }
             } catch {
                 guard !Task.isCancelled else { return }
                 if sourceReady { report(error) }
