@@ -5,6 +5,7 @@ struct CuttingBoardLayout<Preview: View, Controls: View>: View {
     let heading: String?
     let compact: Bool
     var portraitPreview = false
+	var fitsStandaloneControls = false
     @ViewBuilder let preview: () -> Preview
     @ViewBuilder let controls: () -> Controls
     @AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
@@ -34,7 +35,7 @@ struct CuttingBoardLayout<Preview: View, Controls: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(minWidth: 640, minHeight: compact ? 280 : 480)
+        .frame(minWidth: 640, minHeight: fitsStandaloneControls ? nil : (compact ? 280 : 480))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .background(EditorTheme.workspace)
     }

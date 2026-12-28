@@ -1,6 +1,19 @@
 import AppKit
+import SwiftUI
 import AVFoundation
 @testable import Trimato
+
+@MainActor private final class CaptionMenuSelection: ObservableObject {
+	@Published var clip: StandaloneClipCommandContext?
+}
+
+private struct CaptionMenuHost: View {
+	@ObservedObject var selection: CaptionMenuSelection
+	var body: some View {
+		TimelineCaptionMenu(standalone: selection.clip, trackEditor: nil,
+			placementPlayer: nil, viewModel: nil, projectCommandController: nil)
+	}
+}
 
 // Pass a new scratch directory and the directory holding the Festive Folding fixtures.
 @main @MainActor struct ClipCaptionCheck {
@@ -8,8 +21,108 @@ import AVFoundation
 	static func span(_ start: Double, _ end: Double) -> CMTimeRange {
 		CMTimeRange(start: t(start).cmTime, end: t(end).cmTime)
 	}
+	static func checkBoard(_ player: VideoPlayerViewModel) async throws {
+		let context = StandaloneClipCommandContext(viewModel: player)
+		if #available(macOS 14.4, *) {
+			let selection = CaptionMenuSelection()
+			let menu = NSHostingMenu(rootView: CaptionMenuHost(selection: selection))
+			for standalone in [false, true, false, true] {
+				selection.clip = standalone ? context : nil
+				try await Task.sleep(for: .milliseconds(50))
+				menu.update()
+				guard let captions = menu.item(withTitle: "Captions")?.submenu else {
+					throw ExportProblem("Missing Captions submenu: \(menu.items)")
+				}
+				captions.update()
+				let labels = captions.items.map(\.title)
+				let expected = standalone ? ["Import Captions…", "Remove Captions", "Export Captions…"]
+					: ["New Caption…", "Finalize Captions", "Export Captions…"]
+				guard labels == expected else { throw ExportProblem("Wrong caption commands: \(labels)") }
+				if standalone {
+					guard captions.items[0].isEnabled else { throw ExportProblem("Import Captions disabled") }
+					captions.performActionForItem(at: 0)
+					guard player.captions.choosing else { throw ExportProblem("Import did not reach the clip") }
+					player.captions.choosing = false
+				}
+			}
+		}
+		let effects = StandaloneClipEffects(asset: try await player.standaloneSourceRecord(), model: player)
+		let title = ClipEditorMediaKind.name(hasVideo: player.hasVideo)
+		let content = StandaloneBoardContent(viewModel: player, commandContext: context, editorName: title,
+			preparing: false, needsRelink: false, effects: effects, effectsError: nil,
+			announceClipReady: {}, relink: {}, captureEdits: {}, prepareEffects: {})
+		let controller = NSHostingController(rootView: content.environment(\.accessibilityEnabled, true))
+		let window = NSWindow(contentViewController: controller)
+		window.isReleasedWhenClosed = false
+		defer { window.close() }
+		func read(_ obj: NSObject, _ key: String) -> Any? {
+			obj.responds(to: NSSelectorFromString(key)) ? obj.value(forKey: key) : nil
+		}
+		func tree(_ obj: NSObject) -> [NSObject] {
+			[obj] + ((read(obj, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(tree)
+		}
+		for (size, width) in [(InterfaceTextSize.standard, 900), (.largest, 900), (.largest, 700),
+			(.extraLarge, 900), (.large, 900), (.larger, 900), (.standard, 700), (.standard, 900)] {
+			UserDefaults.standard.setVolatileDomain([AppPreferenceKey.interfaceTextSize: size.rawValue,
+				AppPreferenceKey.timecodeFeedback: TimecodeFeedback.onDemand.rawValue], forName: UserDefaults.argumentDomain)
+			try await Task.sleep(for: .milliseconds(100))
+			window.setContentSize(NSSize(width: width, height: 600))
+			for _ in 0..<5 {
+				controller.view.layoutSubtreeIfNeeded()
+				controller.view.display()
+				try await Task.sleep(for: .milliseconds(40))
+			}
+			precondition(!window.isVisible && !window.isKeyWindow && !NSApp.isActive)
+			let items = tree(window)
+			let bounds = window.convertToScreen(window.contentLayoutRect)
+			guard bounds.height <= 700, bounds.width <= 900 else {
+				throw ExportProblem("Unexpected minimum board size at \(size): \(bounds.size)")
+			}
+			func index(_ label: String, _ role: String) throws -> Int {
+				let matches = items.indices.filter {
+					read(items[$0], "accessibilityLabel") as? String == label &&
+						read(items[$0], "accessibilityRole") as? String == role
+				}
+				guard matches.count == 1 else { throw ExportProblem("Expected one \(label), found \(matches.count)") }
+				return matches[0]
+			}
+			func frame(_ index: Int) throws -> NSRect {
+				guard let rect = (read(items[index], "accessibilityFrame") as? NSValue)?.rectValue,
+					!rect.isEmpty, bounds.insetBy(dx: -1, dy: -1).contains(rect) else {
+					throw ExportProblem("Outside \(bounds): \(String(describing: read(items[index], "accessibilityLabel")))")
+				}
+				return rect
+			}
+			let toolbar = try index("Clip Navigation", "AXToolbar")
+			let buttons = tree(items[toolbar]).dropFirst().compactMap { read($0, "accessibilityLabel") as? String }
+			guard buttons == ["Go to start", "Previous timeline point", "Next timeline point", "Go to end"]
+				else { throw ExportProblem("Navigation buttons: \(buttons)") }
+			let heading = try index(title, "AXHeading")
+			let slider = try index("Clip playhead", "AXSlider")
+			let playback = try index("Playback", "AXGroup")
+			let markers = try index("Markers", "AXGroup")
+			let effects = try index("Clip Effects", "AXHeading")
+			let add = try index("Add Effect…", "AXButton")
+			let export = try index("Export Clip…", "AXButton")
+			let create = try index("Create Project from Clip", "AXButton")
+			let waveform = try index("Export Waveform Image…", "AXButton")
+			let order = [heading, slider, playback, markers, effects, add, export, waveform, create]
+			let frames = try order.map(frame)
+			guard order == order.sorted(), frames.indices.allSatisfy({ i in
+				frames.prefix(i).allSatisfy { !$0.intersects(frames[i]) }
+			}) else { throw ExportProblem("Order or overlap: \(order) \(frames)") }
+			if player.hasVideo {
+				let image = try frame(index("Video frame", "AXImage"))
+				guard image.height >= 96, image.minY >= frames[1].maxY, image.maxY <= frames[0].minY
+					else { throw ExportProblem("Video preview layout: \(image)") }
+			}
+			print("PASS", title, size, bounds.size, "toolbar, order and bounds")
+		}
+	}
+
 	static func main() async throws {
 		NSApplication.shared.setActivationPolicy(.prohibited)
+		NSApplication.shared.finishLaunching()
 		setbuf(stdout, nil)
 		let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 		let assets = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -122,13 +235,14 @@ import AVFoundation
 		for audioOnly in [true,false] {
 			let input = root.appendingPathComponent(audioOnly ? "Sound.wav" : "Picture.mov")
 			let args = audioOnly ? ["sine=frequency=440:duration=3","-c:a","pcm_s16le"] :
-				["testsrc2=size=320x180:rate=30:duration=3","-c:v","prores_ks","-an"]
+				["testsrc2=size=320x180:rate=30:duration=3","-f","lavfi","-i","sine=frequency=440:duration=3",
+				 "-c:v","prores_ks","-c:a","pcm_s16le"]
 			_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-f","lavfi","-i"] + args + [input.path])
 			var spoken = [String]()
 			let player = VideoPlayerViewModel(announcementHandler: { spoken.append($0) })
 			player.player.isMuted = true
 			player.scopeKeyboardCommands { true }
-			player.load(url: input)
+			player.load(url: input, initialStandaloneMix: audioOnly ? .neutral : nil)
 			for _ in 0..<2000 where player.isLoadingMedia { try await Task.sleep(for: .milliseconds(5)) }
 			guard player.hasMedia else { throw ExportProblem("Could not load the clip") }
 			await player.captions.load(guide)
@@ -169,6 +283,7 @@ import AVFoundation
 				precondition(saved.first?.start == .zero && saved.last?.end == t(1.5))
 				print("PASS M4A and WebVTT marked range")
 			}
+			try await checkBoard(player)
 			player.closeMedia()
 			precondition(player.visibleCaptions.isEmpty)
 			print("PASS clip loading, Command+Right and Command+Left announcement requests, closing",input.lastPathComponent)

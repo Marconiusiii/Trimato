@@ -243,6 +243,84 @@ private struct StandaloneEffectControls: View {
     }
 }
 
+struct StandaloneBoardContent: View {
+	@ObservedObject var viewModel: VideoPlayerViewModel
+	@ObservedObject var commandContext: StandaloneClipCommandContext
+	let editorName: String
+	let preparing: Bool
+	let needsRelink: Bool
+	let effects: StandaloneClipEffects?
+	let effectsError: String?
+	let announceClipReady: () -> Void
+	let relink: () -> Void
+	let captureEdits: () -> Void
+	let prepareEffects: () async -> Void
+	@AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
+
+	var body: some View {
+		VStack(spacing: 0) {
+			ContentView(
+				viewModel: viewModel,
+				editorHeading: editorName,
+				isPreparingSource: preparing,
+				entryCompleted: announceClipReady
+			)
+
+			footer.fixedSize(horizontal: false, vertical: true)
+		}
+		.focusedSceneObject(viewModel)
+		.focusedSceneObject(commandContext)
+		.frame(minWidth: ContentView.standaloneWidth(viewModel, textSize: textSize), idealHeight: 600)
+	}
+
+	private var footer: some View {
+		VStack(spacing: 0) {
+			Divider()
+			if needsRelink {
+				Text("Locate the original media to continue editing this clip.")
+				Button("Relink Media…", action: relink)
+			}
+			if let effects {
+				StandaloneEffectControls(effects: effects, model: viewModel, edited: captureEdits)
+					.padding(.horizontal, 20)
+					.disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
+			} else if let effectsError {
+				Text(effectsError)
+				Button("Retry Clip Effects") { Task { await prepareEffects() } }
+			}
+
+			if let mix = viewModel.standaloneMix {
+				DisclosureGroup("Mixer") {
+					StandaloneClipMixerControls(mix: mix) { value in
+						viewModel.setStandaloneMix(value, undoManager: commandContext.saveCoordinator?.attachedWindow?.undoManager)
+					}
+					.padding(.top, 8)
+				}
+				.padding(.horizontal, 20)
+				.disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
+			}
+
+			ClipExportControlsView(viewModel: viewModel)
+				.padding(.horizontal, 20)
+				.padding(.top, 12)
+
+			HStack {
+				Spacer()
+				Button("Create Project from Clip") {
+					commandContext.createProject()
+				}
+				.buttonStyle(.bordered)
+				.disabled(!commandContext.canCreateProject)
+				ContextualHelpButton(topic: .clipEditor)
+			}
+			.padding(.horizontal, 20)
+			.padding(.vertical, 12)
+			.background(EditorTheme.controlSurface)
+		}
+	}
+
+}
+
 struct StandaloneClipEditorView: View {
     let document: ProjectDocument
     @StateObject private var saves: ProjectWindowSaveCoordinator
@@ -273,58 +351,12 @@ struct StandaloneClipEditorView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ContentView(
-                viewModel: viewModel,
-                editorHeading: editorName,
-                isPreparingSource: loadingPresentation.isPresented,
-                entryCompleted: announceClipReady
-            )
-
-            Divider()
-            if needsRelink {
-                Text("Locate the original media to continue editing this clip.")
-                Button("Relink Media…", action: relink)
-            }
-            if let effects {
-                StandaloneEffectControls(effects: effects, model: viewModel, edited: captureEdits)
-                    .padding(.horizontal, 20)
-                    .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
-            } else if let effectsError {
-                Text(effectsError)
-                Button("Retry Clip Effects") { Task { await prepareEffects() } }
-            }
-
-            if let mix = viewModel.standaloneMix {
-                DisclosureGroup("Mixer") {
-                    StandaloneClipMixerControls(mix: mix) { value in
-                        viewModel.setStandaloneMix(value, undoManager: saves.attachedWindow?.undoManager)
-                    }
-                    .padding(.top, 8)
-                }
-                .padding(.horizontal, 20)
-                .disabled(viewModel.isExporting || viewModel.isPresentingExportPanel || commandContext.isCreatingProject)
-            }
-
-            ClipExportControlsView(viewModel: viewModel)
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-
-            HStack {
-                Spacer()
-                Button("Create Project from Clip") {
-                    commandContext.createProject()
-                }
-                .buttonStyle(.bordered)
-                .disabled(!commandContext.canCreateProject)
-                ContextualHelpButton(topic: .clipEditor)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(EditorTheme.controlSurface)
-        }
-        .background(ProjectWindowSaveBridge(saveCoordinator: saves))
-        .onCommand(#selector(NSDocument.save(_:))) { commandContext.save() }
+		StandaloneBoardContent(viewModel: viewModel, commandContext: commandContext,
+			editorName: editorName, preparing: loadingPresentation.isPresented, needsRelink: needsRelink,
+			effects: effects, effectsError: effectsError, announceClipReady: announceClipReady,
+			relink: relink, captureEdits: captureEdits, prepareEffects: prepareEffects)
+		.background(ProjectWindowSaveBridge(saveCoordinator: saves))
+		.onCommand(#selector(NSDocument.save(_:))) { commandContext.save() }
         .onCommand(#selector(NSDocument.saveAs(_:))) { commandContext.save(as: true) }
         .sheet(isPresented: $saves.isConfirmingClose, onDismiss: saves.closeConfirmationDismissed) {
             ClipCloseConfirmation(saves: saves)
@@ -359,13 +391,10 @@ struct StandaloneClipEditorView: View {
             creationTask?.cancel()
             resourceAccess?.end()
         }
-        .focusedObject(viewModel)
-        .focusedObject(commandContext)
         .onExitCommand {
             commandContext.close()
         }
         .navigationTitle("\(saves.projectURL?.deletingPathExtension().lastPathComponent ?? document.project.name) (\(editorName))")
-        .frame(minWidth: 700, minHeight: 600)
         .onAppear {
             commandContext.saveCoordinator = saves
             commandContext.captureEdits = captureEdits

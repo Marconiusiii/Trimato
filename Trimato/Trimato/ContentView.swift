@@ -47,7 +47,7 @@ struct ContentView: View {
 
     var body: some View {
         CuttingBoardLayout(heading: editorHeading, compact: compact,
-                           portraitPreview: portraitPreview && viewModel.hasVideo) {
+                           portraitPreview: portraitPreview && viewModel.hasVideo, fitsStandaloneControls: !compact) {
             videoArea
         } controls: {
             controlsArea
@@ -140,7 +140,7 @@ struct ContentView: View {
 				accessibleFrame: true,
 				frameDescription: viewModel.accessibilityTimecodeLabel,
 				frameIdentifier: "trimato.cutting-board.frame",
-				minimumHeight: portraitPreview ? 180 : compact ? 96 : 160,
+				minimumHeight: portraitPreview ? 180 : 96,
 				focus: $videoPreviewFocus,
 				focusTarget: .videoFrame
 			) {
@@ -172,7 +172,7 @@ struct ContentView: View {
 				}
 			}
 		}
-		.frame(minWidth: 640, minHeight: compactAudio ? 64 : compact ? 120 : 240,
+		.frame(minWidth: 640, minHeight: compactAudio ? 64 : compact ? 120 : 96,
 		       maxHeight: compactAudio ? 88 : compact ? 240 : .infinity)
 		.overlay(alignment: .bottom) {
 			Rectangle()
@@ -184,7 +184,38 @@ struct ContentView: View {
 
     // MARK: - Controls
 
-    private var controlsArea: some View {
+	@AppStorage(AppPreferenceKey.interfaceTextSize) private var textSize = InterfaceTextSize.standard
+
+	private var playbackAndTrim: some View {
+		VStack(spacing: 10) {
+			playbackControls
+			Button { showingSilenceTrim = true } label: { Text("Trim Silences…").editorFont(.body) }
+				.disabled(!viewModel.canTrimSilences)
+		}
+	}
+
+	private static func playbackWidth(_ textSize: InterfaceTextSize) -> CGFloat {
+		max(316, EditorControlLayout.playbackWidth(textSize: textSize))
+	}
+
+	static func standaloneWidth(_ player: VideoPlayerViewModel, textSize: InterfaceTextSize) -> CGFloat {
+		let markers = EditorControlLayout.markerRowWidth(inValue: player.inMarkerDisplay,
+			outValue: player.outMarkerDisplay, textSize: textSize)
+		return max(700, 40 + playbackWidth(textSize) + EditorTheme.sectionSpacing + markers)
+	}
+
+	@ViewBuilder private var details: some View {
+		if compact {
+			playbackAndTrim
+		} else {
+			HStack(alignment: .top, spacing: EditorTheme.sectionSpacing) {
+				playbackAndTrim.frame(width: Self.playbackWidth(textSize))
+				ClipMarkerControlsView(viewModel: viewModel)
+			}
+		}
+	}
+
+	private var controlsArea: some View {
         VStack(spacing: 10) {
             ClipLivePlayhead(clock: viewModel.playbackClock, duration: viewModel.duration,
                 step: viewModel.playbackFractionStep,
@@ -198,10 +229,7 @@ struct ContentView: View {
             .tint(EditorTheme.playhead)
 
             clipTimecode
-            playbackControls
-            Button { showingSilenceTrim = true } label: { Text("Trim Silences…").editorFont(.body) }
-                .disabled(!viewModel.canTrimSilences)
-            if !compact { ClipMarkerControlsView(viewModel: viewModel) }
+			details
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
@@ -254,31 +282,38 @@ struct ClipExportControlsView: View {
     var leadingAligned = false
 
     var body: some View {
-        VStack(alignment: leadingAligned ? .leading : .center, spacing: 6) {
-            Button {
-                viewModel.exportTrimmedClip()
-            } label: {
-                Text("Export Clip\u{2026}").editorFont(.body)
-            }
-            .buttonStyle(.borderedProminent)
-            .editorPrimaryAction()
-            .disabled(!viewModel.canExport)
+		let actions = leadingAligned ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+			: AnyLayout(HStackLayout(spacing: EditorTheme.actionSpacing))
+		return VStack(alignment: leadingAligned ? .leading : .center, spacing: 6) {
+			actions {
+				exportButtons
+			}
+			if !viewModel.isExporting, let exportStatus = viewModel.exportStatus {
+				Text(exportStatus)
+					.editorFont(.caption1)
+					.foregroundStyle(EditorTheme.secondaryText)
+			}
+		}
+		.frame(maxWidth: .infinity, alignment: leadingAligned ? .leading : .center)
+	}
 
-            if viewModel.showsWaveformExport {
-                Button(action: viewModel.exportWaveformImage) {
-                    Text("Export Waveform Image\u{2026}").editorFont(.body)
-                }
-                    .disabled(!viewModel.canExportWaveform)
-            }
+	@ViewBuilder private var exportButtons: some View {
+		Button {
+			viewModel.exportTrimmedClip()
+		} label: {
+			Text("Export Clip\u{2026}").editorFont(.body)
+		}
+		.buttonStyle(.borderedProminent)
+		.editorPrimaryAction()
+		.disabled(!viewModel.canExport)
 
-            if !viewModel.isExporting, let exportStatus = viewModel.exportStatus {
-                Text(exportStatus)
-                    .editorFont(.caption1)
-                    .foregroundStyle(EditorTheme.secondaryText)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: leadingAligned ? .leading : .center)
-    }
+		if viewModel.showsWaveformExport {
+			Button(action: viewModel.exportWaveformImage) {
+				Text("Export Waveform Image\u{2026}").editorFont(.body)
+			}
+			.disabled(!viewModel.canExportWaveform)
+		}
+	}
 }
 
 struct ClipMarkerControlsView: View {
@@ -365,14 +400,30 @@ final class ClipEditorEntryFocus: ObservableObject {
             $0.willEnter = nil
             $0.completed = nil
         }
-        observe(NSWindow.didBecomeKeyNotification, object: window) { $0.schedule() }
+		observe(NSWindow.didBecomeKeyNotification, object: window) {
+			$0.labelNavigationToolbar()
+			$0.schedule()
+		}
+		Task { @MainActor [weak self] in self?.labelNavigationToolbar() }
         observe(NSWindow.willBeginSheetNotification, object: window) { $0.cancelDelivery() }
         observe(NSWindow.didEndSheetNotification, object: window) { $0.schedule() }
         observe(NSApplication.didBecomeActiveNotification, object: nil) { $0.schedule() }
         schedule()
     }
 
-    private func observe(_ name: Notification.Name, object: AnyObject?,
+	private func labelNavigationToolbar() {
+		guard let window, window.toolbar != nil, let frame = window.contentView?.superview else { return }
+		func toolbar(in view: NSView) -> NSView? {
+			if view.accessibilityRole() == .toolbar { return view }
+			for child in view.subviews {
+				if let found = toolbar(in: child) { return found }
+			}
+			return nil
+		}
+		toolbar(in: frame)?.setAccessibilityLabel("Clip Navigation")
+	}
+
+	private func observe(_ name: Notification.Name, object: AnyObject?,
                          action: @escaping @MainActor (ClipEditorEntryFocus) -> Void) {
         observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
             [weak self] _ in
