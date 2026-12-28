@@ -84,13 +84,37 @@ final class StandaloneClipCommandContext: ObservableObject {
 			}
 		}
 
-		var outcome: OperationProgressOutcome {
-			switch self {
-			case .failed: .failed
-			case .cancelled: .cancelled
-			default: .completed
-			}
-		}
+	}
+
+	let windowID = UUID()
+	@Published var progressRequested = false
+	var cancelCreation: (() -> Void)?
+	private weak var destination: ProjectDocument?
+	private var originalBoard: CuttingBoardFile?
+	private var captionRevision: UUID?
+
+	static func editor(for id: UUID) -> StandaloneClipCommandContext? {
+		openContexts.allObjects.first { $0.windowID == id }
+	}
+
+	func beginTransfer(from board: CuttingBoardFile?) {
+		originalBoard = board
+		captionRevision = viewModel?.captions.revision
+		destination = nil
+	}
+
+	func transfer(to project: ProjectDocument) {
+		destination = project
+	}
+
+	static func workspacePrepared(_ project: ProjectDocument, succeeded: Bool) {
+		guard let source = openContexts.allObjects.first(where: { $0.destination === project }) else { return }
+		source.destination = nil
+		guard succeeded, let board = source.originalBoard, let model = source.viewModel,
+			!source.isCreatingProject, !model.isApplyingEdit, !model.isExporting,
+			!model.captions.reading, model.captions.revision == source.captionRevision else { return }
+		source.captureEdits?()
+		source.saveCoordinator?.closeTransferredBoard(matching: board)
 	}
 
 	@Published private(set) var creation = Creation.idle
@@ -178,17 +202,47 @@ final class StandaloneClipCommandContext: ObservableObject {
 }
 
 struct ClipProjectProgress: ViewModifier {
+	@Environment(\.openWindow) private var openWindow
 	@ObservedObject var context: StandaloneClipCommandContext
 	let cancel: () -> Void
 	let present: (TrimatoProject) -> Void
 
 	func body(content: Content) -> some View {
-		let state = context.creation
-		let building = context.isCreatingProject && !state.requestsDismissal
-		return content.operationProgress(building ? OperationProgress(
-			title: "Creating Project", cancel: cancel, presentsFailureMessage: true
-		) : nil, outcome: state.outcome, completionRequested: state.requestsDismissal) {
-			if let project = context.takeCreatedProject() { present(project) }
+		content
+			.onChange(of: context.isCreatingProject && !context.creation.requestsDismissal) { _, building in
+				guard building else { return }
+				context.cancelCreation = cancel
+				context.progressRequested = true
+				openWindow(id: ClipProjectWindow.sceneID, value: context.windowID)
+			}
+			.onChange(of: context.creation.requestsDismissal && !context.progressRequested, initial: true) { _, finished in
+				guard finished else { return }
+				if let project = context.takeCreatedProject() { present(project) }
+			}
+	}
+}
+
+struct ClipProjectWindow: View {
+	static let sceneID = "creating-clip-project"
+	@Environment(\.dismiss) private var dismiss
+	@ObservedObject var context: StandaloneClipCommandContext
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 16) {
+			ProgressView("Creating Project").progressViewStyle(.linear)
+			Button("Cancel") { context.cancelCreation?() }
+				.keyboardShortcut(.cancelAction)
+				.disabled(context.creation.requestsDismissal)
+		}
+		.padding(24)
+		.frame(minWidth: 360)
+		.onChange(of: context.creation.requestsDismissal, initial: true) { _, finished in
+			if finished { dismiss() }
+		}
+		.onDisappear {
+			if !context.creation.requestsDismissal { context.cancelCreation?() }
+			context.cancelCreation = nil
+			context.progressRequested = false
 		}
 	}
 }
@@ -499,7 +553,7 @@ struct StandaloneClipEditorView: View {
         guard let window = saves.attachedWindow else { return }
         let panel = NSOpenPanel()
         panel.title = "Relink Clip Media"
-        MediaSelection.configure(panel)
+        ClipOpenFilter.media.configure(panel)
         panel.beginSheetModal(for: window) { response in
             if response == .OK, let url = panel.url { loadClip(source: url) }
         }
@@ -531,8 +585,10 @@ struct StandaloneClipEditorView: View {
         }
     }
 
-    private func createProject() {
-        let filters = effects?.context.filters ?? []
+	private func createProject() {
+		captureEdits()
+		commandContext.beginTransfer(from: document.project.cuttingBoard)
+		let filters = effects?.context.filters ?? []
         creationTask = Task { @MainActor in
             do {
                 let project = try await viewModel.makeProjectFromCurrentClip(filters: filters)
@@ -560,10 +616,9 @@ struct StandaloneClipEditorView: View {
 	private func finishProjectPresentation(_ project: TrimatoProject) {
         SingleProjectCoordinator.prepareForReplacement { allowed in
             guard allowed else { return }
-            newDocument { ProjectDocument(project: project, isExplicitlySaved: false) }
-            // The new timeline project contains the requested placement. Keep the
-            // full Cutting Board edit available until its normal close review finishes.
-            commandContext.close()
+			let destination = ProjectDocument(project: project, isExplicitlySaved: false)
+			commandContext.transfer(to: destination)
+			newDocument { destination }
         }
     }
 

@@ -298,8 +298,9 @@ struct EditorWorkspaceView: View {
 
     private func finishInitialPreparationIfPossible() {
         guard canFinishInitialPreparation, projectWindowSaveCoordinator.acceptsWorkspaceCommands else { return }
-        hasHandledInitialPreparation = true
-        if projectPlayer.errorMessage != nil { projectPlayer.showPreviewFailure() }
+		hasHandledInitialPreparation = true
+		StandaloneClipCommandContext.workspacePrepared(controller.document, succeeded: projectPlayer.errorMessage == nil)
+		if projectPlayer.errorMessage != nil { projectPlayer.showPreviewFailure() }
     }
 
     private var canFinishInitialPreparation: Bool {

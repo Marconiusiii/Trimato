@@ -289,6 +289,16 @@ struct TrimatoApp: App {
             }
         }
 
+		WindowGroup("Creating Project", id: ClipProjectWindow.sceneID, for: UUID.self) { $id in
+			if let id, let context = StandaloneClipCommandContext.editor(for: id), context.progressRequested {
+				ClipProjectWindow(context: context).editorAppearance()
+			} else {
+				Color.clear.task { if let id { dismissWindow(id: ClipProjectWindow.sceneID, value: id) } }
+			}
+		}
+		.windowResizability(.contentSize)
+		.commandsRemoved()
+
 		Window(FreezeFrameWindowSession.title, id: FreezeFrameWindowSession.sceneID) {
 			if let session = freezeFrameSession {
 				FreezeFrameDurationWindow(session: session)

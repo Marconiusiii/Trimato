@@ -48,6 +48,15 @@ nonisolated struct ClipCaptionMap: Sendable {
 @MainActor
 final class ClipCaptionSession: ObservableObject {
 	@Published var choosing = false
+	@Published private(set) var pendingImport: String?
+
+	func clearImportFeedback() { pendingImport = nil }
+
+	func deliverImport(ready: Bool, announce: (String) -> Void) {
+		guard ready, !reading, !choosing, let message = pendingImport else { return }
+		pendingImport = nil
+		announce(message)
+	}
 	@Published var failure: ApplicationMessageDescriptor?
 	@Published private(set) var reading = false
 	@Published private(set) var cues: [CaptionCue] = []
@@ -124,6 +133,7 @@ final class ClipCaptionSession: ObservableObject {
 	}
 
 	func remove() {
+		clearImportFeedback()
 		request = UUID()
 		reading = false
 		file = nil
@@ -134,6 +144,7 @@ final class ClipCaptionSession: ObservableObject {
 	}
 
 	func load(_ url: URL) async {
+		clearImportFeedback()
 		let id = UUID()
 		failure = nil
 		request = id
@@ -159,7 +170,7 @@ final class ClipCaptionSession: ObservableObject {
 			revision = UUID()
 			cues = projected
 			changed?(projected)
-			status(cues.count == 1 ? "1 caption imported" : "\(cues.count.formatted()) captions imported")
+			pendingImport = cues.count == 1 ? "1 caption imported" : "\(cues.count.formatted()) captions imported"
 		} catch {
 			guard id == request, !Task.isCancelled else { return }
 			failure = ApplicationMessageDescriptor(title: "Couldn’t Import Captions", message: error.localizedDescription)
@@ -224,15 +235,51 @@ struct ClipCaptionControls: View {
 
 struct ClipCaptionImporter: ViewModifier {
 	@ObservedObject var captions: ClipCaptionSession
+	let owner: () -> NSWindow?
+
 	func body(content: Content) -> some View {
-		content.fileImporter(isPresented: $captions.choosing, allowedContentTypes: [.subRipCaption, .webVTTCaption]) { result in
-			switch result {
-			case .success(let url): Task { await captions.load(url) }
-			case .failure(let error):
-				guard !((error as NSError).code == NSUserCancelledError) else { return }
-				captions.failure = .init(title: "Couldn’t Open Captions", message: error.localizedDescription)
+		content
+			.onChange(of: captions.choosing) { _, choosing in
+				guard choosing else { return }
+				captions.clearImportFeedback()
+				guard let window = owner(), window.attachedSheet == nil else {
+					captions.choosing = false
+					return
+				}
+				let panel = NSOpenPanel()
+				ClipOpenFilter.captions.configure(panel)
+				panel.beginSheetModal(for: window) { [weak window] response in
+					captions.choosing = false
+					guard response == .OK, let url = panel.url, let window, window.isVisible else { return }
+					guard ClipOpenFilter.captions.accepts(url) else {
+						captions.failure = .init(title: "Couldn’t Open Captions", message: "Choose an SRT or VTT file.")
+						return
+					}
+					Task { await captions.load(url) }
+				}
+			}
+			.onChange(of: captions.pendingImport) { _, message in
+				if message != nil { deliverWhenReady() }
+			}
+			.onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
+				.merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification),
+					NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))) { _ in
+				if captions.pendingImport != nil { deliverWhenReady() }
+			}
+			.onDisappear { captions.clearImportFeedback() }
+			.applicationMessage(captions.failure) { captions.failure = nil }
+	}
+
+	private func deliverWhenReady() {
+		Task { @MainActor in
+			await Task.yield()
+			guard let window = owner(), window.isVisible else { return }
+			captions.deliverImport(ready: NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil &&
+				NSApp.modalWindow == nil && !AudioCaptureSession.suppressesAnnouncements) { message in
+				NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+					.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue
+				])
 			}
 		}
-		.applicationMessage(captions.failure) { captions.failure = nil }
 	}
 }

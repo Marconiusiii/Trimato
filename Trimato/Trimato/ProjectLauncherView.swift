@@ -143,10 +143,10 @@ struct ProjectLauncherView: View {
         let panel = NSOpenPanel()
         panel.title = "Trim a Clip"
         panel.prompt = "Open"
-        MediaSelection.configure(panel)
+        ClipOpenFilter.media.configure(panel)
         panel.beginSheetModal(for: parentWindow) { response in
             guard response == .OK, let url = panel.url else { return }
-            guard MediaSelection.isSupportedMedia(url) else {
+            guard ClipOpenFilter.media.accepts(url) else {
                 presentedError = ProjectLauncherError(title: "Clip Could Not Be Opened", message: "Select a supported audio or video file.")
                 return
             }

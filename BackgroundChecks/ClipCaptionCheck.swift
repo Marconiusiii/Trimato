@@ -120,6 +120,95 @@ private struct CaptionMenuHost: View {
 		}
 	}
 
+	static func checkProgressWindow(_ model: VideoPlayerViewModel) async throws {
+		let context = StandaloneClipCommandContext(viewModel: model)
+		context.configureCreateAction {}
+		context.createProject()
+		context.progressRequested = true
+		var cancelled = 0
+		context.cancelCreation = { cancelled += 1 }
+		let host = NSHostingController(rootView: ClipProjectWindow(context: context).environment(\.accessibilityEnabled, true))
+		let window = NSWindow(contentViewController: host)
+		window.title = "Creating Project"
+		window.isReleasedWhenClosed = false
+		defer { window.close() }
+		host.view.layoutSubtreeIfNeeded()
+		host.view.display()
+		try await Task.sleep(for: .milliseconds(80))
+		// Hidden NSWindows, including regular document windows, can return AXDialog.
+		// The hosted scene test checks the subrole with the actual window visible.
+		guard !window.isVisible, !NSApp.isActive, window.sheetParent == nil, NSApp.modalWindow == nil,
+			window.accessibilityRole() == .window, !(window is NSPanel), window.styleMask.contains(.titled) else {
+			throw ExportProblem("Unexpected progress window configuration")
+		}
+		func read(_ obj: NSObject, _ key: String) -> Any? {
+			obj.responds(to: NSSelectorFromString(key)) ? obj.value(forKey: key) : nil
+		}
+		func tree(_ obj: NSObject) -> [NSObject] {
+			[obj] + ((read(obj, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(tree)
+		}
+		let items = tree(host.view)
+		let roles = items.compactMap { read($0, "accessibilityRole") as? String }
+		guard roles.contains("AXProgressIndicator") || roles.contains("AXBusyIndicator"),
+			let button = items.first(where: { read($0, "accessibilityRole") as? String == "AXButton" &&
+				read($0, "accessibilityLabel") as? String == "Cancel" }) else {
+			throw ExportProblem("Missing progress or Cancel: \(roles)")
+		}
+		let press = NSSelectorFromString("accessibilityPerformPress")
+		guard button.responds(to: press) else { throw ExportProblem("Cancel cannot be pressed") }
+		typealias Action = @convention(c) (AnyObject, Selector) -> Bool
+		let action = unsafeBitCast(button.method(for: press), to: Action.self)
+		precondition(action(button, press))
+		try await Task.sleep(for: .milliseconds(40))
+		guard cancelled == 1 else { throw ExportProblem("Cancel did not reach the originating board") }
+		print("PASS hidden progress window, indicator, Cancel and no modal session")
+	}
+
+	static func checkTransfer(input: URL, model: VideoPlayerViewModel, project: TrimatoProject) throws {
+		let destination = ProjectDocument(project: project, isExplicitlySaved: false)
+		let duplicate = ProjectDocument(project: project, isExplicitlySaved: false)
+		let source = ProjectDocument(clip: ExternalMediaOpenRequest(url: input))
+		source.project.cuttingBoard?.inPoint = t(0.1)
+		let native = NSDocument()
+		let board = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+			styleMask: [.titled], backing: .buffered, defer: false)
+		board.isReleasedWhenClosed = false
+		native.addWindowController(NSWindowController(window: board))
+		let documents = NSDocumentController.shared
+		documents.addDocument(native)
+		defer { if documents.documents.contains(native) { native.close() } }
+		let saves = ProjectWindowSaveCoordinator(projectDocument: source)
+		saves.attach(to: board)
+		let context = StandaloneClipCommandContext(viewModel: model)
+		context.saveCoordinator = saves
+		func start() {
+			context.beginTransfer(from: source.project.cuttingBoard)
+			context.transfer(to: destination)
+		}
+		func verifyKept() {
+			precondition(documents.document(for: board) === native && !saves.isConfirmingClose && !board.isVisible)
+		}
+		start()
+		StandaloneClipCommandContext.workspacePrepared(duplicate, succeeded: true)
+		verifyKept()
+		StandaloneClipCommandContext.workspacePrepared(destination, succeeded: false)
+		verifyKept()
+		start()
+		source.project.cuttingBoard?.inPoint = t(0.2)
+		StandaloneClipCommandContext.workspacePrepared(destination, succeeded: true)
+		verifyKept()
+		native.fileURL = input.deletingLastPathComponent().appendingPathComponent("Saved.trimato")
+		start()
+		StandaloneClipCommandContext.workspacePrepared(destination, succeeded: true)
+		verifyKept()
+		native.fileURL = nil
+		start()
+		StandaloneClipCommandContext.workspacePrepared(destination, succeeded: true)
+		precondition(!documents.documents.contains(native) && !saves.isConfirmingClose)
+		precondition(destination.hasUnsavedChanges && destination.project == project)
+		print("PASS transfer closes only matching unchanged untitled board after workspace success")
+	}
+
 	static func checkCreation(input: URL, guide: URL, audio: Bool) async throws {
 		let model = VideoPlayerViewModel(announcementHandler: { _ in })
 		model.player.isMuted = true
@@ -132,19 +221,12 @@ private struct CaptionMenuHost: View {
 			initialStandaloneMix: audio ? .neutral : nil)
 		for _ in 0..<2000 where model.isLoadingMedia { try await Task.sleep(for: .milliseconds(5)) }
 		let task = Task { @MainActor in try await model.makeProjectFromCurrentClip() }
-		let progress = OperationProgressWindowSession(operation: OperationProgress(
-			title: "Creating Project", cancel: { task.cancel() }), postsAnnouncements: false)
-		progress.cancel()
+		task.cancel()
 		do {
 			_ = try await task.value
 			throw ExportProblem("Cancelled creation returned a project")
 		} catch is CancellationError {}
-		var dismissals = 0
-		progress.finish(outcome: .cancelled) { dismissals += 1 }
-		precondition(progress.isFinished && progress.outcome == .cancelled && dismissals == 0)
-		progress.completeDismissal()
-		progress.completeDismissal()
-		precondition(dismissals == 1)
+		try await checkProgressWindow(model)
 		let plain = try await model.makeProjectFromCurrentClip()
 		precondition(plain.captionTrack == nil)
 		await model.captions.load(guide)
@@ -160,6 +242,7 @@ private struct CaptionMenuHost: View {
 		precondition(cues.map(\.text) == ["Beginning","Second passage"])
 		precondition(cues.map(\.start) == [.zero,t(0.5)] && cues.map(\.end) == [t(0.5),t(1)])
 		precondition(reopened.tracks.flatMap(\.clips).contains { $0.filters == [effect] })
+		try checkTransfer(input: input, model: model, project: edited)
 		let context = StandaloneClipCommandContext(viewModel: model)
 		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
 			styleMask: [.titled], backing: .buffered, defer: false)
@@ -213,6 +296,15 @@ private struct CaptionMenuHost: View {
 			await captions.load(file)
 			guard captions.failure == nil else { throw ExportProblem(captions.failure!.message) }
 			precondition(captions.cues.count == input.count)
+			var requests = [String]()
+			captions.deliverImport(ready: false) { requests.append($0) }
+			precondition(requests.isEmpty)
+			for _ in 0..<2 { captions.deliverImport(ready: true) { requests.append($0) } }
+			precondition(requests == ["\(input.count.formatted()) captions imported"])
+			await captions.load(file)
+			captions.clearImportFeedback()
+			captions.deliverImport(ready: true) { requests.append($0) }
+			precondition(requests.count == 1)
 			captions.update(edited.sourceRanges)
 			let after = captions.cues
 			precondition(after[0].end == t(2) && after[1].start == t(2))
@@ -297,8 +389,13 @@ private struct CaptionMenuHost: View {
 			print("PASS track edits, restore, repeat, and coincident navigation points")
 			let invalid = root.appendingPathComponent("invalid." + format.fileExtension)
 			try Data("Invalid".utf8).write(to: invalid)
+			await captions.load(file)
+			let replacement = captions.cues
+			precondition(replacement.map(\.text) == after.map(\.text))
 			await captions.load(invalid)
-			precondition(captions.failure != nil && captions.cues == after)
+			captions.deliverImport(ready: true) { requests.append($0) }
+			precondition(requests.count == 1)
+			precondition(captions.failure != nil && captions.cues == replacement)
 			captions.remove()
 			precondition(!captions.hasFile && captions.cues.isEmpty)
 			let unchanged = try Data(contentsOf: file)

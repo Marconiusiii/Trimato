@@ -16,7 +16,9 @@ import UniformTypeIdentifiers
         for ext in extensions {
             let url = root.appendingPathComponent("Fixture.\(ext)")
             try Data().write(to: url)
-            check(MediaSelection.isSupportedMedia(url), "Media rejected: \(ext)")
+			check(ClipOpenFilter.media.accepts(url), "Trim a Clip rejected \(ext)")
+			check(!ClipOpenFilter.captions.accepts(url), "Caption picker allowed \(ext)")
+			check(MediaSelection.isSupportedMedia(url), "Media rejected: \(ext)")
             check(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: false) == .standaloneEditor, "Finder policy disagrees")
             let imported = try ProjectImportCoordinator.importableMediaURLs(in: url)
             check(imported == [url], "Import policy disagrees")
@@ -28,7 +30,16 @@ import UniformTypeIdentifiers
         for ext in ["srt", "vtt", "pdf", "txt", "png", "zip", "trimato"] {
             let url = root.appendingPathComponent("Other.\(ext)")
             try Data().write(to: url)
-            check(!MediaSelection.isSupportedMedia(url), "Unrelated file accepted: \(ext)")
+			check(!ClipOpenFilter.media.accepts(url), "Trim a Clip allowed \(ext)")
+			check(ClipOpenFilter.captions.accepts(url) == ["srt","vtt"].contains(ext), "Wrong caption filter: \(ext)")
+			if ["pdf","png"].contains(ext) {
+				check(MediaSelection.isSupportedMedia(url), "Project lost image support: \(ext)")
+				let images = try ProjectImportCoordinator.importableMediaURLs(in: url)
+				check(images == [url], "Project image not imported")
+				accepted.append(url)
+				continue
+			}
+			check(!MediaSelection.isSupportedMedia(url), "Unrelated file accepted: \(ext)")
             check(ExternalMediaOpenCoordinator.route(for: url, hasActiveProject: false) == .ignore, "Finder accepts unrelated file")
             let imported = try ProjectImportCoordinator.importableMediaURLs(in: url)
             check(imported.isEmpty, "Import accepts unrelated media")
@@ -79,6 +90,27 @@ import UniformTypeIdentifiers
             check(panel.allowedContentTypes.contains(.subRipCaption) == importing, "Caption picker mismatch")
             check(!panel.isVisible, "Panel was displayed")
         }
-        print("PASS: media/Finder/import agreement, eight extra formats, hidden extensions, file reference URLs, caption and recursive folder import, unrelated-file and project rejection, native unshown panel configuration")
+		let alias = root.appendingPathComponent("Movie alias")
+		try URL.writeBookmarkData(hidden.bookmarkData(options: .suitableForBookmarkFile), to: alias)
+		var upper = root.appendingPathComponent("Hidden.VTT")
+		try Data().write(to: upper)
+		try upper.setResourceValues(resources)
+		let link = root.appendingPathComponent("Subtitles")
+		try FileManager.default.createSymbolicLink(at: link, withDestinationURL: upper)
+		for filter in [ClipOpenFilter.media, ClipOpenFilter.captions] {
+			let panel = NSOpenPanel()
+			filter.configure(panel)
+			check(panel.delegate === filter && !panel.isVisible, "Missing filter")
+			check(!panel.canChooseDirectories && !panel.allowsMultipleSelection, "Wrong picker mode")
+			check(filter.panel(panel, shouldEnable: nested) && !filter.accepts(nested), "Folder navigation failed")
+			check(!filter.panel(panel, shouldEnable: package), "Project enabled")
+			for url in [hidden, reference, alias] {
+				check(filter.panel(panel, shouldEnable: url) == (filter === ClipOpenFilter.media), "Movie \(url)")
+			}
+			for url in [upper,link] {
+				check(filter.panel(panel, shouldEnable: url) == (filter === ClipOpenFilter.captions), "Caption \(url)")
+			}
+		}
+		print("PASS: media/Finder/import agreement, eight extra formats, hidden extensions, file reference URLs, caption and recursive folder import, unrelated-file and project rejection, native unshown panel configuration")
     }
 }

@@ -302,7 +302,17 @@ final class ProjectWindowSaveCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private func finishClosing() {
+	func closeTransferredBoard(matching original: CuttingBoardFile) {
+		guard projectDocument.project.cuttingBoard == original, let nativeDocument,
+			nativeDocument.fileURL == nil || !hasUnsavedChanges,
+			!isApplicationTerminating, !isResolvingClose, !isFinishingProjectWindowClose,
+			pendingSaveCompletion == nil, pendingCloseCompletion == nil, savingSnapshot == nil,
+			let window, window.attachedSheet == nil,
+			NSDocumentController.shared.document(for: window) === nativeDocument else { return }
+		finishClosing()
+	}
+
+	private func finishClosing() {
         guard let nativeDocument else { completeClose(false); return }
         nativeDocument.updateChangeCount(.changeCleared)
         nativeDocument.close()

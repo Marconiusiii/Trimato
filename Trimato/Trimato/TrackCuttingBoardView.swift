@@ -189,7 +189,7 @@ struct TrackCuttingBoardView: View {
         .scrollBounceBehavior(.basedOnSize)
         .frame(minWidth: 680, idealWidth: 760, minHeight: 660, idealHeight: 840)
         .focusedObject(player)
-		.modifier(ClipCaptionImporter(captions: session.captions))
+		.modifier(ClipCaptionImporter(captions: session.captions, owner: { entryFocus.window }))
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
         }

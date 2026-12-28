@@ -298,6 +298,10 @@ struct FilterPresentationTests {
 			context.createProject()
 			for _ in 0..<200 where !progressVisible() { try await Task.sleep(for: .milliseconds(10)) }
 			try #require(progressVisible())
+			let progress = try #require(NSApp.windows.first { $0.title == "Creating Project" && $0.isVisible })
+			#expect(progress.sheetParent == nil)
+			#expect(NSApp.modalWindow == nil)
+			#expect(progress.accessibilitySubrole() == .standardWindow)
 			context.finishCreatingProject(result)
 			for _ in 0..<300 where context.isCreatingProject { try await Task.sleep(for: .milliseconds(10)) }
 			try #require(!progressVisible() && !context.isCreatingProject)

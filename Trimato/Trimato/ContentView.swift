@@ -100,7 +100,7 @@ struct ContentView: View {
             TrimSilencesView(viewModel: viewModel, undoManager: entryFocus.window?.undoManager ?? undoManager,
                              applied: applied)
         })
-        .modifier(ClipCaptionImporter(captions: viewModel.captions))
+        .modifier(ClipCaptionImporter(captions: viewModel.captions, owner: { entryFocus.window }))
 		.sheet(item: $viewModel.editPointInput) { input in
             ClipEditPointView(input: input) { timeline in
                 try await viewModel.applyEditPoint(input, timeline: timeline, undoManager: undoManager)
