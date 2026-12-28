@@ -43,6 +43,62 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
         activeSession?.cancel()
     }
 
+	func review(_ report: CaptionImportReport, finished: @escaping () -> Void) {
+		guard let controller, !report.rows.isEmpty else { finished(); return }
+		controller.openToolPane(.caption, replacingCurrent: true) { [weak self] in
+			self?.review(report, at: 0, finished: finished)
+		}
+	}
+
+	private func review(_ report: CaptionImportReport, at index: Int, finished: @escaping () -> Void) {
+		guard let controller else { return }
+		controller.stopCaptionPlayback()
+		let row = report.rows[index]
+		let issue = row.issue
+		let session = CaptionEditorWindowSession(
+			cue: nil, range: ProjectTimeRange(start: .zero, duration: .zero),
+			review: row, remaining: report.rows.count - index,
+			playhead: { [weak controller] in controller?.timelinePlayhead ?? .zero },
+			limit: { [weak controller] in controller?.project.nonCaptionDuration ?? .zero },
+			save: { [weak controller] text, range in
+				try controller?.addReviewedCaption(CaptionCue(start: range.start, end: range.end, text: text,
+					identifier: issue.identifier, webVTTSettings: issue.settings))
+			},
+			play: { [weak controller] range in controller?.playCaptionRange(range) },
+			finished: { [weak self] in self?.finish() }
+		)
+		session.advanceReview = { [weak self, weak controller, weak session] in
+			guard let self, let session, self.activeSession === session else { return }
+			if index + 1 == report.rows.count {
+				session.cancel()
+			} else {
+				session.finishOnce()
+				self.review(report, at: index + 1, finished: finished)
+				controller?.requestToolFocus()
+			}
+		}
+		present(session, finished: finished)
+	}
+
+	private func present(_ session: CaptionEditorWindowSession, finished: @escaping () -> Void) {
+		guard let controller else { return }
+		session.closeAction = { [weak self, weak controller, weak session] in
+			guard let self, let controller, let session, self.activeSession === session else { return }
+			session.finishOnce()
+			self.activeSession = nil
+			controller.captionHasPendingEdits = nil
+			controller.setCaptionEditorOpen(false)
+			if controller.toolPane == .caption { controller.toolPane = nil }
+			Task { @MainActor [weak controller] in
+				await Task.yield()
+				if let controller, controller.toolPane == nil { finished() }
+			}
+		}
+		activeSession = session
+		controller.captionHasPendingEdits = { [weak session] in session?.hasPendingQuitEdits == true }
+		controller.setCaptionEditorOpen(true)
+	}
+
     private func open(cue: CaptionCue?, range: ProjectTimeRange, origin: FocusOrigin) {
         guard let controller else { return }
         controller.openToolPane(.caption) { [weak self, weak controller] in
@@ -71,21 +127,9 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 				play: { [weak controller] edited in controller?.playCaptionRange(edited) },
                 finished: { [weak self] in self?.finish() }
             )
-            session.closeAction = { [weak self, weak controller, weak session] in
-                session?.finishOnce()
-                self?.activeSession = nil
-                controller?.captionHasPendingEdits = nil
-                controller?.setCaptionEditorOpen(false)
-                if controller?.toolPane == .caption { controller?.toolPane = nil }
-                Task { @MainActor [weak self, weak controller] in
-                    await Task.yield()
-                    guard controller?.toolPane == nil else { return }
-                    self?.restoreFocus(origin: origin)
-                }
-            }
-            self.activeSession = session
-            controller.captionHasPendingEdits = { [weak session] in session?.hasPendingQuitEdits == true }
-            controller.setCaptionEditorOpen(true)
+			self.present(session) { [weak self] in
+				self?.restoreFocus(origin: origin)
+			}
         }
     }
 
@@ -128,7 +172,10 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
 		}
 	}
 
-	private let original: ProjectTimeRange
+	private let initialStart: Boundary
+	private let initialEnd: Boundary
+	let reviewDetail: String?
+	var advanceReview: (() -> Void)?
 	private let playhead: () -> ProjectTime
 	private let limit: () -> ProjectTime
 	@Published var start: Boundary
@@ -146,21 +193,35 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
     init(
         cue: CaptionCue?,
         range: ProjectTimeRange,
+		review: CaptionImportReport.Row? = nil, remaining: Int = 0,
 		playhead: @escaping () -> ProjectTime = { .zero },
 		limit: @escaping () -> ProjectTime = { ProjectTime(seconds: 359_999_999) },
 		save: @escaping (String, ProjectTimeRange) throws -> Void,
 		play: @escaping (ProjectTimeRange) -> Void,
         finished: @escaping () -> Void
     ) {
-        title = cue == nil ? "New Caption" : "Edit Caption"
-        actionTitle = cue == nil ? "Add Caption" : "Update Caption"
-        text = cue?.text ?? ""
-        initialText = cue?.text ?? ""
-		original = range
+		if let review {
+			title = "Review Caption \(review.issue.number)"
+			reviewDetail = "\(review.file). \(review.issue.message) \(remaining == 1 ? "Last caption to review." : "\(remaining) captions left to review.")"
+		} else {
+			title = cue == nil ? "New Caption" : "Edit Caption"
+			reviewDetail = nil
+		}
+		actionTitle = cue == nil ? "Add Caption" : "Update Caption"
+		initialText = review?.issue.text ?? cue?.text ?? ""
+		text = initialText
 		self.playhead = playhead
 		self.limit = limit
-		start = Boundary(range.start)
-		end = Boundary(range.end)
+		func boundary(_ value: ProjectTime?, fallback: ProjectTime) -> Boundary {
+			guard review != nil else { return Boundary(fallback) }
+			var result = Boundary(value ?? .zero)
+			if value == nil { result.input = "" }
+			return result
+		}
+		initialStart = boundary(review?.issue.start, fallback: range.start)
+		initialEnd = boundary(review?.issue.end, fallback: range.end)
+		start = initialStart
+		end = initialEnd
         saveAction = save
         playAction = play
         finishedAction = finished
@@ -171,7 +232,10 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
     }
 
 	var hasPendingQuitEdits: Bool {
-		text != initialText || start.value != original.start || end.value != original.end
+		func changed(_ current: Boundary, _ initial: Boundary) -> Bool {
+			current.value != initial.value || (current.value == nil && current.input != initial.input)
+		}
+		return text != initialText || changed(start, initialStart) || changed(end, initialEnd)
 	}
 
 	func validatedRange() throws -> ProjectTimeRange {
@@ -211,7 +275,7 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
         guard canSave else { return }
         do {
 			try saveAction(text, validatedRange())
-            closeAction?()
+			(advanceReview ?? closeAction)?()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -239,6 +303,7 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
     func cancel() { closeAction?() }
 
     func finishOnce() {
+		advanceReview = nil
         closeAction = nil
         let action = finishedAction
         finishedAction = nil
@@ -258,8 +323,11 @@ struct CaptionEditorView: View {
     private var actions: some View {
         HStack {
             Spacer()
-            Button("Cancel", action: cancel)
+			Button(session.reviewDetail == nil ? "Cancel" : "Stop Reviewing", action: cancel)
                 .keyboardShortcut(.cancelAction)
+			if let advance = session.advanceReview {
+				Button("Skip Caption", action: advance)
+			}
             NativeDefaultButton(
                 title: session.actionTitle,
                 isEnabled: session.canSave,
@@ -288,6 +356,7 @@ struct CaptionEditorView: View {
                 .editorFont(.title2, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
 
+			if let detail = session.reviewDetail { Text(detail).editorFont(.body).fixedSize(horizontal: false, vertical: true) }
 			HStack {
 				LabeledContent("In Time") {
 					TextField("", text: $session.start.input).labelsHidden()

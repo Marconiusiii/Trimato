@@ -140,9 +140,6 @@ struct EditorWorkspaceView: View {
                     projectWindowSaveCoordinator.toolDraftDidClose()
                 }
             }
-			.sheet(item: $controller.captionImportReport, onDismiss: restoreImportFocus) { report in
-				CaptionImportResultsView(report: report)
-			}
             .sheet(item: $controller.editingMarker) { marker in
                 MarkerEditorSheet(marker: marker, save: controller.saveMarker, cancel: { controller.editingMarker = nil })
             }
@@ -320,15 +317,18 @@ struct EditorWorkspaceView: View {
         return operation
     }
 
-    private func restoreImportFocus() {
+	private func restoreImportFocus() {
+		let finish: () -> Void = { [weak controller, request = $initialImportFocusRequest] in
+			guard let controller, !controller.finishProjectSourceImportFocus() else { return }
+			request.wrappedValue += 1
+		}
 		if let report = controller.pendingCaptionImport {
 			controller.pendingCaptionImport = nil
-			controller.captionImportReport = report
-			return
+			captionEditorWindows.review(report, finished: finish)
+		} else {
+			finish()
 		}
-        guard !controller.finishProjectSourceImportFocus() else { return }
-        initialImportFocusRequest += 1
-    }
+	}
 
     private var editor: some View {
         HSplitView {
@@ -400,6 +400,7 @@ struct EditorWorkspaceView: View {
             if let session = captionEditorWindows.activeSession {
                 CaptionEditorView(session: session, focusRevision: controller.toolFocusRevision,
                     cancel: controller.requestCloseToolPane)
+					.id(session.id)
             }
         case .describer, .voicer:
             if let session = controller.recordingSession {

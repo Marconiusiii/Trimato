@@ -141,33 +141,6 @@ extension CaptionImportCheck {
 		print("Uncut Cutting Board navigation points", points.map { $0.time.seconds })
 	}
 
-	static func inspectResults(_ report: CaptionImportReport) async throws {
-		let host = NSHostingView(rootView: CaptionImportResultsView(report: report)
-			.environment(\.accessibilityEnabled, true))
-		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 480),
-			styleMask: [.titled], backing: .buffered, defer: false)
-		window.isReleasedWhenClosed = false
-		window.contentView = host
-		defer { window.close() }
-		host.layoutSubtreeIfNeeded()
-		try await Task.sleep(for: .milliseconds(250))
-		func read(_ node: NSObject, _ key: String) -> Any? {
-			node.responds(to: NSSelectorFromString(key)) ? node.value(forKey: key) : nil
-		}
-		func descendants(_ node: NSObject) -> [NSObject] {
-			[node] + ((read(node, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(descendants)
-		}
-		let nodes = descendants(host)
-		let table = nodes.first { ["AXOutline", "AXTable"].contains(read($0, "accessibilityRole") as? String ?? "") }
-		let values = nodes.compactMap { read($0, "accessibilityValue") as? String }
-		guard let table, values.contains(report.summary),
-			(read(table, "accessibilityRows") as? [NSObject])?.count == report.rows.count else {
-			throw ExportProblem("Missing import results or row count.")
-		}
-		precondition(!window.isVisible && !NSApp.isActive)
-		print("PASS native import summary, table and row count")
-	}
-
 	static func inspect(_ session: CaptionEditorWindowSession) async throws {
 		let host = NSHostingView(rootView: CaptionEditorView(session: session, focusRevision: 0, cancel: {})
 			.environment(\.accessibilityEnabled, true))
@@ -183,6 +156,15 @@ extension CaptionImportCheck {
 		}
 		func nodes(_ item: NSObject) -> [NSObject] {
 			[item] + ((attribute(item, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(nodes)
+		}
+		if session.reviewDetail != nil {
+			let buttons = nodes(host).filter { (attribute($0, "accessibilityRole") as? String) == "AXButton" }
+			let titles = Set(buttons.flatMap { node in
+				["accessibilityTitle", "accessibilityLabel", "accessibilityDescription"].compactMap { attribute(node, $0) as? String }
+			})
+			guard titles.isSuperset(of: ["Skip Caption", "Stop Reviewing", "Add Caption"]) else {
+				throw ExportProblem("Missing review buttons. Found \(titles)")
+			}
 		}
 		var fields = Set<String>()
 		for node in nodes(host) {

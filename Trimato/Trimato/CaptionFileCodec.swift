@@ -4,7 +4,10 @@ nonisolated enum CaptionFileCodec {
 	struct Issue: Identifiable, Sendable {
 		let id = UUID()
 		let number: Int
-		let time: String
+		let start: ProjectTime?
+		let end: ProjectTime?
+		let identifier: String?
+		let settings: String?
 		let message: String
 		let text: String
 	}
@@ -36,13 +39,11 @@ nonisolated enum CaptionFileCodec {
 		var result = Import()
 		var number = 0
 		var pending: [(number: Int, cue: CaptionCue)] = []
-		func report(_ index: Int, _ cue: CaptionCue, _ message: String) {
-			result.issues.append(Issue(number: index, time: timestamp(cue.start, separator: "."),
-				message: message, text: cue.text))
-		}
 		func flushPending() {
 			for item in pending {
-				report(item.number, item.cue, "Skipped. Set an end time after the start time in the caption file.")
+				result.issues.append(Issue(number: item.number, start: item.cue.start, end: item.cue.end,
+					identifier: item.cue.identifier, settings: item.cue.webVTTSettings,
+					message: "Set Out after In.", text: item.cue.text))
 			}
 			pending.removeAll()
 		}
@@ -54,7 +55,8 @@ nonisolated enum CaptionFileCodec {
 			number += 1
 			let index = first.contains("-->") ? 0 : 1
 			let timing = lines.indices.contains(index) ? lines[index] : ""
-			let text = visibleCaptionText(lines.dropFirst(index + 1).joined(separator: "\n"))
+			let hasTiming = timing.contains("-->")
+			let text = visibleCaptionText(lines.dropFirst(hasTiming ? index + 1 : (first.allSatisfy(\.isNumber) ? 1 : 0)).joined(separator: "\n"))
 				.trimmingCharacters(in: .whitespacesAndNewlines)
 			do {
 				guard timing.contains("-->") else { throw CaptionFileError.invalidCue("Add a timing line.") }
@@ -73,7 +75,6 @@ nonisolated enum CaptionFileCodec {
 				if cue.start == cue.end && !text.isEmpty {
 					if let previous = result.cues.last, previous.end == cue.start {
 						result.cues[result.cues.count - 1].text += " " + text
-						report(number, cue, "No duration. Text joined to the previous caption.")
 					} else {
 						pending.append((number, cue))
 					}
@@ -84,7 +85,6 @@ nonisolated enum CaptionFileCodec {
 					var prefix: [String] = []
 					for item in pending where item.cue.start == cue.start {
 						prefix.append(item.cue.text)
-						report(item.number, item.cue, "No duration. Text joined to the next caption.")
 					}
 					pending.removeAll { $0.cue.start == cue.start }
 					flushPending()
@@ -93,9 +93,18 @@ nonisolated enum CaptionFileCodec {
 				result.cues.append(cue)
 			} catch {
 				flushPending()
-				let start = timing.components(separatedBy: "-->").first?.trimmingCharacters(in: .whitespaces) ?? ""
-				result.issues.append(Issue(number: number, time: timing.contains("-->") ? start : "",
-					message: "Skipped. " + error.localizedDescription, text: text.isEmpty ? block : text))
+				let parts = timing.components(separatedBy: "-->")
+				let tail = parts.count == 2 ? parts[1].split(whereSeparator: \.isWhitespace) : []
+				let start = hasTiming ? parseTimestamp(parts[0].trimmingCharacters(in: .whitespaces), webVTT: vtt) : nil
+				let end = tail.first.flatMap { parseTimestamp(String($0), webVTT: vtt) }
+				let reason: String
+				if start == nil || end == nil { reason = "Enter valid In and Out times." }
+				else if let limit, let end, end > limit { reason = "Set Out at or before the end of the project media." }
+				else { reason = error.localizedDescription }
+				result.issues.append(Issue(number: number, start: start, end: end,
+					identifier: vtt && hasTiming && index == 1 ? first : nil,
+					settings: vtt && tail.count > 1 ? tail.dropFirst().joined(separator: " ") : nil,
+					message: reason, text: text))
 			}
 		}
 		flushPending()

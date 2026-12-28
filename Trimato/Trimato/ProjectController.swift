@@ -152,7 +152,6 @@ final class ProjectController: ObservableObject {
     @Published private(set) var applyingTransitionName: String?
     @Published private(set) var applyingTransitionProgress: Double?
 	@Published var pendingCaptionImport: CaptionImportReport?
-	@Published var captionImportReport: CaptionImportReport?
     @Published var isImporting = false
     @Published private(set) var isRelinkingMedia = false
     @Published var folderRelinkSession: FolderRelinkSession?
@@ -1042,6 +1041,19 @@ final class ProjectController: ObservableObject {
             selectedCaptionCueID = id
         }
     }
+
+	func addReviewedCaption(_ cue: CaptionCue) throws {
+		let validated = try cue.validated()
+		guard validated.end <= project.nonCaptionDuration else {
+			throw CaptionFileError.invalidCue("Set Out at or before the end of the project media.")
+		}
+		let key = CaptionImportReport.Key(validated)
+		if project.captionTrack?.captionCues.contains(where: { CaptionImportReport.Key($0) == key }) == true {
+			announce("Skipped 1 duplicate caption.")
+			return
+		}
+		try mutateProjectThrowing(actionName: "Add Caption") { try $0.addCaptionCues([validated]) }
+	}
 
     func addCaptionCue(start: ProjectTime, end: ProjectTime, text: String) throws -> UUID {
         let cue = try CaptionCue(start: start, end: end, text: text, isDraft: true).validated()
@@ -2682,21 +2694,9 @@ final class ProjectController: ObservableObject {
                 catch { failures.append(("Move to Project", error.localizedDescription)) }
             }
             mediaFiles.refresh()
-            if !additions.isEmpty, !importedCaptionCues.isEmpty {
-                announce("Imported \(additions.count) clip\(additions.count == 1 ? "" : "s") and \(importedCaptionCues.count) caption\(importedCaptionCues.count == 1 ? "" : "s")")
-            } else if !additions.isEmpty {
-                announce("Imported \(additions.count) clip\(additions.count == 1 ? "" : "s")")
-            } else if !importedCaptionCues.isEmpty {
-                announce("Imported \(importedCaptionCues.count) caption\(importedCaptionCues.count == 1 ? "" : "s")")
-            }
-			if !report.rows.isEmpty || report.duplicates > 0 {
-				report.imported = importedCaptionCues.count
-				for failure in failures {
-					report.rows.append(.init(file: failure.name, issue: .init(number: 0, time: "", message: failure.message, text: "")))
-				}
-				importOutcome = failures.isEmpty && (report.imported > 0 || report.duplicates > 0) ? .completed : .failed
-				pendingCaptionImport = report
-				return
+			if !report.rows.isEmpty { pendingCaptionImport = report }
+			if failures.isEmpty {
+				announce(report.summary(clips: additions.count, captions: importedCaptionCues.count))
 			}
             if !failures.isEmpty {
                 importOutcome = .failed

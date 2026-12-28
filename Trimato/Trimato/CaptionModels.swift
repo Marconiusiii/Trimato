@@ -199,12 +199,17 @@ nonisolated struct CaptionImportReport: Identifiable, Sendable {
 
 	let id = UUID()
 	var rows: [Row] = []
-	var imported = 0
 	var duplicates = 0
 
-	var summary: String {
-		let count = imported == 1 ? "1 caption imported." : "\(imported) captions imported."
-		if duplicates == 0 { return count }
-		return count + (duplicates == 1 ? " 1 duplicate skipped." : " \(duplicates) duplicates skipped.")
+	func summary(clips: Int, captions: Int) -> String {
+		var items: [String] = []
+		if clips > 0 { items.append(clips == 1 ? "1 clip" : "\(clips.formatted()) clips") }
+		if captions > 0 { items.append(captions == 1 ? "1 caption" : "\(captions.formatted()) captions") }
+		var messages: [String] = []
+		if !items.isEmpty { messages.append("Imported \(items.joined(separator: " and ")).") }
+		if duplicates > 0 {
+			messages.append(duplicates == 1 ? "Skipped 1 duplicate caption." : "Skipped \(duplicates.formatted()) duplicate captions.")
+		}
+		return messages.joined(separator: " ")
 	}
 }

@@ -58,7 +58,7 @@ struct CaptionImportCheck {
 						continue
 					}
 					let decoded = try await ProjectImportCoordinator.importCaptionCues(at: file)
-					if let report = controller.pendingCaptionImport { print("Report", report.summary, report.rows.count, "issues") }
+					precondition(controller.pendingCaptionImport == nil, "Unexpected correction request")
 					print("Decoded", file.lastPathComponent, decoded.count, decoded.first!.start.seconds, decoded.last!.end.seconds)
 					guard let track = controller.project.captionTrack else { throw ExportProblem("No captions track") }
 					precondition(track.captionCues.count == decoded.count)
@@ -133,13 +133,70 @@ struct CaptionImportCheck {
 		undo.beginUndoGrouping()
 		try await load([srt], c)
 		undo.endUndoGrouping()
-		precondition(c.pendingCaptionImport?.duplicates == 1 && c.project.captionTrack == original)
+		precondition(c.pendingCaptionImport == nil && c.project.captionTrack == original)
 		let recover = try write("recover.vtt", "WEBVTT\n\n00:00.000 --> 00:00.000\nOne\n\n00:00.000 --> 00:01.000\nTwo\n\n00:01.000 --> 00:01.000\nThree\n\n00:04.000 --> 00:04.000\nOrphan\n\n00:08.000 --> 00:07.000\nBackward\n\n00:12.000 --> 00:13.000\nLast")
 		let recovered = testController(project)
 		try await load([recover], recovered)
 		precondition(recovered.project.captionTrack?.captionCues.map(\.text) == ["One Two Three", "Last"])
-		precondition(recovered.pendingCaptionImport?.rows.count == 4)
-		try await inspectResults(recovered.pendingCaptionImport!)
+		guard let report = recovered.pendingCaptionImport else { throw ExportProblem("Missing repair queue") }
+		precondition(report.rows.map(\.issue.number) == [4, 5])
+		let editor = CaptionEditorWindowCoordinator(controller: recovered)
+		var returns = 0
+		editor.review(report) { returns += 1 }
+		let first = editor.activeSession!
+		precondition(first.text == "Orphan" && !first.hasPendingQuitEdits)
+		try await inspect(first)
+		first.save()
+		precondition(first.errorMessage != nil && editor.activeSession === first)
+		recovered.timelinePlayhead = time(6)
+		first.setFromPlayhead(inPoint: false)
+		first.text = "Recovered"
+		first.save()
+		let second = editor.activeSession!
+		precondition(second.text == "Backward" && second.start.value == time(8) && second.end.value == time(7))
+		precondition(recovered.project.captionTrack?.captionCues.last?.text == "Recovered")
+		precondition(recovered.project.captionTrack?.captionCues.last?.isDraft == false)
+		second.advanceReview?()
+		for _ in 0..<10 where returns == 0 { await Task.yield() }
+		precondition(returns == 1 && editor.activeSession == nil && recovered.project.captionTrack?.captionCues.count == 3)
+		let correctionFolder = root.appendingPathComponent("Corrected")
+		try FileManager.default.createDirectory(at: correctionFolder, withIntermediateDirectories: true)
+		try await roundTrip(recovered.project, correctionFolder)
+		editor.review(report) {}
+		recovered.installCaptionEditorActions(open: {}, close: { [weak editor] in editor?.close() })
+		editor.activeSession?.text = "Changed"
+		recovered.requestCloseToolPane()
+		precondition(recovered.isConfirmingToolClose)
+		recovered.cancelToolCloseReview()
+		recovered.finishToolCloseReview()
+		precondition(editor.activeSession?.text == "Changed")
+		recovered.requestCloseToolPane()
+		recovered.discardToolChanges()
+		recovered.finishToolCloseReview()
+		precondition(editor.activeSession == nil && recovered.project.captionTrack?.captionCues.count == 3)
+		let malformed = try write("missing.vtt", "WEBVTT\n\nspeaker\nbad --> 00:11.000 line:80%\nOriginal text\n\n2\nMissing times\n")
+		try await load([malformed], recovered)
+		editor.review(recovered.pendingCaptionImport!) {}
+		let missing = editor.activeSession!
+		precondition(missing.start.value == nil && missing.end.value == time(11) && missing.text == "Original text")
+		missing.start.input = "9"
+		missing.save()
+		precondition(recovered.project.captionTrack?.captionCues.last?.webVTTSettings == "line:80%")
+		precondition(editor.activeSession?.text == "Missing times")
+		editor.activeSession?.advanceReview?()
+		let repaired = try write("joined.vtt", "WEBVTT\n\n00:00.000 --> 00:00.000\nOne\n\n00:00.000 --> 00:01.000\nTwo")
+		var messages: [String] = []
+		let quiet = ProjectController(document: ProjectDocument(project: project), postAccessibilityNotification: { _, _, info in
+			if let message = info[.announcement] as? String { messages.append(message) }
+		})
+		try await load([repaired], quiet)
+		precondition(quiet.pendingCaptionImport == nil && messages.last == "Imported 1 caption.")
+		messages.removeAll()
+		try await load([repaired], quiet)
+		precondition(quiet.pendingCaptionImport == nil && messages == ["Skipped 1 duplicate caption."])
+		try await load([repaired, srt], quiet)
+		precondition(quiet.pendingCaptionImport == nil && messages.last == "Imported 1 caption. Skipped 1 duplicate caption.")
+		print("PASS correction, playhead, skip, stop, missing times, one completion announcement")
 		print("PASS duplicate prevention, zero-duration text recovery, partial import, issue reporting")
 		let overlap = try write("overlap.vtt", "WEBVTT\n\n00:01.000 --> 00:04.000\nOne\n\n00:01.000 --> 00:05.000\nTwo\n\n00:03.500 --> 00:06.000\nThree\n")
 		let simultaneous = testController(project)
