@@ -28,7 +28,7 @@ struct ToolPanePresentationTests {
             purpose: tool == "Describer" ? .audioDescription : .voiceOver, prepareCapture: {})
         let caption = CaptionEditorWindowSession(cue: nil,
             range: ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 3)),
-            save: { _ in }, play: {}, finished: {})
+			save: { _, _ in }, play: { _ in }, finished: {})
         caption.text = "Pour the water slowly over the coffee."
         let content: AnyView
         switch tool {

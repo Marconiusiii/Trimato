@@ -23,7 +23,7 @@ struct GeneratorAccessibilityTests {
         var body: some View {
             Form {
                 TextGeneratorControls(definition: $values.definition)
-                TextField("Duration in Seconds", value: $duration, format: .number)
+				ValueAdjustment(label: "Duration in Seconds", value: $duration, range: 0.000001...86400, step: 0.1, minimumDigits: 1)
             }.padding().frame(width: 600)
         }
     }
@@ -46,9 +46,12 @@ struct GeneratorAccessibilityTests {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let values = Values()
-        let host = NSHostingView(rootView: Controls(values: values))
+		let suite = UUID().uuidString
+		let prefs = UserDefaults(suiteName: suite)!
+		defer { prefs.removePersistentDomain(forName: suite) }
+		prefs.set(ColorEntryFormat.hexadecimal.rawValue, forKey: AppPreferenceKey.colorEntryFormat)
+		let host = NSHostingView(rootView: Controls(values: values).environment(\.accessibilityEnabled, true).defaultAppStorage(prefs))
         window.contentView = host
-        window.orderBack(nil)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
@@ -72,8 +75,8 @@ struct GeneratorAccessibilityTests {
         #expect(attribute(template, "accessibilityValue") as? String == TextTemplate.centerTitle.title)
         let text = try control("AXTextArea", TextTemplate.centerTitle.textLabel)
         #expect(attribute(text, "accessibilityValue") as? String == "Example title")
-        let duration = try control("AXTextField", "Duration in Seconds")
-        #expect(attribute(duration, "accessibilityValue") as? String == "5")
+		let duration = try control("AXSlider", "Duration in Seconds")
+		#expect(attribute(duration, "accessibilityValueDescription") as? String == "5.0")
 
 
         func disclosure(_ title: String) throws -> NSObject {
@@ -91,12 +94,12 @@ struct GeneratorAccessibilityTests {
         }
         let groups: [(String, [String], [String])] = [
             ("Typography", ["Font", "Weight", "Text Alignment"],
-             ["Font Size in Points", "Line Spacing"]),
+			["Font Size", "Line Spacing"]),
             ("Appearance", ["Text Color", "Full-frame Background", "Outline Color", "Panel Color"],
-             ["Text Color Hexadecimal", "Outline Color Hexadecimal", "Panel Color Hexadecimal", "Panel Opacity in Percent"]),
+			["Text Hexadecimal", "Outline Hexadecimal", "Panel Hexadecimal", "Panel Opacity"]),
             ("Layout", ["Screen Position"],
-             ["Safe Margin in Percent", "Maximum Width as Percent of Safe Area",
-              "Horizontal Offset as Percent of Frame Width", "Vertical Offset as Percent of Frame Height"])
+			["Safe Margin", "Maximum Width of Safe Area",
+				"Horizontal Offset", "Vertical Offset"])
         ]
         values.definition.textSettings.outlineEnabled = true
         values.definition.textSettings.panelEnabled = true
@@ -109,7 +112,7 @@ struct GeneratorAccessibilityTests {
             try await Task.sleep(for: .milliseconds(200))
             #expect((attribute(try disclosure(title), "accessibilityValue") as? NSNumber)?.intValue == 1)
             for picker in pickers { _ = try control("AXPopUpButton", picker) }
-            for field in fields { _ = try control("AXTextField", field) }
+			for field in fields { _ = try control(field.hasSuffix("Hexadecimal") ? "AXTextField" : "AXSlider", field) }
             try toggle(disclosure(title))
             try await Task.sleep(for: .milliseconds(200))
             #expect((attribute(try disclosure(title), "accessibilityValue") as? NSNumber)?.intValue == 0)

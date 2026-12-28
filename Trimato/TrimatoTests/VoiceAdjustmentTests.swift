@@ -272,12 +272,12 @@ struct VoiceAdjustmentTests {
         var settings = VoiceAdjustment()
         let host = NSHostingView(rootView: VoiceAdjustmentControls(
             settings: Binding(get: { settings }, set: { settings = $0 }), controller: controller,
-            work: work, track: nil, validateTake: { _ in }, applyTrack: { _ in }, beforePlayback: {}))
+			work: work, track: nil, validateTake: { _ in }, applyTrack: { _ in }, beforePlayback: {}).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
-        defer { work.stopKeyboard(); work.cancel(); window.close() }
+		host.layoutSubtreeIfNeeded()
+		defer { work.cancel(); window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
         func attribute(_ item: NSObject, _ key: String) -> Any? {
@@ -296,9 +296,8 @@ struct VoiceAdjustmentTests {
         }
         let slider = try #require(elements.first { attribute($0, "accessibilityIdentifier") as? String == "trimato.voice.level" })
         #expect(attribute(slider, "accessibilityRole") as? String == "AXSlider")
-        let up = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 126))
-        #expect(SettingsSliderKeyboard.handle(up, focused: slider, identifier: "trimato.voice.level") == nil)
+		let cell = try #require(slider as? NumericValueCell)
+		#expect(cell.accessibilityPerformIncrement())
         try await Task.sleep(for: .milliseconds(150))
         #expect(settings.level > 0)
     }

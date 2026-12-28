@@ -1904,6 +1904,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     // Shared with silent regression checks so they exercise the actual keyboard route.
     func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+		if NumericValueSlider.owns(event) { return event }
         guard !self.isLoadingMedia, !self.isExporting, !self.isApplyingEdit,
               self.hasMedia, NSApp.modalWindow == nil,
               event.window?.sheetParent == nil, event.window?.attachedSheet == nil,

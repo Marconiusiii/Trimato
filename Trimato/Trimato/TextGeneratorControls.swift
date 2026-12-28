@@ -76,15 +76,14 @@ struct TextGeneratorControls: View {
                 ForEach(TextFontWeight.allCases) { Text($0.title).tag($0) }
             }
 
-            TextField("Font Size in Points", value: $definition.textFontSizeWholePoints,
-                      format: .number, prompt: Text(""))
+			ValueAdjustment(label: "Font Size", value: Binding(get: { Double(definition.textFontSizeWholePoints) }, set: { definition.textFontSizeWholePoints = Int($0) }),
+				range: 11...270, step: 1, unit: " pt", digits: 0)
             Picker("Text Alignment", selection: settings.alignment) {
                 ForEach(TextAlignmentChoice.allCases) { Text($0.title).tag($0) }
             }
 
-            TextField("Line Spacing", value: $definition.textLineHeightMultiple,
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-                .help("A multiplier of 1 uses the font's natural line spacing.")
+			ValueAdjustment(label: "Line Spacing", value: $definition.textLineHeightMultiple,
+				range: 0.5...3, step: 0.05)
         }
     }
 
@@ -103,8 +102,8 @@ struct TextGeneratorControls: View {
             Toggle("Text Backing Panel", isOn: settings.panelEnabled)
             if definition.textSettings.panelEnabled {
                 colorControls("Panel Color", channelPrefix: "Panel", color: settings.panelColor)
-                TextField("Panel Opacity in Percent", value: settings.panelOpacity,
-                          format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
+				ValueAdjustment(label: "Panel Opacity", value: settings.panelOpacity,
+				range: 0...100, step: 1, unit: "%")
             }
         }
     }
@@ -115,17 +114,14 @@ struct TextGeneratorControls: View {
                 ForEach(TextPosition.allCases) { Text($0.title).tag($0) }
             }
 
-            TextField("Safe Margin in Percent", value: settings.safeMargin,
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-                .help("Keeps text away from the edges of the video.")
-            TextField("Maximum Width as Percent of Safe Area", value: settings.maximumWidth,
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-            TextField("Horizontal Offset as Percent of Frame Width", value: settings.horizontalOffset,
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-                .help("Positive values move text right; negative values move it left.")
-            TextField("Vertical Offset as Percent of Frame Height", value: settings.verticalOffset,
-                      format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-                .help("Positive values move text down; negative values move it up.")
+			ValueAdjustment(label: "Safe Margin", value: settings.safeMargin,
+				range: 0...20, step: 1, unit: "%")
+			ValueAdjustment(label: "Maximum Width of Safe Area", value: settings.maximumWidth,
+				range: 10...100, step: 1, unit: "%")
+			ValueAdjustment(label: "Horizontal Offset", value: settings.horizontalOffset,
+				range: -50...50, step: 1, unit: "%")
+			ValueAdjustment(label: "Vertical Offset", value: settings.verticalOffset,
+				range: -50...50, step: 1, unit: "%")
         }
     }
 

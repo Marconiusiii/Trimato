@@ -42,21 +42,25 @@ struct CaptionWorkflowTests {
 
     @Test func captionControlsUseNativeOrderAndQualifiedTimecodes() async throws {
         let range = ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 3))
-        let session = CaptionEditorWindowSession(cue: nil, range: range, save: { _ in }, play: {}, finished: {})
+		let session = CaptionEditorWindowSession(cue: nil, range: range, save: { _, _ in }, play: { _ in }, finished: {})
         session.text = "A caption for review."
-        let host = NSHostingView(rootView: CaptionEditorView(session: session, focusRevision: 0, cancel: {}))
+		let host = NSHostingView(rootView: CaptionEditorView(session: session, focusRevision: 0, cancel: {}).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 520),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderBack(nil)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
         let elements = accessibilityDescendants(host)
-        let values = elements.compactMap { accessibilityAttribute($0, "accessibilityValue") as? String }
-        #expect(values.contains("In Time: 00:02.000"))
-        #expect(values.contains("Out Time: 00:05.000"))
+		for (name, role) in [("In Time", "AXTextField"), ("Out Time", "AXTextField"), ("Caption Text", "AXTextArea")] {
+			let label = try #require(elements.first { accessibilityAttribute($0, "accessibilityValue") as? String == name })
+			let targets = try #require(accessibilityAttribute(label, "accessibilityServesAsTitleForUIElements") as? [NSObject])
+			#expect(targets.count == 1)
+			let field = try #require(targets.flatMap(accessibilityDescendants).first { accessibilityAttribute($0, "accessibilityRole") as? String == role })
+			let expected = name == "Caption Text" ? session.text : name == "In Time" ? session.start.input : session.end.input
+			#expect(accessibilityAttribute(field, "accessibilityValue") as? String == expected)
+		}
         let controls = elements.filter {
             ["AXTextArea", "AXButton", "AXMenuButton", "AXPopUpButton"].contains(
                 accessibilityAttribute($0, "accessibilityRole") as? String ?? "")
@@ -72,17 +76,16 @@ struct CaptionWorkflowTests {
                 ?? (accessibilityAttribute(item, "accessibilityValue") as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? ""
         }
-        #expect(names == ["AXTextArea", "AXMenuButton", "Play Selection", "Cancel", "Add Caption", "Help"])
+		#expect(names == ["Set In at Playhead", "Set Out at Playhead", "Move Caption to Playhead", "AXTextArea", "AXMenuButton", "Play Selection", "Cancel", "Add Caption", "Help"])
         #expect(host.fittingSize.width <= 441)
     }
 
     @Test func sharedModalActionsExposeHelpLast() async throws {
-        let host = NSHostingView(rootView: NativeModalActions(helpTopic: .filters, primaryTitle: "Apply", cancel: {}, primary: {}))
+		let host = NSHostingView(rootView: NativeModalActions(helpTopic: .filters, primaryTitle: "Apply", cancel: {}, primary: {}).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderBack(nil)
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
@@ -240,8 +243,8 @@ struct CaptionWorkflowTests {
                 start: ProjectTime(seconds: 1),
                 duration: ProjectTime(seconds: 2)
             ),
-            save: { savedText = $0 },
-            play: {},
+			save: { text, _ in savedText = text },
+			play: { _ in },
             finished: { finishCount += 1 }
         )
         caption.closeAction = { closeCount += 1 }
@@ -255,4 +258,40 @@ struct CaptionWorkflowTests {
         #expect(closeCount == 1)
         #expect(finishCount == 1)
     }
+
+	@Test func captionPreviewAndSaveUseEditedTimes() throws {
+		let range = ProjectTimeRange(start: .zero, duration: ProjectTime(seconds: 5))
+		var played: ProjectTimeRange?
+		var saved: ProjectTimeRange?
+		let session = CaptionEditorWindowSession(cue: nil, range: range,
+			playhead: { ProjectTime(seconds: 8) }, limit: { ProjectTime(seconds: 20) },
+			save: { _, value in saved = value }, play: { played = $0 }, finished: {})
+		session.text = "Edited"
+		session.start.input = "00:02.125"
+		session.end.input = "00:06.625"
+		session.play()
+		#expect(played?.start.seconds == 2.125)
+		#expect(played?.duration.seconds == 4.5)
+		session.moveToPlayhead()
+		session.play()
+		try session.saveForQuit()
+		#expect(played == saved)
+		#expect(saved?.start.seconds == 8)
+		#expect(saved?.end.seconds == 12.5)
+		session.start.input = "00:30"
+		session.save()
+		#expect(session.errorMessage != nil)
+		#expect(saved?.start.seconds == 8)
+	}
+
+	@Test func captionTextPreservesHiddenTimeAndEscapesMarkup() throws {
+		let exact = ProjectTime(seconds: 1.375)
+		let field = CaptionEditorWindowSession.Boundary(exact, precision: false)
+		#expect(field.value == exact)
+		let cue = CaptionCue(start: exact, end: ProjectTime(seconds: 2), text: "Five < six > four &amp; A & B")
+		for format in CaptionFileFormat.allCases {
+			let result = try CaptionFileCodec.decode(data: CaptionFileCodec.encode([cue], format: format), format: format)
+			#expect(result.first?.text == cue.text)
+		}
+	}
 }

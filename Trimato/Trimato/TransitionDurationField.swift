@@ -32,10 +32,12 @@ struct TransitionDurationField: View {
     @Binding var text: String
     var label: String = TransitionDurationInput.accessibilityLabel
 
-    var body: some View {
-        LabeledContent(label) {
-            TextField(label, text: $text, prompt: Text(""))
-                .labelsHidden()
-        }
-    }
+	var minimum = 0.000001
+
+	var body: some View {
+		ValueAdjustment(label: label, value: Binding(get: {
+			Double(text.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")) ?? 1
+		}, set: { text = TransitionDurationInput.string(for: ProjectTime(seconds: $0)) }),
+			range: minimum...86400, step: 0.1, minimumDigits: 1)
+	}
 }

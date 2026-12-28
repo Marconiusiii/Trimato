@@ -129,20 +129,20 @@ struct MixerView: View {
             .disabled(session.tracks.isEmpty)
             Group {
                 AudioValueSlider(label: "Volume", value: value(\.volumeDB), range: -60...12, step: 0.5,
-                    unit: "dB", identifier: "trimato.mixer.volume", spokenValue: MixerValue.decibels,
+					unit: "dB", identifier: "trimato.mixer.volume",
                     onEditingChanged: session.controller.mixerSliderEditingChanged)
                 HStack {
                     Toggle("Mute", isOn: Binding(get: { session.selected?.muted ?? false }, set: session.mute))
                     Toggle("Solo", isOn: Binding(get: { session.selectedID.map { session.soloIDs.contains($0) } ?? false }, set: session.solo))
                 }
                 AudioValueSlider(label: "Pan", value: value(\.pan), range: -1...1, step: 0.01,
-                    unit: "", identifier: "trimato.mixer.pan", spokenValue: MixerValue.position,
+					unit: "", identifier: "trimato.mixer.pan", percentRatio: true, spokenValue: MixerValue.position,
                     onEditingChanged: session.controller.mixerSliderEditingChanged)
                 AudioValueSlider(label: "Stereo balance", value: value(\.balance), range: -1...1, step: 0.01,
-                    unit: "", identifier: "trimato.mixer.balance", spokenValue: MixerValue.position,
+					unit: "", identifier: "trimato.mixer.balance", percentRatio: true, spokenValue: MixerValue.position,
                     onEditingChanged: session.controller.mixerSliderEditingChanged)
                 AudioValueSlider(label: "Stereo width", value: value(\.width), range: 0...2, step: 0.01,
-                    unit: "", identifier: "trimato.mixer.width", spokenValue: MixerValue.width,
+					unit: "", identifier: "trimato.mixer.width", percentRatio: true, spokenValue: MixerValue.width,
                     onEditingChanged: session.controller.mixerSliderEditingChanged)
                 Picker("Channel routing", selection: Binding(get: { session.selected?.mix.routing ?? .both }, set: session.route)) {
                     ForEach(TrackChannelRouting.allCases) { Text($0.title).tag($0) }
@@ -154,7 +154,7 @@ struct MixerView: View {
             AudioValueSlider(label: "Master Volume", value: Binding(get: { session.masterVolumeDB }, set: {
                 session.controller.setMasterVolume($0); session.refresh()
             }), range: -60...12, step: 0.5, unit: "dB", identifier: "trimato.mixer.master",
-                spokenValue: MixerValue.decibels, onEditingChanged: session.controller.mixerSliderEditingChanged)
+				onEditingChanged: session.controller.mixerSliderEditingChanged)
 
         }
         .padding(EditorTheme.dialogPadding)
@@ -171,7 +171,7 @@ struct StandaloneClipMixerControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             slider("Volume", key: \StandaloneClipMix.track.volumeDB, range: -60...12, step: 0.5,
-                   unit: "dB", id: "volume", spoken: MixerValue.decibels)
+					unit: "dB", id: "volume")
             Toggle("Mute", isOn: binding(\.isMuted))
             slider("Pan", key: \StandaloneClipMix.track.pan, range: -1...1, step: 0.01,
                    id: "pan", spoken: MixerValue.position)
@@ -183,7 +183,7 @@ struct StandaloneClipMixerControls: View {
                 ForEach(TrackChannelRouting.allCases) { Text($0.title).tag($0) }
             }
             slider("Master Volume", key: \.masterVolumeDB, range: -60...12, step: 0.5,
-                   unit: "dB", id: "master", spoken: MixerValue.decibels)
+					unit: "dB", id: "master")
             Button("Reset Mix") { change(.neutral) }
         }
     }
@@ -198,9 +198,9 @@ struct StandaloneClipMixerControls: View {
 
     private func slider(_ label: String, key: WritableKeyPath<StandaloneClipMix, Double>,
                         range: ClosedRange<Double>, step: Double, unit: String = "",
-                        id: String, spoken: @escaping (Double) -> String) -> some View {
+						id: String, spoken: ((Double) -> String)? = nil) -> some View {
         AudioValueSlider(label: label, value: binding(key), range: range, step: step, unit: unit,
-                         identifier: ClipEditorAccessibilityIdentifier.audioSlider("mix-\(id)"), spokenValue: spoken)
+						identifier: ClipEditorAccessibilityIdentifier.audioSlider("mix-\(id)"), percentRatio: unit.isEmpty, spokenValue: spoken)
     }
 }
 

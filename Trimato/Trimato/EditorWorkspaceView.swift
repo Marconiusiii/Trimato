@@ -140,6 +140,9 @@ struct EditorWorkspaceView: View {
                     projectWindowSaveCoordinator.toolDraftDidClose()
                 }
             }
+			.sheet(item: $controller.captionImportReport, onDismiss: restoreImportFocus) { report in
+				CaptionImportResultsView(report: report)
+			}
             .sheet(item: $controller.editingMarker) { marker in
                 MarkerEditorSheet(marker: marker, save: controller.saveMarker, cancel: { controller.editingMarker = nil })
             }
@@ -263,7 +266,8 @@ struct EditorWorkspaceView: View {
             .operationProgress(
                 importOperation,
                 outcome: controller.importOutcome,
-                completionPending: controller.isImporting,
+				completionPending: controller.isImporting,
+				completionRequested: controller.pendingCaptionImport != nil,
                 returnWindow: projectWindowSaveCoordinator.attachedWindow,
                 waitsForReturnWindow: true,
                 dismissed: restoreImportFocus
@@ -317,6 +321,11 @@ struct EditorWorkspaceView: View {
     }
 
     private func restoreImportFocus() {
+		if let report = controller.pendingCaptionImport {
+			controller.pendingCaptionImport = nil
+			controller.captionImportReport = report
+			return
+		}
         guard !controller.finishProjectSourceImportFocus() else { return }
         initialImportFocusRequest += 1
     }

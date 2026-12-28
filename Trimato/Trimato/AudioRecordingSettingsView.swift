@@ -5,7 +5,6 @@ import SwiftUI
 
 struct AudioRecordingSettingsView: View {
     @AppStorage(AppPreferenceKey.showMilliseconds) private var showMilliseconds = true
-    @StateObject private var sliderKeyboard = SettingsSliderKeyboard()
     @StateObject private var input = AudioInputManager.shared
     @ObservedObject private var capture: AudioCaptureSession
     @ObservedObject private var output = AudioOutputManager.shared
@@ -113,8 +112,7 @@ struct AudioRecordingSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(20)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in input.refresh(); output.refresh() }
-        .onAppear { sliderKeyboard.start() }
-        .onDisappear { sliderKeyboard.stop(); capture.close() }
+		.onDisappear { capture.close() }
         .applicationMessage(capture.message ?? message) { capture.message = nil; message = nil }
     }
 
@@ -138,14 +136,8 @@ struct MicrophoneVolumeSlider: View {
     @Binding var value: Double
     var isEnabled = true
     var body: some View {
-        Slider(value: $value, in: 0...100, step: 1) {
-            Text("Microphone volume").accessibilityHidden(true)
-        }
-        .accessibilityLabel("Microphone volume")
-        .accessibilityIdentifier(SettingsSliderKeyboard.identifier)
-        .disabled(!isEnabled)
-    }
+		ValueAdjustment(label: "Microphone volume", value: $value, range: 0...100, step: 1,
+			unit: "%", identifier: SettingsSliderKeyboard.identifier)
+			.disabled(!isEnabled)
+	}
 }
-
-/// Route bare vertical arrows to the focused slider's native accessibility action.
-/// VoiceOver focus need not be the window's keyboard first responder.

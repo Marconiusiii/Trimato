@@ -568,12 +568,11 @@ struct ProjectRecordingTests {
         let controller = ProjectController(document: ProjectDocument())
         var preparations = 0
         let session = ProjectRecordingSession(controller: controller, purpose: purpose, prepareCapture: { preparations += 1 }, requestMicrophonePermission: {})
-        let host = NSHostingView(rootView: ProjectRecordingView(session: session))
+		let host = NSHostingView(rootView: ProjectRecordingView(session: session).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 800),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderBack(nil)
         defer { window.close(); session.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
@@ -585,7 +584,7 @@ struct ProjectRecordingTests {
         }
         let elements = descendants(host)
         let names = ["\(purpose.toolTitle) Clip Name"] + (session.isDescriber
-            ? ["In", "Out", "Audio Ducking Amount", "Fade time, seconds"] : ["Insert at"])
+			? ["In", "Out", "Audio Ducking Amount", "Fade time"] : ["Insert at"])
         for name in names {
             let label = try #require(elements.first {
                 attribute($0, "accessibilityRole") as? String == "AXStaticText" &&
@@ -595,7 +594,7 @@ struct ProjectRecordingTests {
             #expect(targets.count == 1)
             let target = try #require(targets.first)
             let field = try #require(descendants(target).first {
-                ["AXTextField", "AXTextArea"].contains(attribute($0, "accessibilityRole") as? String ?? "")
+				(["Audio Ducking Amount", "Fade time"].contains(name) ? ["AXSlider"] : ["AXTextField", "AXTextArea"]).contains(attribute($0, "accessibilityRole") as? String ?? "")
             }, "Missing native field for visible label: \(name)")
             #expect((attribute(field, "accessibilityPlaceholderValue") as? String ?? "").isEmpty)
         }
@@ -889,14 +888,14 @@ struct ProjectRecordingTests {
         #expect(project.timelineClip(id: second)?.timelineStart == ProjectTime(seconds: 1))
     }
 
-    @Test func nativeSwiftUIMicrophoneSliderRespondsToVerticalArrows() async throws {
+	@Test func nativeMicrophoneSliderRespondsToVerticalArrows() async throws {
         var latest = 50.0
-        let host = NSHostingView(rootView: TestMicrophoneVolume { latest = $0 })
+		let host = NSHostingView(rootView: TestMicrophoneVolume { latest = $0 }.environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderBack(nil)
+		host.layoutSubtreeIfNeeded()
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(200))
@@ -912,10 +911,9 @@ struct ProjectRecordingTests {
         let slider = try #require(find(host))
         #expect(slider.value(forKey: "accessibilityRole") as? String == "AXSlider")
         for (key, expected) in [(UInt16(126), 51.0), (125, 50.0)] {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                                    windowNumber: window.windowNumber, context: nil,
-                                                    characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: key))
-            #expect(SettingsSliderKeyboard.handle(event, focused: slider) == nil)
+			let cell = try #require(slider as? NumericValueCell)
+			let adjusted = key == 126 ? cell.accessibilityPerformIncrement() : cell.accessibilityPerformDecrement()
+			#expect(adjusted)
             try await Task.sleep(for: .milliseconds(100))
             #expect(latest == expected)
         }

@@ -66,6 +66,12 @@ enum ProjectImportCoordinator {
         try discoverSynchronously(selectedURL).captions
     }
 
+	@concurrent
+	static func readCaptions(at url: URL, limit: ProjectTime) async throws -> CaptionFileCodec.Import {
+		guard let format = CaptionFileFormat.format(for: url) else { throw CaptionFileError.unsupportedFormat }
+		return try CaptionFileCodec.read(data: Data(contentsOf: url), format: format, limit: limit)
+	}
+
     @concurrent
     static func importCaptionCues(at url: URL) async throws -> [CaptionCue] {
         guard let format = CaptionFileFormat.format(for: url) else {

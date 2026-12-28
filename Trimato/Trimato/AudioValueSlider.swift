@@ -1,33 +1,46 @@
 import SwiftUI
 
-/// A native slider with a bounded tick count and native VoiceOver arrow actions.
+/// Mixer percentages are edited in display units and stored as ratios.
 struct AudioValueSlider: View {
-    let label: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let step: Double
-    let preservesStep: Bool
-    let unit: String
-    let identifier: String
-    let spokenValue: ((Double) -> String)?
-    let onEditingChanged: (Bool) -> Void
-    @StateObject private var keyboard: SettingsSliderKeyboard
-    init(label: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, unit: String, identifier: String, preservesStep: Bool = false, spokenValue: ((Double) -> String)? = nil, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
-        self.preservesStep = preservesStep
-        self.spokenValue = spokenValue; self.onEditingChanged = onEditingChanged
-        self.label = label; _value = value; self.range = range; self.step = step; self.unit = unit; self.identifier = identifier
-        _keyboard = StateObject(wrappedValue: SettingsSliderKeyboard(identifier: identifier))
-    }
-    var body: some View {
-        LabeledContent(label) {
-            HStack {
-                Slider(value: $value, in: range, step: preservesStep ? step : max(step, (range.upperBound - range.lowerBound) / 200), onEditingChanged: onEditingChanged)
-                    .accessibilityValue((spokenValue?(value) ?? String(format: "%.1f %@", value, unit)))
-                    .accessibilityIdentifier(identifier)
-                    .onAppear { keyboard.start() }
-                    .onDisappear { keyboard.stop() }
-                Text((spokenValue?(value) ?? String(format: "%.1f %@", value, unit))).monospacedDigit().accessibilityHidden(true)
-            }
-        }
-    }
+	let label: String
+	@Binding var value: Double
+	let range: ClosedRange<Double>
+	let step: Double
+	let unit: String
+	let identifier: String
+	var percentRatio = false
+	var spokenValue: ((Double) -> String)? = nil
+	var onEditingChanged: ((Bool) -> Void)? = nil
+
+	private var suffix: String {
+		switch unit {
+		case "percent": "%"
+		case "seconds": " seconds"
+		case "milliseconds": " ms"
+		case "": percentRatio ? "%" : ""
+		default: " " + unit
+		}
+	}
+
+	private var descriptionForValue: ((Double) -> String)? {
+		guard percentRatio, let spokenValue else { return nil }
+		return { percent in
+			let rounded = (percent * 1_000_000).rounded() / 1_000_000
+			if rounded == rounded.rounded() { return spokenValue(rounded / 100) }
+			let amount = abs(rounded).formatted(.number.precision(.fractionLength(0...6)))
+			guard range.lowerBound < 0 else { return "\(amount) percent" }
+			return "\(amount) percent \(rounded < 0 ? "left" : "right")"
+		}
+	}
+
+	var body: some View {
+		let factor = percentRatio ? 100.0 : 1.0
+		let display = Binding<Double>(get: { value * factor }, set: { value = $0 / factor })
+		ValueAdjustment(label: label, value: display,
+			range: (range.lowerBound * factor)...(range.upperBound * factor),
+			step: step * factor, unit: suffix, identifier: identifier,
+			minimumDigits: unit == "dB" && step < 1 ? 1 : 0,
+			spoken: descriptionForValue,
+			editingChanged: onEditingChanged)
+	}
 }

@@ -1,35 +1,128 @@
 import Foundation
 
 nonisolated enum CaptionFileCodec {
-    static func decode(data: Data, format: CaptionFileFormat) throws -> [CaptionCue] {
-        guard let source = decodedString(data) else { throw CaptionFileError.unreadableText }
-        let normalized = source
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\u{feff}", with: "")
-        let cues = try format == .subRip ? decodeSubRip(normalized) : decodeWebVTT(normalized)
-        guard !cues.isEmpty else { throw CaptionFileError.noCues }
-        return cues.sorted {
-            if $0.start == $1.start { return $0.end < $1.end }
-            return $0.start < $1.start
-        }
-    }
+	struct Issue: Identifiable, Sendable {
+		let id = UUID()
+		let number: Int
+		let time: String
+		let message: String
+		let text: String
+	}
+
+	struct Import: Sendable {
+		var cues: [CaptionCue] = []
+		var issues: [Issue] = []
+	}
+
+	static func decode(data: Data, format: CaptionFileFormat) throws -> [CaptionCue] {
+		let result = try read(data: data, format: format)
+		if result.cues.isEmpty { throw CaptionFileError.noCues }
+		return result.cues
+	}
+
+	static func read(data: Data, format: CaptionFileFormat, limit: ProjectTime? = nil) throws -> Import {
+		guard let source = decodedString(data) else { throw CaptionFileError.unreadableText }
+		let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+			.replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\u{feff}", with: "")
+		var blocks = splitBlocks(normalized)
+		let vtt = format == .webVTT
+		if vtt {
+			guard let header = blocks.first?.components(separatedBy: "\n").first,
+				header == "WEBVTT" || header.hasPrefix("WEBVTT ") || header.hasPrefix("WEBVTT\t") else {
+				throw CaptionFileError.malformedCue(1, "The WEBVTT header is missing.")
+			}
+			blocks.removeFirst()
+		}
+		var result = Import()
+		var number = 0
+		var pending: [(number: Int, cue: CaptionCue)] = []
+		func report(_ index: Int, _ cue: CaptionCue, _ message: String) {
+			result.issues.append(Issue(number: index, time: timestamp(cue.start, separator: "."),
+				message: message, text: cue.text))
+		}
+		func flushPending() {
+			for item in pending {
+				report(item.number, item.cue, "Skipped. Set an end time after the start time in the caption file.")
+			}
+			pending.removeAll()
+		}
+		for block in blocks {
+			let lines = block.components(separatedBy: "\n")
+			let first = lines[0]
+			if vtt && (first == "STYLE" || first == "REGION" || first == "NOTE" ||
+				first.hasPrefix("NOTE ") || first.hasPrefix("NOTE\t")) { continue }
+			number += 1
+			let index = first.contains("-->") ? 0 : 1
+			let timing = lines.indices.contains(index) ? lines[index] : ""
+			let text = visibleCaptionText(lines.dropFirst(index + 1).joined(separator: "\n"))
+				.trimmingCharacters(in: .whitespacesAndNewlines)
+			do {
+				guard timing.contains("-->") else { throw CaptionFileError.invalidCue("Add a timing line.") }
+				var cue: CaptionCue
+				if vtt {
+					let parsed = try parseWebVTTTiming(timing, cueNumber: number)
+					cue = CaptionCue(start: parsed.start, end: parsed.end, text: text,
+						identifier: index == 1 ? first : nil, webVTTSettings: parsed.settings)
+				} else {
+					let parsed = try parseTiming(timing, cueNumber: number, webVTT: false)
+					cue = CaptionCue(start: parsed.start, end: parsed.end, text: text)
+				}
+				if let limit, cue.end > limit {
+					throw CaptionFileError.invalidCue("The caption ends after the project media. Check its timing.")
+				}
+				if cue.start == cue.end && !text.isEmpty {
+					if let previous = result.cues.last, previous.end == cue.start {
+						result.cues[result.cues.count - 1].text += " " + text
+						report(number, cue, "No duration. Text joined to the previous caption.")
+					} else {
+						pending.append((number, cue))
+					}
+					continue
+				}
+				cue = try cue.validated()
+				if !pending.isEmpty {
+					var prefix: [String] = []
+					for item in pending where item.cue.start == cue.start {
+						prefix.append(item.cue.text)
+						report(item.number, item.cue, "No duration. Text joined to the next caption.")
+					}
+					pending.removeAll { $0.cue.start == cue.start }
+					flushPending()
+					cue.text = (prefix + [cue.text]).joined(separator: " ")
+				}
+				result.cues.append(cue)
+			} catch {
+				flushPending()
+				let start = timing.components(separatedBy: "-->").first?.trimmingCharacters(in: .whitespaces) ?? ""
+				result.issues.append(Issue(number: number, time: timing.contains("-->") ? start : "",
+					message: "Skipped. " + error.localizedDescription, text: text.isEmpty ? block : text))
+			}
+		}
+		flushPending()
+		guard number > 0 else { throw CaptionFileError.noCues }
+		result.cues.sort { $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }
+		return result
+	}
 
     static func encode(_ cues: [CaptionCue], format: CaptionFileFormat) throws -> Data {
         let sorted = try cues.map { try $0.validated() }.sorted {
             if $0.start == $1.start { return $0.end < $1.end }
             return $0.start < $1.start
         }
+		func escaped(_ text: String) -> String {
+			text.replacingOccurrences(of: "&", with: "&amp;")
+				.replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+		}
         let body: String
         if format == .subRip {
             body = sorted.enumerated().map { index, cue in
-                "\(index + 1)\n\(timestamp(cue.start, separator: ",")) --> \(timestamp(cue.end, separator: ","))\n\(cue.text)"
+				"\(index + 1)\n\(timestamp(cue.start, separator: ",")) --> \(timestamp(cue.end, separator: ","))\n\(escaped(cue.text))"
             }.joined(separator: "\n\n")
         } else {
             body = sorted.map { cue in
                 let identifier = cue.identifier.map { "\($0)\n" } ?? ""
                 let settings = cue.webVTTSettings.map { " \($0)" } ?? ""
-                return "\(identifier)\(timestamp(cue.start, separator: ".")) --> \(timestamp(cue.end, separator: "."))\(settings)\n\(cue.text)"
+				return "\(identifier)\(timestamp(cue.start, separator: ".")) --> \(timestamp(cue.end, separator: "."))\(settings)\n\(escaped(cue.text))"
             }.joined(separator: "\n\n")
         }
         let result = (format == .webVTT ? "WEBVTT\n\n" : "") + body + (body.isEmpty ? "" : "\n")
@@ -74,54 +167,6 @@ nonisolated enum CaptionFileCodec {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func decodeSubRip(_ source: String) throws -> [CaptionCue] {
-        try splitBlocks(source).enumerated().compactMap { offset, block in
-            var lines = block.components(separatedBy: "\n")
-            guard !lines.isEmpty else { return nil }
-            if Int(lines[0].trimmingCharacters(in: .whitespaces)) != nil { lines.removeFirst() }
-            guard let timingIndex = lines.firstIndex(where: { $0.contains("-->") }) else {
-                throw CaptionFileError.malformedCue(offset + 1, "The timing line is missing.")
-            }
-            let range = try parseTiming(lines[timingIndex], cueNumber: offset + 1, webVTT: false)
-            let text = visibleCaptionText(lines.dropFirst(timingIndex + 1).joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines))
-            return try CaptionCue(start: range.start, end: range.end, text: text).validated()
-        }
-    }
-
-    private static func decodeWebVTT(_ source: String) throws -> [CaptionCue] {
-        var blocks = splitBlocks(source)
-        guard let header = blocks.first,
-              header.components(separatedBy: "\n").first?.hasPrefix("WEBVTT") == true else {
-            throw CaptionFileError.malformedCue(1, "The WEBVTT header is missing.")
-        }
-        blocks.removeFirst()
-        var cueNumber = 0
-        var cues: [CaptionCue] = []
-        for block in blocks {
-            let lines = block.components(separatedBy: "\n")
-            guard let first = lines.first else { continue }
-            if first == "STYLE" || first == "REGION" || first.hasPrefix("NOTE") { continue }
-            cueNumber += 1
-            let timingIndex = first.contains("-->") ? 0 : 1
-            guard lines.indices.contains(timingIndex), lines[timingIndex].contains("-->") else {
-                throw CaptionFileError.malformedCue(cueNumber, "The timing line is missing.")
-            }
-            let parsed = try parseWebVTTTiming(lines[timingIndex], cueNumber: cueNumber)
-            let rawText = lines.dropFirst(timingIndex + 1).joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let identifier = timingIndex == 1 ? first.trimmingCharacters(in: .whitespaces) : nil
-            cues.append(try CaptionCue(
-                start: parsed.start,
-                end: parsed.end,
-                text: visibleCaptionText(rawText),
-                identifier: identifier?.isEmpty == false ? identifier : nil,
-                webVTTSettings: parsed.settings
-            ).validated())
-        }
-        return cues
-    }
-
     private static func splitBlocks(_ source: String) -> [String] {
         source.replacingOccurrences(of: "\\n[ \\t]*\\n", with: "\n\n", options: .regularExpression)
             .components(separatedBy: "\n\n")
@@ -161,10 +206,11 @@ nonisolated enum CaptionFileCodec {
               let minutes = Int(parts[parts.count - 2]), minutes >= 0, minutes < 60 else { return nil }
         let hours: Int
         if parts.count == 3 {
-            guard let parsedHours = Int(parts[0]), parsedHours >= 0 else { return nil }
+			guard let parsedHours = Int(parts[0]), parsedHours >= 0, parsedHours <= 99_999 else { return nil }
             hours = parsedHours
         } else { hours = 0 }
-        return ProjectTime(seconds: Double(hours * 3_600 + minutes * 60) + seconds)
+		let total = Double(hours * 3_600 + minutes * 60) + seconds
+		return ProjectTime(value: Int64((total * Double(ProjectTime.defaultTimescale)).rounded()), timescale: ProjectTime.defaultTimescale)
     }
 
     private static func timestamp(_ time: ProjectTime, separator: String) -> String {
@@ -176,9 +222,9 @@ nonisolated enum CaptionFileCodec {
 
     private static func visibleCaptionText(_ text: String) -> String {
         var result = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        for (entity, replacement) in ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&lrm;": "\u{200e}", "&rlm;": "\u{200f}", "&nbsp;": "\u{a0}"] {
+		for (entity, replacement) in ["&lt;": "<", "&gt;": ">", "&lrm;": "\u{200e}", "&rlm;": "\u{200f}", "&nbsp;": "\u{a0}"] {
             result = result.replacingOccurrences(of: entity, with: replacement)
         }
-        return result
+		return result.replacingOccurrences(of: "&amp;", with: "&")
     }
 }

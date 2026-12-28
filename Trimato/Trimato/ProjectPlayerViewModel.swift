@@ -1968,6 +1968,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func handleEditorKeyEvent(_ event: NSEvent) -> NSEvent? {
+		if NumericValueSlider.owns(event) { return event }
         if let window = cuttingBoardKeyboardWindow, event.window !== window { return event }
         // Effect buttons own Delete; it must not remove a timeline marker.
         if cuttingBoardKeyboardWindow != nil, cuttingBoardEffectControlFocused,

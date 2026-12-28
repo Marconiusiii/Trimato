@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import UniformTypeIdentifiers
 
@@ -140,6 +141,25 @@ nonisolated extension TrimatoProject {
         tracks[trackIndex].captionCues[cueIndex] = cue
     }
 
+	mutating func moveCaptions(_ ids: Set<UUID>, to destination: ProjectTime) throws {
+		guard let track = captionTrack else { throw CaptionFileError.invalidCue("Select a caption on the Captions track.") }
+		let selected = track.captionCues.filter { ids.contains($0.id) }
+		guard selected.count == ids.count, let first = selected.map(\.start).min(),
+			let last = selected.map(\.end).max() else {
+			throw CaptionFileError.invalidCue("Select the captions to move again.")
+		}
+		guard destination >= .zero, destination + (last - first) <= nonCaptionDuration else {
+			throw CaptionFileError.invalidCue("Move the playhead earlier so the selection fits in the project.")
+		}
+		try replaceCaptionCues(track.captionCues.map { cue in
+			guard ids.contains(cue.id) else { return cue }
+			var moved = cue
+			moved.start = destination + (cue.start - first)
+			moved.end = destination + (cue.end - first)
+			return moved
+		})
+	}
+
     mutating func removeCaptionCue(id: UUID) throws {
         guard let trackIndex = tracks.firstIndex(where: { track in
             track.captionCues.contains { $0.id == id }
@@ -154,4 +174,37 @@ nonisolated extension TrimatoProject {
         }
         tracks[index].captionCues = validated
     }
+}
+
+nonisolated struct CaptionImportReport: Identifiable, Sendable {
+	struct Row: Identifiable, Sendable {
+		let id = UUID()
+		let file: String
+		let issue: CaptionFileCodec.Issue
+	}
+
+	// Files have millisecond resolution. Ignore internal IDs and draft status when reimporting.
+	struct Key: Hashable {
+		let start, end: Int64
+		let text: String
+		let settings: String?
+
+		init(_ cue: CaptionCue) {
+			start = cue.start.cmTime.convertScale(1000, method: .roundHalfAwayFromZero).value
+			end = cue.end.cmTime.convertScale(1000, method: .roundHalfAwayFromZero).value
+			text = cue.text
+			settings = cue.webVTTSettings
+		}
+	}
+
+	let id = UUID()
+	var rows: [Row] = []
+	var imported = 0
+	var duplicates = 0
+
+	var summary: String {
+		let count = imported == 1 ? "1 caption imported." : "\(imported) captions imported."
+		if duplicates == 0 { return count }
+		return count + (duplicates == 1 ? " 1 duplicate skipped." : " \(duplicates) duplicates skipped.")
+	}
 }

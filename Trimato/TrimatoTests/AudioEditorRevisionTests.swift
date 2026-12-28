@@ -226,11 +226,11 @@ struct AudioEditorRevisionTests {
     @Test func nativeAudioSliderRespondsToVoiceOverArrows() async throws {
         var value = 0.0
         let host = NSHostingView(rootView: AudioValueSlider(label: "Bass", value: Binding(get: { value }, set: { value = $0 }),
-            range: -12...12, step: 0.5, unit: "dB", identifier: "trimato.test.bass"))
+			range: -12...12, step: 0.5, unit: "dB", identifier: "trimato.test.bass").environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 100), styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderBack(nil)
+		host.layoutSubtreeIfNeeded()
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(150))
         func attr(_ item: NSObject, _ key: String) -> Any? { item.responds(to: NSSelectorFromString(key)) ? item.value(forKey: key) : nil }
@@ -238,9 +238,9 @@ struct AudioEditorRevisionTests {
         let slider = try #require(children(host).first { attr($0, "accessibilityIdentifier") as? String == "trimato.test.bass" })
         #expect(attr(slider, "accessibilityRole") as? String == "AXSlider")
         for key: UInt16 in [126, 125] {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: key))
-            #expect(SettingsSliderKeyboard.handle(event, focused: slider, identifier: "trimato.test.bass") == nil)
+			let cell = try #require(slider as? NumericValueCell)
+			let adjusted = key == 126 ? cell.accessibilityPerformIncrement() : cell.accessibilityPerformDecrement()
+			#expect(adjusted)
             #expect(abs(value - (key == 126 ? 0.5 : 0)) < 0.01)
         }
     }

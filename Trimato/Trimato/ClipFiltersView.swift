@@ -452,7 +452,7 @@ struct ClipFilterParameters: View {
                 && (parameter.id != "noiseFloor" || !filter.detectsNoiseAutomatically)
         }) { parameter in
             if filter.kind.isAudio {
-                AudioValueSlider(label: parameter.label, value: valueBinding(parameter), range: parameter.range,
+				AudioValueSlider(label: parameter.id == "length" ? "Reverb length" : parameter.label, value: valueBinding(parameter), range: parameter.range,
                     step: parameter.step, unit: unit(parameter), identifier: "trimato.filter.\(parameter.id)")
             } else if filter.kind == .technicolor, parameter.id != "amount" {
                 Picker(parameter.label, selection: valueBinding(parameter, snap: true)) {
@@ -462,7 +462,12 @@ struct ClipFilterParameters: View {
                 }
                 .pickerStyle(.menu)
             } else {
-                Slider(value: valueBinding(parameter, snap: true), in: parameter.range) { Text(parameter.label) }
+				let pixels = filter.kind == .cropOrientation
+				let percent = filter.kind == .technicolor || filter.kind == .bleachBypass
+				ValueAdjustment(label: pixels ? parameter.label.replacingOccurrences(of: " in Pixels", with: "") : parameter.label,
+					value: valueBinding(parameter), range: parameter.range, step: parameter.step,
+					unit: pixels ? " px" : percent ? "%" : "",
+					identifier: "trimato.filter.\(parameter.id)", digits: pixels ? 0 : 6)
             }
         }
         if filter.kind == .tone {
@@ -481,7 +486,7 @@ struct ClipFilterParameters: View {
 
     private func unit(_ parameter: FilterParameter) -> String {
         if filter.kind == .vocalIsolation { return "percent" }
-        if parameter.id == "delay" { return "milliseconds" }
+		if parameter.id == "delay" { return "milliseconds" }
         if filter.kind == .plateReverb { return parameter.id == "length" ? "seconds" : "percent" }
         if ["highpass", "lowpass"].contains(parameter.id) { return "Hz" }
         if parameter.id == "target" { return "LUFS" }

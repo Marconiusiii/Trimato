@@ -20,7 +20,12 @@ nonisolated enum CaptionOverlayRenderer {
 
         try addCaptionLayers(cues: cues, to: root, renderSize: renderSize, duration: duration)
 
-        videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
+		// The SDR Core Animation pass can replace non-709 footage with white
+		// when the composition forces Rec. 709. Inherit the source color properties.
+		videoComposition.colorPrimaries = nil
+		videoComposition.colorTransferFunction = nil
+		videoComposition.colorYCbCrMatrix = nil
+		videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
             postProcessingAsVideoLayer: video,
             in: root
         )

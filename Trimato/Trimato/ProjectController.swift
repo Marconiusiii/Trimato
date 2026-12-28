@@ -70,10 +70,47 @@ final class ProjectController: ObservableObject {
         return editingClipIDs.intersection(track.clips.map(\.id))
     }
 
+	var selectedEditingCaptionIDs: Set<UUID> {
+		guard !editingClipIDs.isEmpty, let track = activeTimelineTrack,
+			track.kind == .captions, track.recordingPurpose != .descriptionTranscript else { return [] }
+		return editingClipIDs.intersection(track.captionCues.map(\.id))
+	}
+
+	func toggleTimelineSelection(id: UUID) {
+		guard let track = activeTimelineTrack, track.kind == .captions else {
+			toggleEditingClip(id: id)
+			return
+		}
+		guard track.recordingPurpose != .descriptionTranscript, track.captionCues.contains(where: { $0.id == id }) else { return }
+		if editingClipIDs.remove(id) != nil {
+			announce("Caption deselected", priority: .high)
+		} else {
+			editingClipIDs.insert(id)
+			announce("Caption selected", priority: .high)
+		}
+	}
+
+	func moveCaptionsToPlayhead(id: UUID) {
+		let selected = selectedEditingCaptionIDs
+		let ids: Set<UUID> = selected.contains(id) ? selected : [id]
+		let destination = timelinePlayhead
+		do {
+			try mutateProjectThrowing(actionName: ids.count > 1 ? "Move Captions" : "Move Caption") {
+				try $0.moveCaptions(ids, to: destination)
+			}
+			selectedCaptionCueID = id
+			selection = .project
+			requestTimelineFocusRestore(to: .caption(id))
+		} catch {
+			presentedError = ProjectPresentedError(title: ids.count > 1 ? "Could Not Move Captions" : "Could Not Move Caption",
+				message: error.localizedDescription)
+		}
+	}
+
     func deselectAllEditingClips() {
         guard !editingClipIDs.isEmpty else { return }
         editingClipIDs.removeAll()
-        announce("All clips deselected", priority: .high)
+		announce(activeTimelineTrack?.kind == .captions ? "All captions deselected" : "All clips deselected", priority: .high)
     }
 
     func toggleEditingClip(id: UUID) {
@@ -114,6 +151,8 @@ final class ProjectController: ObservableObject {
     @Published private(set) var timelineContentRevision = 0
     @Published private(set) var applyingTransitionName: String?
     @Published private(set) var applyingTransitionProgress: Double?
+	@Published var pendingCaptionImport: CaptionImportReport?
+	@Published var captionImportReport: CaptionImportReport?
     @Published var isImporting = false
     @Published private(set) var isRelinkingMedia = false
     @Published var folderRelinkSession: FolderRelinkSession?
@@ -2483,7 +2522,10 @@ final class ProjectController: ObservableObject {
                 canCancelImport = false
                 importTask = nil
             }
-            guard let handling = await mediaFiles.importHandling(), !Task.isCancelled else { return }
+			// Caption files are read into the project, never transferred into Clips.
+			let captionsOnly = urls.allSatisfy { !$0.hasDirectoryPath && ProjectImportCoordinator.isCaptionFile($0) }
+			let choice = captionsOnly ? ImportedFileHandling.keep : await mediaFiles.importHandling()
+			guard let handling = choice, !Task.isCancelled else { return }
             if handling == .move, projectSaveCoordinator?.projectURL == nil {
                 presentedError = .init(title: "Save Project First", message: "Save the project before moving imported media into its Clips folder.")
                 return
@@ -2494,7 +2536,9 @@ final class ProjectController: ObservableObject {
                 var assets: [MediaAssetRecord]
             }
             var groups: [ImportGroup] = []
-            var importedCaptionCues: [CaptionCue] = []
+			var importedCaptionCues: [CaptionCue] = []
+			var report = CaptionImportReport()
+			var seen = Set((project.captionTrack?.captionCues ?? []).map(CaptionImportReport.Key.init))
             var failures: [(name: String, message: String)] = []
             var importPaths = Set(project.media.map {
                 URL(fileURLWithPath: $0.originalPath).standardizedFileURL.path
@@ -2579,11 +2623,16 @@ final class ProjectController: ObservableObject {
                         guard !Task.isCancelled else { return }
                         importDetail = "\(candidate.lastPathComponent): Importing captions"
                         do {
-                            let cues = try await ProjectImportCoordinator.importCaptionCues(at: candidate)
-                            if let last = cues.map(\.end).max(), last > project.nonCaptionDuration {
-                                throw CaptionFileError.invalidCue("A caption ends after the project media.")
-                            }
-                            importedCaptionCues.append(contentsOf: cues)
+							let limit = project.nonCaptionDuration
+							guard limit.isPositive else {
+								throw CaptionFileError.invalidCue("Add audio or video to the timeline before importing captions.")
+							}
+							let result = try await ProjectImportCoordinator.readCaptions(at: candidate, limit: limit)
+							report.rows += result.issues.map { .init(file: candidate.lastPathComponent, issue: $0) }
+							for cue in result.cues {
+								if seen.insert(.init(cue)).inserted { importedCaptionCues.append(cue) }
+								else { report.duplicates += 1 }
+							}
                         } catch {
                             failures.append((candidate.lastPathComponent, error.localizedDescription))
                         }
@@ -2640,6 +2689,15 @@ final class ProjectController: ObservableObject {
             } else if !importedCaptionCues.isEmpty {
                 announce("Imported \(importedCaptionCues.count) caption\(importedCaptionCues.count == 1 ? "" : "s")")
             }
+			if !report.rows.isEmpty || report.duplicates > 0 {
+				report.imported = importedCaptionCues.count
+				for failure in failures {
+					report.rows.append(.init(file: failure.name, issue: .init(number: 0, time: "", message: failure.message, text: "")))
+				}
+				importOutcome = failures.isEmpty && (report.imported > 0 || report.duplicates > 0) ? .completed : .failed
+				pendingCaptionImport = report
+				return
+			}
             if !failures.isEmpty {
                 importOutcome = .failed
                 let details = failures.map { "\($0.name): \($0.message)" }.joined(separator: "\n")

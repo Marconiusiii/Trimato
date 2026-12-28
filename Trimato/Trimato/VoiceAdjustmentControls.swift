@@ -8,9 +8,6 @@ final class VoiceAdjustmentWork: ObservableObject {
     @Published private(set) var playing = false
     @Published var message: ApplicationMessageDescriptor?
     let player = AVPlayer()
-    private let sliderKeyboard = SettingsSliderKeyboard(identifier: "trimato.voice.level")
-    func startKeyboard() { sliderKeyboard.start() }
-    func stopKeyboard() { sliderKeyboard.stop() }
     private let processingSound: ProcessingSound
     private var task: Task<Void, Never>?
     private var files: [URL] = []
@@ -137,10 +134,8 @@ struct VoiceAdjustmentControls: View {
             }
             Text(settings.targetLoudness == nil ? "Voice is not matched." : (settings.matchingActive ? "Voice matching enabled." : "Voice matching disabled."))
             VoiceSmoothingControls(settings: $settings)
-            Slider(value: $settings.level, in: -12...12, step: 0.5) { Text("Voice level") }
-                .accessibilityValue(AudioClipControlSpecification.spokenDecibels(settings.level))
-                .accessibilityIdentifier("trimato.voice.level")
-            Text(AudioClipControlSpecification.visibleDecibels(settings.level)).accessibilityHidden(true)
+			AudioValueSlider(label: "Voice level", value: $settings.level, range: -12...12,
+				step: 0.5, unit: "dB", identifier: "trimato.voice.level")
             rowLayout {
                 Button("Reset voice adjustments") {
                     settings.targetLoudness = nil
@@ -159,8 +154,7 @@ struct VoiceAdjustmentControls: View {
             }
         }
         .disabled(work.busy)
-        .onAppear { work.startKeyboard() }
-        .onDisappear { work.stopKeyboard(); work.cancel() }
+		.onDisappear { work.cancel() }
     }
 }
 

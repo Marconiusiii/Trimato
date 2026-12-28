@@ -227,7 +227,10 @@ struct GeneratorView: View {
                 }
                 .pickerStyle(.segmented)
 
-                TextField(session.durationUnit.fieldLabel, value: $session.durationValue, format: .number, prompt: Text(""))
+				ValueAdjustment(label: session.durationUnit.fieldLabel, value: $session.durationValue,
+					range: session.usesFrames ? 1...max(1, (86400 * session.definition.frameRate).rounded(.down)) : 0.000001...86400,
+					step: session.usesFrames ? 1 : 0.1, digits: session.usesFrames ? 0 : 6,
+					minimumDigits: session.usesFrames ? 0 : 1)
 
                 if session.editing == nil {
                     Picker("Destination Track", selection: $session.trackID) {

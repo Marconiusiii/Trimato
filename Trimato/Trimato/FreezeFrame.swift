@@ -126,7 +126,7 @@ struct FreezeFrameDurationWindow: View {
 	var body: some View {
 		let parsedDuration = FreezeFrameRequest.duration(from: duration)
 		VStack(alignment: .leading, spacing: 16) {
-			TransitionDurationField(text: $duration)
+			TransitionDurationField(text: $duration, minimum: 0.01)
 				.focused($editingDuration)
 				.defaultFocus($editingDuration, true)
 			HStack {

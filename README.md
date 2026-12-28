@@ -62,6 +62,16 @@ For editing instructions and keyboard shortcuts, open the Trimato Manual from th
 - [Browse the Manual source.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/index.html)
 - [Read the keyboard shortcut reference.](Trimato/Trimato/Trimato.help/Contents/Resources/en.lproj/keyboard-shortcuts.html)
 
+## Adjusting values
+
+In the Mixer, effects, Cutting Boards, recording controls, generators, and transitions, use the arrow keys for one increment or Shift-Arrow for ten. Press Return or click the displayed number to enter a value. Press Return to apply it or Escape to cancel. VoiceOver also offers Enter Value in the Actions menu.
+
+## Trimato design system
+
+Use the shared numerical adjustment control for bounded, adjustable settings. Give each setting a visible label, range, increment, unit, and the precision it needs. Keep the displayed units separate from stored values. For example, Mixer pan uses signed percentages while the project stores a ratio. Keep timecode navigation, color entry, and choices such as export formats in their dedicated controls.
+
+The adjustment uses Trimato’s text size and accent color. The native slider and its temporary text field share the same label. Keep one editable control in the navigation order, preserve the original value on Escape, and let the active control handle its keys before playback shortcuts.
+
 ## Building from source
 
 1. Clone or download this repository.

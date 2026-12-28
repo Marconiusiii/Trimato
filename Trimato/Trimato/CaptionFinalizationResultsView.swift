@@ -104,3 +104,39 @@ struct CaptionFinalizationResultsView: View {
         showCaption(selection)
     }
 }
+
+struct CaptionImportResultsView: View {
+	let report: CaptionImportReport
+	@Environment(\.dismiss) private var dismiss
+	@State private var selection: UUID?
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: EditorTheme.sectionSpacing) {
+			Text("Caption Import Results").editorFont(.title2).accessibilityAddTraits(.isHeader)
+			Text(report.summary).editorFont(.body)
+			if !report.rows.isEmpty {
+				Table(report.rows, selection: $selection) {
+					TableColumn("File", value: \.file)
+					TableColumn("Caption") { row in
+						Text(row.issue.number == 0 ? "" : String(row.issue.number))
+					}
+					TableColumn("Start", value: \.issue.time)
+					TableColumn("Result", value: \.issue.message).width(min: 220)
+				}
+				.frame(minWidth: 640, minHeight: 180, idealHeight: 240)
+				if let row = report.rows.first(where: { $0.id == selection }) {
+					Text(row.issue.message).editorFont(.body)
+					if !row.issue.text.isEmpty {
+						Text(row.issue.text).editorFont(.body).textSelection(.enabled)
+					}
+				}
+			}
+			HStack {
+				Spacer()
+				Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+			}
+		}
+		.padding(EditorTheme.dialogPadding)
+		.frame(minWidth: 360)
+	}
+}

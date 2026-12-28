@@ -196,6 +196,7 @@ struct TimelineKeyboardBridge: NSViewRepresentable {
     let keyboardSelection: TimelineElementSelection?
     let movingClipID: UUID?
     var nativeFocus: TimelineNativeFocus? = nil
+	var allowsCaptionSelection = false
     var isMoving: Bool { movingClipID != nil }
     var allowsNudging: (TimelineElementSelection) -> Bool = { _ in false }
     var contains: (TimelineElementSelection) -> Bool = { _ in true }
@@ -307,7 +308,11 @@ struct TimelineKeyboardBridge: NSViewRepresentable {
             guard let target,
                   let action = TimelineKeyAction.resolve(keyCode: event.keyCode, modifiers: event.modifierFlags, isMoving: bridge.isMoving || (mouseSource != nil && (!voiceOver || mouseSource == target)), allowsNudging: bridge.allowsNudging(target), characters: event.charactersIgnoringModifiers) else { return event }
             if action == .toggleSelection {
-                guard case .clip = target else { return event }
+				switch target {
+				case .clip: break
+				case .caption where bridge.allowsCaptionSelection: break
+				default: return event
+				}
             }
             guard bridge.contains(target) else {
                 if voiceOver { consumedKeys.insert(event.keyCode); return nil }
@@ -404,11 +409,15 @@ struct TimelineCollectionItemModel: Equatable {
     var isActionTarget = false
 
     var selectionTrait: AccessibilityTraits {
-        if case .clip = selection, isSelected { return .isSelected }
+		if case .clip = selection, isSelected { return .isSelected }
+		if case .caption = selection, isSelected { return .isSelected }
         return []
     }
 
-    var selectionActionTitle: String { isSelected ? "Deselect Clip" : "Select Clip" }
+	var selectionActionTitle: String {
+		if case .caption = selection { return isSelected ? "Deselect Caption" : "Select Caption" }
+		return isSelected ? "Deselect Clip" : "Select Clip"
+	}
 }
 
 struct TimelineCollectionActions {
@@ -426,7 +435,9 @@ struct TimelineCollectionActions {
     let toggleClipMovement: (UUID) -> Void
     let moveClip: (TimelineMoveDestination, UUID) -> Void
     let canMoveClip: (TimelineMoveDestination, UUID) -> Bool
-    let movePlayheadToCaption: (UUID) -> Void
+	let movePlayheadToCaption: (UUID) -> Void
+	var moveCaptions: (UUID) -> Void = { _ in }
+	var captionSelection: Set<UUID> = []
     let delete: (TimelineElementSelection) -> Void
     let deleteMedia: (UUID) -> Void
 }
@@ -740,6 +751,16 @@ struct TimelineClipsCollection: NSViewRepresentable {
                     self?.actions?.movePlayheadToCaption(id)
                 }
                 menu.addItem(.separator())
+				if let model = models.first(where: { $0.selection == selection }), !model.isDescription {
+					add(model.selectionActionTitle, to: menu) { [weak self] in self?.actions?.toggleSelection(id) }
+					if let actions, !actions.captionSelection.isEmpty {
+						add("Deselect All Captions", to: menu, action: actions.deselectAll)
+					}
+					let group = model.isSelected && (actions?.captionSelection.count ?? 0) > 1
+					add(group ? "Move Selected Captions to Playhead" : "Move Caption to Playhead", to: menu) {
+						[weak self] in self?.actions?.moveCaptions(id)
+					}
+				}
                 add("Edit \(noun)…", to: menu) { [weak self] in self?.actions?.activate(selection) }
                 add("Delete \(noun)", to: menu) { [weak self] in self?.actions?.delete(selection) }
             }
@@ -868,6 +889,9 @@ struct TimelineNativeButton: View {
             .focused($keyboardFocused)
             .contextMenu { TimelineNativeMenu(items: menu(model.selection).items) }
             .accessibilityActions {
+				if case .caption(let id) = model.selection, !model.isDescription {
+					Button(model.selectionActionTitle) { toggleSelection(id) }
+				}
                 if case .clip(let id) = model.selection {
                     Button(model.selectionActionTitle) { toggleSelection(id) }
                 }

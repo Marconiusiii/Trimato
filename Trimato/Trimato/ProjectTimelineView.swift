@@ -192,6 +192,8 @@ struct ProjectTimelineView: View {
             keyboardSelection: keyboardFocusedElement,
             movingClipID: controller.movingTimelineClipID,
             nativeFocus: nativeTimelineFocus,
+			allowsCaptionSelection: controller.activeTimelineTrack?.kind == .captions &&
+				controller.activeTimelineTrack?.recordingPurpose != .descriptionTranscript,
             allowsNudging: { element in
                 guard case .clip(let id) = element else { return false }
                 return controller.canNudgeTimelineClip(id: id)
@@ -355,7 +357,7 @@ struct ProjectTimelineView: View {
                 renameClip: beginRenamingClip,
                 copyClip: controller.copyTimelineClip,
                 pasteClipAfter: controller.pasteCopiedTimelineClip,
-                toggleSelection: controller.toggleEditingClip,
+				toggleSelection: controller.toggleTimelineSelection,
                 hasGroupSelection: controller.selectedEditingClipIDs.count > 1,
 				cuttingBoardTitle: cuttingBoardTitle,
                 openSelectedClips: openClipsFromMenu,
@@ -364,7 +366,9 @@ struct ProjectTimelineView: View {
                 toggleClipMovement: controller.toggleClipMovement,
                 moveClip: { destination, id in controller.moveClip(to: destination, targetID: id) },
                 canMoveClip: { destination, id in controller.canMoveClip(to: destination, targetID: id) },
-                movePlayheadToCaption: controller.movePlayheadToCaption,
+				movePlayheadToCaption: controller.movePlayheadToCaption,
+				moveCaptions: controller.moveCaptionsToPlayhead,
+				captionSelection: controller.selectedEditingCaptionIDs,
                 delete: deleteTimelineElement,
                 deleteMedia: beginDeletingMedia
             ),
@@ -419,7 +423,8 @@ struct ProjectTimelineView: View {
     }
 
     private var timelineCollectionItems: [TimelineCollectionItemModel] {
-        let selectedIDs = controller.selectedEditingClipIDs
+		let selectedIDs = controller.selectedEditingClipIDs
+		let captionIDs = controller.selectedEditingCaptionIDs
         let actionTarget = controller.selectedTimelineClip?.id
         return timelineElements.map { element in
             switch element.content {
@@ -459,9 +464,10 @@ struct ProjectTimelineView: View {
                     subtitle: nil,
                     accessibilityValue: "",
                     accessibilityHint: cue.isDescription ? "Enter opens Describer." : "Enter edits the caption.",
-                    isSelected: controller.movingTimelineClipID == nil && controller.selectedCaptionCueID == cue.id,
-                    isTransition: false,
-                    isDescription: cue.isDescription
+					isSelected: captionIDs.contains(cue.id),
+					isTransition: false,
+					isDescription: cue.isDescription,
+					isActionTarget: controller.selectedCaptionCueID == cue.id
                 )
             }
         }
@@ -504,6 +510,17 @@ struct ProjectTimelineView: View {
         } else if let cue = controller.selectedCaptionCue {
             Button(cue.isDescription ? "Move Playhead to Description" : "Move Playhead to Caption") { controller.movePlayheadToCaption(id: cue.id) }
             Divider()
+			if !cue.isDescription {
+				let ids = controller.selectedEditingCaptionIDs
+				let selected = ids.contains(cue.id)
+				Button(selected ? "Deselect Caption" : "Select Caption") { controller.toggleTimelineSelection(id: cue.id) }
+				if !ids.isEmpty {
+					Button("Deselect All Captions") { controller.deselectAllEditingClips() }
+				}
+				Button(selected && ids.count > 1 ? "Move Selected Captions to Playhead" : "Move Caption to Playhead") {
+					controller.moveCaptionsToPlayhead(id: cue.id)
+				}
+			}
             Button(cue.isDescription ? "Edit Description…" : "Edit Caption…") { openCaptionEditor(cue) }
             Button(cue.isDescription ? "Delete Description" : "Delete Caption", role: .destructive) { deleteCaptionCue(cue.id) }
         }
@@ -715,6 +732,10 @@ struct ProjectTimelineView: View {
     }
 
     func performTimelineKey(_ action: TimelineKeyAction, _ target: TimelineElementSelection) {
+		if action == .toggleSelection, case .caption(let id) = target {
+			controller.toggleTimelineSelection(id: id)
+			return
+		}
         if action == .openEditor { activateTimelineElement(target); return }
         if action == .delete { deleteTimelineElement(target); return }
         guard case .clip(let id) = target else { return }
