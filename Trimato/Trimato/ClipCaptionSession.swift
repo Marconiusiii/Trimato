@@ -116,7 +116,10 @@ final class ClipCaptionSession: ObservableObject {
 	}
 
 	func appendedCues(_ segments: [SourceSegment]) -> [CaptionCue] {
-		guard includeOnAppend else { return [] }
+		includeOnAppend ? projectCues(segments) : []
+	}
+
+	func projectCues(_ segments: [SourceSegment]) -> [CaptionCue] {
 		return map.project(segments.map { $0.sourceRange.cmTimeRange })
 	}
 

@@ -74,7 +74,30 @@ final class SecurityScopedResourceAccess {
 
 @MainActor
 final class StandaloneClipCommandContext: ObservableObject {
-    @Published private(set) var isCreatingProject = false
+	enum Creation {
+		case idle, building, ready(TrimatoProject), cancelled, failed(String)
+
+		var requestsDismissal: Bool {
+			switch self {
+			case .idle, .building: false
+			case .ready, .cancelled, .failed: true
+			}
+		}
+
+		var outcome: OperationProgressOutcome {
+			switch self {
+			case .failed: .failed
+			case .cancelled: .cancelled
+			default: .completed
+			}
+		}
+	}
+
+	@Published private(set) var creation = Creation.idle
+	var isCreatingProject: Bool {
+		if case .idle = creation { return false }
+		return true
+	}
     @Published var creationError: String?
     private(set) weak var viewModel: VideoPlayerViewModel?
     private var createAction: (() -> Void)?
@@ -126,9 +149,9 @@ final class StandaloneClipCommandContext: ObservableObject {
     }
 
     func createProject() {
-        guard canCreateProject else { return }
-        isCreatingProject = true
-        createAction?()
+		guard canCreateProject, let createAction else { return }
+		creation = .building
+		createAction()
     }
 
     func close() {
@@ -137,14 +160,37 @@ final class StandaloneClipCommandContext: ObservableObject {
         saveCoordinator?.requestClose { _ in }
     }
 
-    func finishCreatingProject() {
-        isCreatingProject = false
-    }
+	func finishCreatingProject(_ result: Creation) {
+		guard case .building = creation, result.requestsDismissal else { return }
+		creation = result
+	}
 
-    func failCreatingProject(_ error: Error) {
-        isCreatingProject = false
-        creationError = error.localizedDescription
-    }
+	func takeCreatedProject() -> TrimatoProject? {
+		guard creation.requestsDismissal else { return nil }
+		defer { creation = .idle }
+		switch creation {
+		case .ready(let project): return project
+		case .failed(let message): creationError = message
+		default: break
+		}
+		return nil
+	}
+}
+
+struct ClipProjectProgress: ViewModifier {
+	@ObservedObject var context: StandaloneClipCommandContext
+	let cancel: () -> Void
+	let present: (TrimatoProject) -> Void
+
+	func body(content: Content) -> some View {
+		let state = context.creation
+		let building = context.isCreatingProject && !state.requestsDismissal
+		return content.operationProgress(building ? OperationProgress(
+			title: "Creating Project", cancel: cancel, presentsFailureMessage: true
+		) : nil, outcome: state.outcome, completionRequested: state.requestsDismissal) {
+			if let project = context.takeCreatedProject() { present(project) }
+		}
+	}
 }
 
 @MainActor
@@ -334,7 +380,6 @@ struct StandaloneClipEditorView: View {
     @State private var effects: StandaloneClipEffects?
     @State private var effectsError: String?
     @State private var creationTask: Task<Void, Never>?
-    @State private var pendingProject: TrimatoProject?
     @State private var readyAnnouncement = ClipReadyAnnouncementPolicy()
     @StateObject private var loadingPresentation = ClipLoadingPresentation()
 
@@ -378,11 +423,8 @@ struct StandaloneClipEditorView: View {
             if preparing { loadingPresentation.begin() }
             else { loadingPresentation.finish() }
         }
-        .operationProgress(commandContext.isCreatingProject ? OperationProgress(
-            title: "Creating Project", cancel: { creationTask?.cancel() }
-        ) : nil, outcome: commandContext.creationError == nil ? .completed : .failed,
-                           completionPending: pendingProject != nil,
-                           dismissed: finishProjectPresentation)
+		.modifier(ClipProjectProgress(context: commandContext, cancel: { creationTask?.cancel() },
+			present: finishProjectPresentation))
         .task(id: viewModel.hasMedia) { await prepareEffects() }
         .onDisappear {
             effects?.preview.reset()
@@ -495,13 +537,11 @@ struct StandaloneClipEditorView: View {
             do {
                 let project = try await viewModel.makeProjectFromCurrentClip(filters: filters)
                 try Task.checkCancellation()
-                pendingProject = project
-                commandContext.finishCreatingProject()
-            } catch is CancellationError {
-                commandContext.finishCreatingProject()
-            } catch {
-                commandContext.failCreatingProject(error)
-            }
+				commandContext.finishCreatingProject(.ready(project))
+			} catch {
+				commandContext.finishCreatingProject(Task.isCancelled || error is CancellationError
+					? .cancelled : .failed(error.localizedDescription))
+			}
         }
     }
 
@@ -517,9 +557,7 @@ struct StandaloneClipEditorView: View {
         ClipLoadingSpeech.post(announcement)
     }
 
-    private func finishProjectPresentation() {
-        guard !commandContext.isCreatingProject, let project = pendingProject else { return }
-        pendingProject = nil
+	private func finishProjectPresentation(_ project: TrimatoProject) {
         SingleProjectCoordinator.prepareForReplacement { allowed in
             guard allowed else { return }
             newDocument { ProjectDocument(project: project, isExplicitlySaved: false) }

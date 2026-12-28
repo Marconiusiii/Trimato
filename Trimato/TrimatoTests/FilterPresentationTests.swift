@@ -271,6 +271,42 @@ struct FilterPresentationTests {
         #expect(reopened.tracks.first { $0.kind == (video ? .video : .audio) }?.clips.first?.filters == [effect])
     }
 
+	@Test func creatingProjectDismissesProgressBeforePresentingOnce() async throws {
+		let url = try AudioEditorRevisionTests().fixture(duration: 1) { _ in 0.2 }
+		defer { try? FileManager.default.removeItem(at: url) }
+		let model = VideoPlayerViewModel(announcementHandler: { _ in })
+		model.player.isMuted = true
+		model.load(url: url)
+		defer { model.closeMedia() }
+		for _ in 0..<500 where !model.canCreateProjectFromClip {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		let project = try await model.makeProjectFromCurrentClip()
+		let context = StandaloneClipCommandContext(viewModel: model)
+		context.configureCreateAction {}
+		func progressVisible() -> Bool {
+			NSApp.windows.contains { $0.title == "Creating Project" && $0.isVisible }
+		}
+		var presentations = [UUID]()
+		let window = host(Text("Clip").modifier(ClipProjectProgress(context: context,
+			cancel: { context.finishCreatingProject(.cancelled) }, present: { result in
+				#expect(!progressVisible())
+				presentations.append(result.id)
+			})))
+		defer { window.close() }
+		for result in [StandaloneClipCommandContext.Creation.cancelled, .failed("Failure"), .ready(project)] {
+			context.createProject()
+			for _ in 0..<200 where !progressVisible() { try await Task.sleep(for: .milliseconds(10)) }
+			try #require(progressVisible())
+			context.finishCreatingProject(result)
+			for _ in 0..<300 where context.isCreatingProject { try await Task.sleep(for: .milliseconds(10)) }
+			try #require(!progressVisible() && !context.isCreatingProject)
+			if case .failed(let message) = result { #expect(context.creationError == message) }
+			context.creationError = nil
+		}
+		#expect(presentations == [project.id])
+	}
+
     @Test func finderCuttingBoardOffersNativeEffectActions() async throws {
         let url = try AudioEditorRevisionTests().fixture(duration: 1) { _ in 0.2 }
         defer { try? FileManager.default.removeItem(at: url) }

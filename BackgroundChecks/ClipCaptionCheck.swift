@@ -120,6 +120,78 @@ private struct CaptionMenuHost: View {
 		}
 	}
 
+	static func checkCreation(input: URL, guide: URL, audio: Bool) async throws {
+		let model = VideoPlayerViewModel(announcementHandler: { _ in })
+		model.player.isMuted = true
+		defer { model.closeMedia() }
+		do {
+			_ = try await model.makeProjectFromCurrentClip()
+			throw ExportProblem("Created a project without media")
+		} catch StandaloneProjectCreationError.clipNotReady {}
+		model.load(url: input, initialInMarker: t(0.5), initialOutMarker: t(1.5),
+			initialStandaloneMix: audio ? .neutral : nil)
+		for _ in 0..<2000 where model.isLoadingMedia { try await Task.sleep(for: .milliseconds(5)) }
+		let task = Task { @MainActor in try await model.makeProjectFromCurrentClip() }
+		let progress = OperationProgressWindowSession(operation: OperationProgress(
+			title: "Creating Project", cancel: { task.cancel() }), postsAnnouncements: false)
+		progress.cancel()
+		do {
+			_ = try await task.value
+			throw ExportProblem("Cancelled creation returned a project")
+		} catch is CancellationError {}
+		var dismissals = 0
+		progress.finish(outcome: .cancelled) { dismissals += 1 }
+		precondition(progress.isFinished && progress.outcome == .cancelled && dismissals == 0)
+		progress.completeDismissal()
+		progress.completeDismissal()
+		precondition(dismissals == 1)
+		let plain = try await model.makeProjectFromCurrentClip()
+		precondition(plain.captionTrack == nil)
+		await model.captions.load(guide)
+		let effect = ClipFilter(kind: audio ? .tone : .brightnessContrast)
+		let marked = try await model.makeProjectFromCurrentClip(filters: [effect])
+		guard let selected = marked.captionTrack?.sortedCaptionCues else { throw ExportProblem("Missing marked captions") }
+		precondition(selected.map(\.start) == [.zero, t(0.5)] && selected.map(\.end) == [t(0.4),t(1)])
+		model.deleteSelection()
+		for _ in 0..<2000 where model.isApplyingEdit { try await Task.sleep(for: .milliseconds(5)) }
+		let edited = try await model.makeProjectFromCurrentClip(filters: [effect])
+		let reopened = try JSONDecoder().decode(TrimatoProject.self, from: JSONEncoder().encode(edited))
+		guard let cues = reopened.captionTrack?.sortedCaptionCues else { throw ExportProblem("Missing edited captions") }
+		precondition(cues.map(\.text) == ["Beginning","Second passage"])
+		precondition(cues.map(\.start) == [.zero,t(0.5)] && cues.map(\.end) == [t(0.5),t(1)])
+		precondition(reopened.tracks.flatMap(\.clips).contains { $0.filters == [effect] })
+		let context = StandaloneClipCommandContext(viewModel: model)
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+			styleMask: [.titled], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		defer { window.close() }
+		var presented = [UUID]()
+		let host = NSHostingView(rootView: Text("Clip").modifier(ClipProjectProgress(context: context,
+			cancel: {}, present: { presented.append($0.id) })))
+		window.contentView = host
+		for result in [StandaloneClipCommandContext.Creation.cancelled, .failed("Test failure"), .ready(edited), .ready(marked)] {
+			let before = presented
+			context.configureCreateAction { [weak context] in context?.finishCreatingProject(result) }
+			context.createProject()
+			context.createProject()
+			for _ in 0..<100 where context.isCreatingProject {
+				host.layoutSubtreeIfNeeded()
+				host.display()
+				try await Task.sleep(for: .milliseconds(5))
+			}
+			guard !context.isCreatingProject, !window.isVisible, !NSApp.isActive else {
+				throw ExportProblem("Fast project handoff failed")
+			}
+			if case .ready(let project) = result { precondition(presented == before + [project.id]) }
+			else { precondition(presented == before) }
+			if case .failed(let message) = result { precondition(context.creationError == message) }
+			else { precondition(context.creationError == nil) }
+			context.creationError = nil
+			precondition(context.takeCreatedProject() == nil)
+		}
+		print("PASS project creation, selection, deletion, effects, reopen, immediate handoff, cancellation, failure, retry",input.lastPathComponent)
+	}
+
 	static func main() async throws {
 		NSApplication.shared.setActivationPolicy(.prohibited)
 		NSApplication.shared.finishLaunching()
@@ -169,6 +241,11 @@ private struct CaptionMenuHost: View {
 			let source = MediaAssetRecord(name: "Workshop", originalPath: movie.path, duration: ProjectTime(length),
 				naturalWidth: 640, naturalHeight: 360, frameRate: 25, hasAudio: true, sourceEdit: [], playbackMode: .nativePassthrough)
 			let segments = edited.sourceRanges(in: span(1,4)).map { SourceSegment(sourceRange: ProjectTimeRange($0)) }
+			let created = try StandaloneClipProjectBuilder.build(asset: source, timelineSegments: segments,
+				captions: captions.projectCues(segments))
+			let createdCues = created.captionTrack?.sortedCaptionCues ?? []
+			precondition(createdCues.map(\.text) == selected.map(\.text))
+			precondition(createdCues.map(\.start) == selected.map(\.start) && createdCues.map(\.end) == selected.map(\.end))
 			var project = TrimatoProject(name: "Placement")
 			project.media = [source]
 			_ = try project.append(asset: source, segments: [SourceSegment(sourceRange: ProjectTimeRange(span(0,5)))])
@@ -238,6 +315,7 @@ private struct CaptionMenuHost: View {
 				["testsrc2=size=320x180:rate=30:duration=3","-f","lavfi","-i","sine=frequency=440:duration=3",
 				 "-c:v","prores_ks","-c:a","pcm_s16le"]
 			_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-f","lavfi","-i"] + args + [input.path])
+			try await checkCreation(input: input, guide: guide, audio: audioOnly)
 			var spoken = [String]()
 			let player = VideoPlayerViewModel(announcementHandler: { spoken.append($0) })
 			player.player.isMuted = true

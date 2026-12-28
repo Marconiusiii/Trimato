@@ -89,11 +89,13 @@ nonisolated enum ClipEditorAccessibilityIdentifier {
 enum StandaloneClipProjectBuilder {
     static func build(
         asset: MediaAssetRecord,
-        timelineSegments: [SourceSegment], filters: [ClipFilter] = [], mix: StandaloneClipMix? = nil
+		timelineSegments: [SourceSegment], filters: [ClipFilter] = [], mix: StandaloneClipMix? = nil,
+		captions: [CaptionCue] = []
     ) throws -> TrimatoProject {
         var project = TrimatoProject(name: "\(asset.name) Project")
         project.media.append(asset)
-        let id = try project.append(asset: asset, segments: timelineSegments)
+		let id = try project.append(asset: asset, segments: timelineSegments)
+		try project.appendCaptions(captions, to: id)
         if !filters.isEmpty { try project.setClipEffects(id: id, audio: nil, filters: filters) }
         if let mix, let index = project.tracks.firstIndex(where: { $0.clips.contains(where: { $0.id == id }) }) {
             project.tracks[index].mix = mix.track
@@ -220,7 +222,8 @@ final class VideoPlayerViewModel: ObservableObject {
     private(set) var silenceEditGeneration = UUID()
     private var mediaSource: MediaSource?
     private var hasSpatialAudio = false
-    let captions = ClipCaptionSession()
+	let captions = ClipCaptionSession()
+	private var captionReadingObservation: AnyCancellable?
 	@Published private(set) var visibleCaptions: [CaptionCue] = []
 	private(set) var editTimeline: ClipEditTimeline? {
 		didSet {
@@ -293,8 +296,11 @@ final class VideoPlayerViewModel: ObservableObject {
 		self.exportProgressPresenter = exportProgressPresenter
 		self.exportCompletionFeedback = exportCompletionFeedback
         self.announcementHandler = announcementHandler
-        self.waveformPreferences = waveformPreferences
-        showsAudioWaveforms = AppPreferences.showAudioWaveforms(in: waveformPreferences)
+		self.waveformPreferences = waveformPreferences
+		showsAudioWaveforms = AppPreferences.showAudioWaveforms(in: waveformPreferences)
+		captionReadingObservation = captions.$reading.dropFirst().sink { [weak self] _ in
+			self?.objectWillChange.send()
+		}
         waveformPreferenceObservation = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshWaveformPreference() }
 
@@ -396,7 +402,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     var canCreateProjectFromClip: Bool {
-        hasMedia && !isLoadingMedia && !isExporting && !isApplyingEdit && !placementSourceSegments.isEmpty
+		hasMedia && !isLoadingMedia && !isExporting && !isApplyingEdit && !captions.reading && !placementSourceSegments.isEmpty
     }
 
     var audioPreviewSegments: [SourceSegment] {
@@ -445,7 +451,12 @@ final class VideoPlayerViewModel: ObservableObject {
     func makeProjectFromCurrentClip(filters: [ClipFilter] = []) async throws -> TrimatoProject {
         guard canCreateProjectFromClip, let mediaSource else { throw StandaloneProjectCreationError.clipNotReady }
         let originalURL = mediaSource.originalURL
-        var asset = try await standaloneSourceRecord()
+		try Task.checkCancellation()
+		let segments = placementSourceSegments
+		let projectCaptions = captions.projectCues(segments)
+		let mix = standaloneMix
+		var asset = try await standaloneSourceRecord()
+		try Task.checkCancellation()
         let fingerprint = try MediaCacheManager.sourceFingerprint(for: originalURL)
         let bookmark = try? originalURL.bookmarkData(
             options: [.withSecurityScope],
@@ -477,10 +488,10 @@ final class VideoPlayerViewModel: ObservableObject {
         asset.playbackMode = playbackMode
         asset.proxyCacheKey = proxyCacheKey
         asset.sourceFingerprint = fingerprint
-        return try StandaloneClipProjectBuilder.build(
-            asset: asset,
-            timelineSegments: placementSourceSegments, filters: filters, mix: standaloneMix
-        )
+		try Task.checkCancellation()
+		return try StandaloneClipProjectBuilder.build(
+			asset: asset, timelineSegments: segments, filters: filters, mix: mix, captions: projectCaptions
+		)
     }
 
     var canTrimStart: Bool {
