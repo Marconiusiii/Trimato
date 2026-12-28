@@ -369,7 +369,25 @@ final class ProjectPlayerViewModel: ObservableObject {
     private var projectDuration = ProjectTime.zero
     private var videoEndTime = ProjectTime.zero
     private var projectFrameRate = 30.0
-    private var editPoints: [ProjectEditPoint] = []
+    private var baseEditPoints: [ProjectEditPoint] = [] {
+		didSet { rebuildBoardPoints() }
+	}
+	@Published private(set) var boardCaptions: [CaptionCue] = []
+	private(set) var editPoints: [ProjectEditPoint] = []
+	func setBoardCaptions(_ cues: [CaptionCue]) {
+		boardCaptions = cues
+		rebuildBoardPoints()
+	}
+	private func rebuildBoardPoints() {
+		guard !boardCaptions.isEmpty else { editPoints = baseEditPoints; return }
+		var points = Dictionary(baseEditPoints.map { ($0.time, $0) }, uniquingKeysWith: { first, _ in first })
+		for cue in boardCaptions {
+			var point = points[cue.start] ?? ProjectEditPoint(time: cue.start, hasVideo: false, hasAudio: false)
+			point.captionText = [point.captionText, cue.text].compactMap { $0 }.joined(separator: ", ")
+			points[cue.start] = point
+		}
+		editPoints = points.values.sorted { $0.time < $1.time }
+	}
     private var navigationTrackID: UUID?
     private var timecodePreferenceObservation: AnyCancellable?
     private var timecodePreference = TimecodePresentationPreference()
@@ -690,7 +708,7 @@ final class ProjectPlayerViewModel: ObservableObject {
 		if !pendingPlayheadConfirmations.isEmpty { playbackClock.preparationRevision += 1 }
         if let inMarker, inMarker > projectDuration { self.inMarker = nil }
         if let outMarker, outMarker > projectDuration { self.outMarker = nil }
-        editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
+        baseEditPoints = Self.editPoints(in: project, trackID: navigationTrackID)
         guard project.tracks.contains(where: { !$0.clips.isEmpty }) else {
 			clearPreviewCommands()
 			player.replaceCurrentItem(with: nil)
@@ -924,7 +942,7 @@ final class ProjectPlayerViewModel: ObservableObject {
             projectDuration = duration
             videoEndTime = Self.videoEnd(in: project)
             projectFrameRate = max(project.format.frameRate ?? 30, 1)
-            editPoints = Self.editPoints(in: project, trackID: navigationTrackID)
+            baseEditPoints = Self.editPoints(in: project, trackID: navigationTrackID)
 			updateDisplayedTime(position)
 			hasPreparedPlayerItem = true
 			isPreparing = false
@@ -1282,12 +1300,12 @@ final class ProjectPlayerViewModel: ObservableObject {
     }
 
     func setPreviewEditPoints(_ points: [ProjectEditPoint]) {
-        editPoints = points.sorted { $0.time < $1.time }
+        baseEditPoints = points.sorted { $0.time < $1.time }
     }
 
     func selectEditPointTrack(_ trackID: UUID?, in project: TrimatoProject) {
         navigationTrackID = trackID
-        editPoints = Self.editPoints(in: project, trackID: trackID)
+        baseEditPoints = Self.editPoints(in: project, trackID: trackID)
     }
 
     func stageInsertionPlayhead(_ time: ProjectTime, duration: ProjectTime) {
@@ -1570,7 +1588,7 @@ final class ProjectPlayerViewModel: ObservableObject {
     private func navigate(to destination: ProjectTime) {
         cancelFrameStepping()
         let editPoint = editPoints.first { $0.time == destination }
-        let announcement = Self.navigationAnnouncement(
+        var announcement = Self.navigationAnnouncement(
             destination: destination,
             duration: projectDuration,
             inMarker: inMarker,
@@ -1579,7 +1597,11 @@ final class ProjectPlayerViewModel: ObservableObject {
             editPoint: editPoint,
             includeTimecode: AppPreferences.timecodeFeedback == .whenStopped
         )
-        seekPrecisely(to: destination, navigationValue: editPoint?.markerTitle ?? announcement,
+        if !boardCaptions.isEmpty, let text = editPoint?.captionText,
+			destination == .zero || destination == inMarker || destination == outMarker || editPoint?.markerTitle != nil {
+			announcement += ", Caption: \(text)"
+		}
+		seekPrecisely(to: destination, navigationValue: editPoint?.markerTitle ?? announcement,
                       announcement: announcement)
     }
 

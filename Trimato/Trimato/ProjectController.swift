@@ -3086,6 +3086,7 @@ final class ProjectController: ObservableObject {
         editing editSelection: EditorSelection,
         segments: [SourceSegment]? = nil,
         audioSettings: AudioClipSettings? = nil, filters: [ClipFilter]? = nil,
+		captions: [CaptionCue] = [],
         announcesConfirmation: Bool = true
     ) throws -> UUID {
         guard let asset = asset(for: editSelection) else {
@@ -3105,7 +3106,10 @@ final class ProjectController: ObservableObject {
             case .cutawayPrimaryAudio:
                 selectedID = try project.addCutaway(asset: asset, segments: segments, at: timelinePlayhead, audioMode: .primaryAudio)
             }
-            if let selectedID { try project.setClipEffects(id: selectedID, audio: audioSettings, filters: filters) }
+            if let selectedID {
+				try project.setClipEffects(id: selectedID, audio: audioSettings, filters: filters)
+				try project.appendCaptions(captions, to: selectedID)
+			}
         }
         guard let selectedID else { throw ProjectTimelineError.unsupportedPlacement }
         selection = placement.isCutaway ? .cutaway(selectedID) : .timelineClip(selectedID)
@@ -3121,6 +3125,7 @@ final class ProjectController: ObservableObject {
         segments: [SourceSegment]?,
         onTrack trackID: UUID,
         audioSettings: AudioClipSettings? = nil, filters: [ClipFilter]? = nil,
+		captions: [CaptionCue] = [],
         announcesConfirmation: Bool = true
     ) throws -> UUID {
         guard let asset = asset(for: editSelection) else {
@@ -3138,7 +3143,10 @@ final class ProjectController: ObservableObject {
             case .cutawaySourceAudio, .cutawayPrimaryAudio:
                 throw ProjectTimelineError.unsupportedPlacement
             }
-            if let selectedID { try project.setClipEffects(id: selectedID, audio: audioSettings, filters: filters) }
+            if let selectedID {
+				try project.setClipEffects(id: selectedID, audio: audioSettings, filters: filters)
+				try project.appendCaptions(captions, to: selectedID)
+			}
         }
         guard let selectedID else { throw ProjectTimelineError.unsupportedPlacement }
         activeTimelineTrackID = trackID
@@ -3158,6 +3166,7 @@ final class ProjectController: ObservableObject {
         audioSettings: AudioClipSettings?,
         filters: [ClipFilter] = [],
         imageSettings: ImageAppearance? = nil,
+		captions: [CaptionCue] = [],
         announcesConfirmation: Bool = true
     ) throws -> (trackID: UUID, clipID: UUID) {
         guard var asset = asset(for: editSelection) else {
@@ -3210,6 +3219,7 @@ final class ProjectController: ObservableObject {
                 try project.updateAudioSettings(clipID: clipID, settings: audioSettings)
             }
             try project.setClipEffects(id: clipID, audio: nil, filters: filters)
+			try project.appendCaptions(captions, to: clipID)
             createdTrackID = trackID
             placedClipID = clipID
         }

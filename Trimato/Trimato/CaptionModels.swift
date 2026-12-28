@@ -123,6 +123,19 @@ nonisolated extension TrimatoProject {
         return track.id
     }
 
+	// Run inside the placement transaction so a failed caption cannot leave a partial append.
+	mutating func appendCaptions(_ cues: [CaptionCue], to clipID: UUID) throws {
+		guard !cues.isEmpty else { return }
+		guard let start = startTime(of: clipID) else { throw ProjectTimelineError.clipNotFound }
+		try addCaptionCues(cues.map { cue in
+			var copy = cue
+			copy.id = UUID()
+			copy.start = start + cue.start
+			copy.end = start + cue.end
+			return copy
+		})
+	}
+
     mutating func addCaptionCues(_ cues: [CaptionCue]) throws {
         let validated = try cues.map { try $0.validated() }
         guard !validated.isEmpty else { throw CaptionFileError.noCues }

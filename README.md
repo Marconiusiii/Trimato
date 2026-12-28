@@ -18,6 +18,7 @@ Trimato is free, with optional support. Choose Support Trimato from the Trimato 
 - Reuse completed filter processing across previews and exports. Manage cached media in Settings > Storage.
 - Work with portrait or landscape video, step through individual frames or jump ten frames with Shift-Arrow, and edit audio with optional static waveforms. Jump to an exact time or frame from the timecode button.
 - Write and time captions with Captioner, import SRT and WebVTT files, and export captions as separate files or include them in the video.
+- Use an SRT or WebVTT transcript to navigate a recording in Trim a Clip or a Cutting Board. Cut the recording, export the retimed captions, or append them with the clip to a project.
 - Record audio description with Describer and narration with Voicer. Adjust voice levels, match loudness, and reduce other audio during descriptions.
 - Use Generator, transition tools, Captioner, Describer, and Voicer beside the main video preview. Mix audio live and loop an In–Out range in a separate Mixer window.
 - Mix audio tracks with volume, mute, solo, pan, stereo balance, stereo width, and channel routing controls.

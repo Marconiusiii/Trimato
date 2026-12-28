@@ -16,6 +16,32 @@ import AVFoundation
 	}
 
 	@MainActor static func run(_ root: URL) async throws {
+		// A compositor can skip repeated pictures on a 25 fps source. Verify
+		// that automatic project exports still reach their exact final frame.
+		let mixed = root.appendingPathComponent("mixed.mov")
+		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-f","lavfi","-i",
+			"testsrc2=size=320x180:rate=25:duration=4","-f","lavfi","-i","sine=sample_rate=48000:duration=4",
+			"-c:v","prores_ks","-profile:v","2","-c:a","pcm_s16le",mixed.path])
+		let source = MediaAssetRecord(name: "25 fps", originalPath: mixed.path, duration: ProjectTime(seconds: 4),
+			naturalWidth: 320, naturalHeight: 180, frameRate: 25, hasAudio: true, sourceEdit: [], playbackMode: .nativePassthrough)
+		for fps in [30.0,60.0] {
+			var movie = TrimatoProject(name: "Timing")
+			movie.format = ProjectFormat(mode: .custom, width: 320, height: 180, frameRate: fps)
+			movie.media = [source]
+			_ = try movie.append(asset: source, segments: [SourceSegment(sourceRange: ProjectTimeRange(start: .zero, duration: source.duration))])
+			for burn in [false,true] {
+				if burn { try movie.addCaptionCues([CaptionCue(start: ProjectTime(seconds: 1), end: ProjectTime(seconds: 2), text: "Timing")]) }
+				let url = root.appendingPathComponent(UUID().uuidString + ".mp4")
+				try await ProjectExporter.export(project: movie, mediaURLs: [source.id: mixed],
+					timeRange: ProjectTimeRange(start: ProjectTime(seconds: 0.5), duration: ProjectTime(seconds: 3)),
+					format: .compactMP4, to: url, audioMode: .highQualityStereo, progress: { _ in })
+				let result = try await FFmpegMediaProbe.inspect(url: url)
+				precondition(abs((result.videoStream?.endSeconds ?? 0) - 3) < 0.005)
+				precondition(abs((result.audioStream?.endSeconds ?? 0) - 3) < 0.005)
+				precondition(abs((result.frameRate ?? 0) - fps) < 0.01)
+				print("PASS project timing", fps, "captions", burn)
+			}
+		}
 		let input = root.appendingPathComponent("portrait.mov")
 		let sound = true
 		_ = try await FFmpegRunner.run(tool: .ffmpeg, arguments: ["-v","error","-f","lavfi","-i",

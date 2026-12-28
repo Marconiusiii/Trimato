@@ -106,7 +106,7 @@ nonisolated enum ExportOutputValidator {
 
 	static func validate(_ url: URL, duration: Double, video: Bool, audio: Bool, ends: Ends? = nil,
 		configuration: AudioProcessingFormat? = nil, format: ExportFormat? = nil,
-		videoSettings: VideoExportSettings = .automatic, expectedSize: CGSize? = nil) async throws {
+		videoSettings: VideoExportSettings = .automatic, expectedSize: CGSize? = nil, projectFrameDuration: Double? = nil) async throws {
         try Task.checkCancellation()
 		let report: FFmpegMediaProbe.Report
 		do {
@@ -126,6 +126,11 @@ nonisolated enum ExportOutputValidator {
 			log.event("Output video start=\(start(report.videoStream)) audio start=\(start(report.audioStream)) rate=\(Int(report.audioStream?.sampleRate ?? "") ?? 0) channels=\(report.audioStream?.channels ?? 0)")
 		}
 		try verify(report, duration: duration, video: video, audio: audio, ends: ends)
+		if video, let frame = projectFrameDuration, let end = report.videoStream?.endSeconds,
+			end < (ends?.video ?? duration) - min(0.005, frame / 2) {
+			ExportReport.current?.event("Verification failed: project picture ends before the last frame")
+			throw ExportFailure.shortPicture
+		}
 		if video, let format, videoSettings != .automatic || format == .proRes4444 {
 			guard let stream = report.videoStream else { throw ExportFailure.missingPicture }
 			let codec = format.isHEVC ? "hevc" : (format.isProRes ? "prores" : "h264")

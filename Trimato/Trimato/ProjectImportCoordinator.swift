@@ -205,7 +205,7 @@ enum ProjectImportCoordinator {
     }
 
     @concurrent
-    private static func metadata(for url: URL) async throws -> (
+    static func metadata(for url: URL) async throws -> (
         duration: Double,
         width: Int?,
         height: Int?,

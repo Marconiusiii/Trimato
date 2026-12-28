@@ -253,3 +253,28 @@ struct ClipExporter {
         return sourceFileType
     }
 }
+
+extension ClipExporter {
+	// Use the same SDR/HDR render paths as a captioned project. For an
+	// FFmpeg-only input the project renderer decodes the original at full size.
+	@MainActor
+	static func burnCaptions(_ cues: [CaptionCue], source: URL, ranges: [CMTimeRange],
+		selection: ExportSaveSelection, progress: @escaping ExportProgressHandler) async throws {
+		guard !cues.isEmpty, !ranges.isEmpty, !selection.format.isAudioOnly, selection.format != .original else {
+			throw ExportProblem("Choose a converted video format and a section containing captions.")
+		}
+		let info = try await ProjectImportCoordinator.metadata(for: source)
+		guard info.hasVideo, let width = info.width, let height = info.height else { throw ExportFailure.missingPicture }
+		let record = MediaAssetRecord(name: source.lastPathComponent, originalPath: source.path,
+			duration: ProjectTime(seconds: info.duration), naturalWidth: width, naturalHeight: height,
+			frameRate: info.frameRate, hasAudio: info.hasAudio, sourceEdit: [], playbackMode: info.playbackMode)
+		var movie = try StandaloneClipProjectBuilder.build(asset: record,
+			timelineSegments: ranges.map { SourceSegment(sourceRange: ProjectTimeRange($0)) })
+		let rate = info.frameRate ?? 0
+		movie.format = ProjectFormat(mode: .custom, width: width, height: height, frameRate: rate > 0 ? rate : 30)
+		try movie.addCaptionCues(cues)
+		try await ProjectExporter.export(project: movie, mediaURLs: [record.id: source], format: selection.format,
+			to: selection.url, audioMode: selection.audioMode, settings: selection.settings,
+			video: selection.video, progress: progress)
+	}
+}

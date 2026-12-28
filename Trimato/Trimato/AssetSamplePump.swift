@@ -204,6 +204,17 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 	// Only retry a single stuck video read. Keep the same writer and audio
 	// stream, and require the replacement to begin at the exact frame boundary.
 	private func readSample() throws -> CMSampleBuffer? {
+		let sample = try readWithRecovery()
+		// Fixed cadence reads one picture ahead. Resume after the last
+		// picture read, even when the writer has repeated an earlier picture.
+		if restart != nil, let sample {
+			let end = sample.presentationTimeStamp + frameDuration
+			nextFrame = frameDuration.isNumeric && frameDuration > .zero && end < reader.timeRange.end ? end : nil
+		}
+		return sample
+	}
+
+	private func readWithRecovery() throws -> CMSampleBuffer? {
 		guard let restart, let nextFrame else { return try samples.next() }
 		do {
 			return try samples.next(timeout: readTimeout)
@@ -269,6 +280,9 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 			followingPicture = try readSample()
 		}
 		guard let picture = currentPicture else { throw ExportFailure.shortPicture }
+		if followingPicture == nil, !picture.duration.isNumeric, time.seconds - picture.presentationTimeStamp.seconds > max(0.15, 2 * frameDuration.seconds) {
+			throw ExportFailure.shortPicture
+		}
 		if followingPicture == nil, picture.duration.isNumeric,
 			time >= picture.presentationTimeStamp + picture.duration + frameDuration {
 			throw ExportFailure.shortPicture
@@ -335,11 +349,6 @@ nonisolated final class AssetSamplePump: @unchecked Sendable {
 				return
 			}
             guard input.append(sample) else { checkFailure(force: true); return }
-			if restart != nil {
-				let interval = frameDuration
-				let end = CMSampleBufferGetPresentationTimeStamp(sample) + interval
-				nextFrame = interval.isNumeric && interval > .zero && end < reader.timeRange.end ? end : nil
-			}
 			readiness.advanced()
 			report?.input(video: isVideo, state: "waiting", seconds: CMSampleBufferGetPresentationTimeStamp(sample).seconds)
             if let progress, lastProgress.duration(to: .now) >= .milliseconds(200) {

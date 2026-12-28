@@ -213,7 +213,8 @@ struct SourceClipEditorView: View {
             viewModel.scopeKeyboardCommands { [weak commandContext] in
                 commandContext?.isKeyWindow == true
             }
-            viewModel.preparePlayback = { ensureLatestPlayback() }
+            commandContext.captionSession = viewModel.captions
+			viewModel.preparePlayback = { ensureLatestPlayback() }
             loadIfNeeded()
         }
         .onChange(of: preview.state) { _, state in

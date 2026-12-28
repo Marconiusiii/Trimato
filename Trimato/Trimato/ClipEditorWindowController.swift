@@ -156,6 +156,10 @@ final class ClipEditorCommandRouter: ObservableObject {
 
 @MainActor
 final class ClipPlacementCommandContext: ObservableObject {
+	weak var captionSession: ClipCaptionSession?
+	private func captions(for action: PlacementAction) -> [CaptionCue] {
+		action == .append ? captionSession?.appendedCues(segments) ?? [] : []
+	}
     let controller: ProjectController
     let editSelection: EditorSelection
     var editsVideo: Bool {
@@ -411,13 +415,13 @@ final class ClipPlacementCommandContext: ObservableObject {
                     placement,
                     editing: editSelection,
                     segments: segments,
-                    onTrack: trackID, audioSettings: audioSettings, filters: filters, announcesConfirmation: false
+                    onTrack: trackID, audioSettings: audioSettings, filters: filters, captions: captions(for: placement), announcesConfirmation: false
                 )
             } else {
                 placedID = try controller.placeThrowing(
                     placement,
                     editing: editSelection,
-                    segments: segments, audioSettings: audioSettings, filters: filters, announcesConfirmation: false
+                    segments: segments, audioSettings: audioSettings, filters: filters, captions: captions(for: placement), announcesConfirmation: false
                 )
             }
 
@@ -486,7 +490,7 @@ final class ClipPlacementCommandContext: ObservableObject {
                 segments: segments,
                 trackKind: kind,
                 trackName: name,
-                audioSettings: audioSettings, filters: filters
+                audioSettings: audioSettings, filters: filters, captions: captions(for: placement)
             ).clipID
         } catch {
             presentPlacementError(placement, trackID: nil, message: error.localizedDescription)

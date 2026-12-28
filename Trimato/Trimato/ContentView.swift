@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showingSilenceTrim = false
 	private enum VideoPreviewFocus: Hashable { case videoFrame }
 	@AccessibilityFocusState(for: .voiceOver) private var videoPreviewFocus: VideoPreviewFocus?
+	@State private var captionSecond = 0
     @StateObject private var entryFocus = ClipEditorEntryFocus()
 
     init(
@@ -99,7 +100,8 @@ struct ContentView: View {
             TrimSilencesView(viewModel: viewModel, undoManager: entryFocus.window?.undoManager ?? undoManager,
                              applied: applied)
         })
-        .sheet(item: $viewModel.editPointInput) { input in
+        .modifier(ClipCaptionImporter(captions: viewModel.captions))
+		.sheet(item: $viewModel.editPointInput) { input in
             ClipEditPointView(input: input) { timeline in
                 try await viewModel.applyEditPoint(input, timeline: timeline, undoManager: undoManager)
             }
@@ -132,6 +134,9 @@ struct ContentView: View {
 		} else if viewModel.hasMedia && viewModel.hasVideo {
 			EditorVideoPreview(
 				player: viewModel.player,
+				captionCues: ClipCaptionSession.preview(viewModel.visibleCaptions, second: captionSecond),
+				captionDuration: ProjectTime(seconds: viewModel.duration),
+				captionRenderSize: ClipCaptionSession.previewSize(viewModel.player.currentItem?.presentationSize),
 				accessibleFrame: true,
 				frameDescription: viewModel.accessibilityTimecodeLabel,
 				frameIdentifier: "trimato.cutting-board.frame",
@@ -141,6 +146,10 @@ struct ContentView: View {
 			) {
 				EmptyView()
 			}
+			.onReceive(viewModel.playbackClock.$time.map { Int($0) }.removeDuplicates()) {
+				if !viewModel.visibleCaptions.isEmpty { captionSecond = $0 }
+			}
+			.onChange(of: viewModel.visibleCaptions) { captionSecond = Int(viewModel.currentTime) }
 		} else {
 			nonVideoArea
 		}

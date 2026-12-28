@@ -42,6 +42,8 @@ final class ExporterSession: ObservableObject, Identifiable {
 	var running: (Task<Void, Never>?) -> Void = { _ in }
 	var clip: ((ExportSaveSelection, @escaping ExportProgressHandler) async throws -> Void)?
 	var waveform: ((URL, WaveformImageFormat, WaveformImageOptions, @escaping ExportProgressHandler) async throws -> Void)?
+	private var clipFormatChange: AnyCancellable?
+	private let clipCaptions: [CaptionCue]
 	var originalExtension = ""
 	var additionalSources: [URL] = []
 	var context: ExportFailure.Context = .project
@@ -92,7 +94,8 @@ final class ExporterSession: ObservableObject, Identifiable {
 	init(_ purpose: Purpose, origin: NSWindow?, name: String, project: TrimatoProject? = nil,
 		projectURL: URL? = nil, bookmark: Data? = nil, urls: [UUID: URL], range: ProjectTimeRange? = nil, time: ProjectTime = .zero,
 		formats: [ExportFormat] = [.h264MP4], audio: AudioExportContext? = nil, video: VideoExportContext? = nil,
-		spatial: Bool = false, reason: String? = nil, track: UUID? = nil) {
+		spatial: Bool = false, reason: String? = nil, track: UUID? = nil, clipCaptions: [CaptionCue] = []) {
+		self.clipCaptions = clipCaptions
 		initialTrack = track
 		self.purpose = purpose
 		self.origin = origin
@@ -119,7 +122,7 @@ final class ExporterSession: ObservableObject, Identifiable {
 		kind = initial
 		let first = initial == .audio ? formats.first(where: \.isAudioOnly) : formats.first
 		let model = ExportFormatSelectionModel(selectedFormat: first ?? .h264MP4,
-			hasCaptions: project?.captionTrack?.captionCues.isEmpty == false,
+			hasCaptions: !clipCaptions.isEmpty || project?.captionTrack?.captionCues.isEmpty == false,
 			hasDescriptions: project?.descriptionTranscriptTrack?.captionCues.isEmpty == false,
 			hasChapters: project?.markerTrack?.markers.contains { $0.type == .chapter } == true)
 		self.model = model
@@ -132,6 +135,11 @@ final class ExporterSession: ObservableObject, Identifiable {
 		model.spatialUnavailableReason = reason
 		if spatial && kind == .movie && reason == nil { model.audioMode = .saved }
 		model.includeCaptions = purpose == .web && model.hasCaptions
+		if purpose == .clip && !clipCaptions.isEmpty {
+			clipFormatChange = model.$selectedFormat.sink { [weak model] format in
+				if format == .original && model?.captionDelivery == .burnedIn { model?.captionDelivery = .webVTT }
+			}
+		}
 		if track != nil {
 			delivery = .tracks
 			model.exportDescriptions = false
@@ -159,7 +167,7 @@ final class ExporterSession: ObservableObject, Identifiable {
 
 	var range: ProjectTimeRange? { useMarks ? marked : nil }
 	var duration: Double? { (range?.duration ?? project?.duration)?.seconds }
-	var canBurn: Bool { kind == .movie || (kind == .video && delivery != .tracks) }
+	var canBurn: Bool { model.selectedFormat != .original && (kind == .movie || (kind == .video && delivery != .tracks)) }
 	var tracks: [TimelineTrack] {
 		guard let project, purpose == .project else { return [] }
 		return (kind == .audio ? [] : ProjectTrackExport.tracks(project, video: true)) +
@@ -227,9 +235,15 @@ final class ExporterSession: ObservableObject, Identifiable {
 			let mode = model.audioMode
 			let settings = soundSettings
 			let video = model.selectedVideo
-			return [ExportJob(name: filename) { url, progress in
-				try await clip(.init(format: format, url: url, captionDelivery: .none, audioMode: mode, settings: settings, video: video), progress)
+			let captions: CaptionDelivery = model.includeCaptions && !clipCaptions.isEmpty ? model.captionDelivery : .none
+			guard captions != .burnedIn || canBurn else { throw ExportProblem("Choose a converted video format to include captions in the picture.") }
+			var jobs = [ExportJob(name: filename) { url, progress in
+				try await clip(.init(format: format, url: url, captionDelivery: captions, audioMode: mode, settings: settings, video: video), progress)
 			}]
+			if let type = captions.sidecarFormat {
+				jobs.append(.data(try CaptionFileCodec.encode(clipCaptions, format: type), name: base + "." + type.fileExtension, companion: .captions))
+			}
+			return jobs
 		}
 		if let waveform {
 			let type = waveformFormat

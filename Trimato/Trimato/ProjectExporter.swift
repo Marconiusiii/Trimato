@@ -60,7 +60,16 @@ enum ProjectExporter {
 		do {
 			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
 				format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
-				preserveHDR: preserveHDR, independentH264: webOptimized, nativeStallLimit: nativeStallLimit, output: output)
+				preserveHDR: preserveHDR, forceWriter: webOptimized && format == .h264MP4, nativeStallLimit: nativeStallLimit, output: output)
+		} catch is ShortNativePicture {
+			try Task.checkCancellation()
+			ExportReport.current?.event("Native picture ended early. Retrying the same format on the project frame clock")
+			progress(0)
+			onRetry?()
+			try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange, format: format,
+				to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format),
+				video: video.applicable(to: format), progress: progress, preserveHDR: preserveHDR,
+				forceWriter: true, nativeStallLimit: nativeStallLimit, output: output)
 		} catch ExportFailure.stalled where format == .h264MP4 && !webOptimized && settings == .automatic && video == .automatic {
 			try Task.checkCancellation()
 			// Rebuild from the originals so the audio processors and video
@@ -71,7 +80,7 @@ enum ProjectExporter {
 			do {
 				try await exportAttempt(project: project, mediaURLs: mediaURLs, timeRange: timeRange,
 					format: format, to: outputURL, audioMode: audioMode, settings: settings.applicable(to: format), video: video.applicable(to: format), progress: progress,
-					preserveHDR: preserveHDR, independentH264: true, nativeStallLimit: nativeStallLimit, output: output)
+					preserveHDR: preserveHDR, forceWriter: true, nativeStallLimit: nativeStallLimit, output: output)
 				ExportReport.current?.event("Broad compatibility MP4 retry completed")
 			} catch ExportFailure.stalled {
 				try Task.checkCancellation()
@@ -80,11 +89,24 @@ enum ProjectExporter {
 		}
 	}
 
+	private struct ShortNativePicture: Error {}
+
+	private static func verifyNativePicture(_ url: URL, result: AVAsset, composition: AVVideoComposition?,
+		range: CMTimeRange, audio: Bool) async throws {
+		let ends = try await ExportOutputValidator.Ends.expected(in: result, range: range)
+		do {
+			try await ExportOutputValidator.validate(url, duration: range.duration.seconds, video: true, audio: audio,
+				ends: ends, projectFrameDuration: composition?.frameDuration.seconds)
+		} catch ExportFailure.shortPicture {
+			throw ShortNativePicture()
+		}
+	}
+
 	private static func exportAttempt(
 		project: TrimatoProject, mediaURLs: [UUID: URL], timeRange: ProjectTimeRange?,
 		format: ExportFormat, to outputURL: URL, audioMode: ExportAudioMode, settings: AudioExportSettings, video: VideoExportSettings,
 		progress: @escaping @MainActor @Sendable (Double) -> Void,
-		preserveHDR: Bool, independentH264: Bool, nativeStallLimit: Duration, output: ProjectTrackExport
+		preserveHDR: Bool, forceWriter: Bool, nativeStallLimit: Duration, output: ProjectTrackExport
 	) async throws {
 		try Task.checkCancellation()
 		try ExportFileCommit.protectSources(Array(mediaURLs.values), destination: outputURL)
@@ -118,7 +140,7 @@ enum ProjectExporter {
 			defer { withExtendedLifetime(picture) {} }
             let policy: VideoColorPolicy = result.videoComposition?.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG ? .hlg : .sdr
             try policy.validate(format: format)
-			if format == .h264QuickTime && video == .automatic {
+			if format == .h264QuickTime && video == .automatic && !forceWriter {
                 guard let session = AVAssetExportSession(asset: result.composition, presetName: AVAssetExportPresetHighestQuality) else {
                     throw ExportError.incompatibleFormat(format.title)
                 }
@@ -128,9 +150,10 @@ enum ProjectExporter {
                 session.timeRange = fullRange
 				ExportReport.current?.stage("Rendering picture with AVAssetExportSession")
 				try await monitoredExport(session, to: temporary, as: .mov, limit: nativeStallLimit, keeping: [inputs, picture])
+				try await verifyNativePicture(temporary, result: result.composition, composition: video, range: fullRange, audio: false)
             } else {
                 try await CustomMovieExporter.export(asset: result.composition, videoComposition: result.videoComposition,
-					audioMix: nil, timeRange: fullRange, format: format, to: temporary, video: video, progress: { progress($0 * 0.9) })
+					audioMix: nil, timeRange: fullRange, format: format, to: temporary, video: video, projectTiming: true, progress: { progress($0 * 0.9) })
             }
             try Task.checkCancellation()
 			ExportReport.current?.stage("Attaching spatial audio")
@@ -160,14 +183,14 @@ enum ProjectExporter {
             throw ExportError.incompatibleFormat(format.title)
         }
 
-		if video != .automatic || settings != .automatic || (independentH264 && format == .h264MP4) || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
+		if video != .automatic || settings != .automatic || forceWriter || format.requiresCustomVideoWriter || (colorPolicy == .hlg && [.hevcMP4, .hevcMovie].contains(format)) {
             try await CustomMovieExporter.export(
                 asset: result.composition,
                 videoComposition: result.videoComposition,
                 audioMix: result.audioMix,
 				timeRange: exportRange,
 				format: format,
-				to: outputURL, settings: settings, video: video,
+				to: outputURL, settings: settings, video: video, projectTiming: true,
                 progress: progress
             )
             return
@@ -211,9 +234,8 @@ enum ProjectExporter {
 		}
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
-		let ends = format == .h264MP4 ? try await ExportOutputValidator.Ends.expected(in: result.composition, range: exportRange) : nil
-		try await ExportOutputValidator.validate(temporaryURL, duration: exportRange.duration.seconds,
-			video: true, audio: !result.composition.tracks(withMediaType: .audio).isEmpty, ends: ends)
+		try await verifyNativePicture(temporaryURL, result: result.composition, composition: result.videoComposition,
+			range: exportRange, audio: !result.composition.tracks(withMediaType: .audio).isEmpty)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         progress(1)
@@ -376,6 +398,7 @@ nonisolated enum CustomMovieExporter {
         to outputURL: URL,
 		settings: AudioExportSettings = .automatic,
 		video: VideoExportSettings = .automatic,
+		projectTiming: Bool = false,
         progress: @escaping @MainActor @Sendable (Double) -> Void,
         preserveAlpha: Bool = false
     ) async throws {
@@ -508,7 +531,7 @@ nonisolated enum CustomMovieExporter {
         }
 		guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else { throw ExportFailure.videoConfiguration }
 		let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-		if video.fps > 0 { videoInput.mediaTimeScale = 600000 }
+		if projectTiming || video.fps > 0 { videoInput.mediaTimeScale = 600000 }
 		guard writer.canAdd(videoInput) else {
             throw ProjectExporter.ExportError.incompatibleFormat(format.title)
         }
@@ -547,10 +570,14 @@ nonisolated enum CustomMovieExporter {
 		let duration = exportRange.duration.seconds
 		let readiness = WriterReadiness()
 		ExportReport.current?.stage("Delivering movie samples")
+		// A project has a timeline frame clock even when the user leaves
+		// export fps on Automatic. Standalone clips can have variable timing.
+		let ends = projectTiming || videoCodec == .h264 ? try await ExportOutputValidator.Ends.expected(in: asset, range: exportRange) : nil
+		let coversRange = (ends?.video ?? duration) >= duration - 0.001
 		let videoPump = AssetSamplePump(reader: reader, writer: writer, input: videoInput,
 			samples: ExportSampleReader(reader: reader, output: videoOutput),
 			start: sessionStart, duration: duration, progress: progress, readerStop: readerStop, readiness: readiness,
-			frameDuration: effectiveComposition.frameDuration, fixedCadence: video.fps > 0,
+			frameDuration: effectiveComposition.frameDuration, fixedCadence: (projectTiming && coversRange) || video.fps > 0,
 			restart: video.fps == 0 && [.compactMP4, .h264MP4].contains(format) ? makeVideoReader : nil)
 		var audioDelivery: (@Sendable () async throws -> Void)?
 		if let audioInput, let audioOutput, let audioReader, let audioStop {
@@ -572,9 +599,8 @@ nonisolated enum CustomMovieExporter {
         await progress(0.99)
         try Task.checkCancellation()
 		ExportReport.current?.stage("Validating output")
-		let ends = videoCodec == .h264 ? try await ExportOutputValidator.Ends.expected(in: asset, range: exportRange) : nil
 		try await ExportOutputValidator.validate(temporaryURL, duration: duration, video: true, audio: audioOutput != nil, ends: ends, configuration: custom == .automatic ? nil : audioFormat, format: format,
-			videoSettings: video, expectedSize: renderSize)
+			videoSettings: video, expectedSize: renderSize, projectFrameDuration: projectTiming ? effectiveComposition.frameDuration.seconds : nil)
 		ExportReport.current?.stage("Saving output")
         try ExportFileCommit.commit(temporaryURL, to: outputURL)
         await progress(1)

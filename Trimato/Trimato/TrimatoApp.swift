@@ -252,6 +252,19 @@ struct TrimatoApp: App {
                 Button("Export Description Transcript…") { projectCommandController?.exportDescriptions() }
                     .disabled(projectCommandController?.project.descriptionTranscriptTrack?.captionCues.isEmpty != false)
                 Menu("Captions") {
+					if let board = trackCuttingBoards.activeEditor, board.acceptsKeyboardCommands {
+						ClipCaptionControls(captions: board.session.captions, ready: board.player.canControlPlayback,
+							canAppend: false) {
+							let range = board.player.exportRange
+							board.session.captions.export(name: board.session.track.name, range: range,
+								valid: board.player.hasValidExportSelection, owner: board.session.controller) { [weak board] in
+								board?.player.hasValidExportSelection == true && board?.player.exportRange == range
+							}
+						}
+					} else if let player = clipCommands.activePlayer ?? StandaloneClipCommandContext.active(for: NSApp.keyWindow)?.viewModel ?? viewModel {
+						ClipCaptionControls(captions: player.captions, ready: player.canClearMarkers,
+							canAppend: clipCommands.activePlayer != nil, export: player.exportBoardCaptions)
+					} else {
                     Button("New Caption…") { projectCommandController?.requestCaptionEditor() }
                         .keyboardShortcut("c", modifiers: [.command, .shift])
                         .disabled(projectCommandController?.canRequestCaption != true)
@@ -259,6 +272,7 @@ struct TrimatoApp: App {
                         .disabled(projectCommandController?.canFinalizeCaptions != true)
                     Button("Export Captions…") { projectCommandController?.exportCaptions() }
                         .disabled(projectCommandController?.project.captionTrack?.captionCues.isEmpty != false)
+					}
                 }
                 Divider()
                 Button("Previous Track") { projectCommandController?.selectAdjacentTrack(-1) }

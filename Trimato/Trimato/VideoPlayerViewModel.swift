@@ -111,6 +111,7 @@ final class VideoPlayerViewModel: ObservableObject {
             case inMarker
             case outMarker
             case edit
+			case caption
             case end
 
             var spokenName: String {
@@ -119,6 +120,7 @@ final class VideoPlayerViewModel: ObservableObject {
                 case .inMarker: "In"
                 case .outMarker: "Out"
                 case .edit: "Edit point"
+				case .caption: "Caption"
                 case .end: "End"
                 }
             }
@@ -127,7 +129,14 @@ final class VideoPlayerViewModel: ObservableObject {
         let kind: Kind
         let time: CMTime
         var editNumber: Int? = nil
-        var spokenName: String {
+		var caption: String?
+		var spokenName: String {
+			if let caption {
+				let label = "Caption: \(caption)"
+				if kind == .caption { return label }
+				let name = editNumber.map { "Edit Point \($0)" }
+				return [kind == .edit ? nil : kind.spokenName, name, label].compactMap { $0 }.joined(separator: ", ")
+			}
             guard let editNumber else { return kind.spokenName }
             let name = "Edit Point \(editNumber)"
             return kind == .edit ? name : "\(kind.spokenName), \(name)"
@@ -211,7 +220,24 @@ final class VideoPlayerViewModel: ObservableObject {
     private(set) var silenceEditGeneration = UUID()
     private var mediaSource: MediaSource?
     private var hasSpatialAudio = false
-    private(set) var editTimeline: ClipEditTimeline?
+    let captions = ClipCaptionSession()
+	@Published private(set) var visibleCaptions: [CaptionCue] = []
+	private(set) var editTimeline: ClipEditTimeline? {
+		didSet {
+			captions.limit = ProjectTime(originalMediaDuration)
+			captions.update(editTimeline?.sourceRanges ?? [])
+		}
+	}
+
+	func exportBoardCaptions() {
+		guard let window = NSApp.keyWindow else { return }
+		let range = Self.validExportRange(inMarker: inMarker, outMarker: outMarker)
+		captions.export(name: clipExportBaseName ?? "Captions", range: range.map(ProjectTimeRange.init),
+			valid: range != nil || (inMarker == nil && outMarker == nil), owner: exportProjectContext(window)) {
+			[weak self, inMarker, outMarker] in
+			self?.inMarker == inMarker && self?.outMarker == outMarker
+		}
+	}
     private var basePlaybackAsset: AVAsset?
     private var activeAudioPreviewURL: URL?
     private var filteredPreviewIsAudio: Bool?
@@ -479,7 +505,9 @@ final class VideoPlayerViewModel: ObservableObject {
         initialStandaloneMix: StandaloneClipMix? = nil,
         loaded: (@MainActor () -> Void)? = nil
     ) {
-        sourceFilename = url.lastPathComponent
+        captions.remove()
+		captions.changed = { [weak self] cues in self?.visibleCaptions = cues }
+		sourceFilename = url.lastPathComponent
         loadID = nil
         loadTask?.cancel()
         waveformID = UUID()
@@ -677,6 +705,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     func closeMedia() {
+		captions.remove()
         editPointInput = nil
         originalMediaDuration = .zero
         silenceEditGeneration = UUID()
@@ -1044,7 +1073,7 @@ final class VideoPlayerViewModel: ObservableObject {
             duration: mediaDuration,
             inMarker: inMarker,
             outMarker: outMarker,
-            sourceRanges: editTimeline?.sourceRanges ?? []
+            sourceRanges: editTimeline?.sourceRanges ?? [], captions: visibleCaptions
         ) else { return }
         jump(to: point)
     }
@@ -1056,7 +1085,7 @@ final class VideoPlayerViewModel: ObservableObject {
             duration: mediaDuration,
             inMarker: inMarker,
             outMarker: outMarker,
-            sourceRanges: editTimeline?.sourceRanges ?? []
+            sourceRanges: editTimeline?.sourceRanges ?? [], captions: visibleCaptions
         ) else { return }
         jump(to: point)
     }
@@ -1219,12 +1248,14 @@ final class VideoPlayerViewModel: ObservableObject {
 			}
 			self.isPresentingExportPanel = false
 			let owner = self.exportProjectContext(parentWindow)
+			let exportCues = CaptionFileCodec.cues(self.visibleCaptions, within: editedExportRange.map(ProjectTimeRange.init))
 			let session = ExporterSession(.clip, origin: parentWindow, name: baseName,
 				projectURL: owner?.projectSaveCoordinator?.projectURL, bookmark: owner?.project.recordingsFolderBookmark,
 				urls: [UUID(): originalURL, UUID(): mediaSource.originalURL], formats: formats, audio: context, video: picture,
-				spatial: self.hasSpatialAudio && mixedAudio == nil)
+				spatial: self.hasSpatialAudio && mixedAudio == nil, clipCaptions: exportCues)
 			session.originalExtension = mediaSource.originalURL.pathExtension
 			if let owner { session.additionalSources = Array(owner.resolvedMediaURLs().values) }
+			if let url = self.captions.file { session.additionalSources.append(url) }
 			session.context = .clip
 			session.clip = { selection, progress in
 				let format = selection.format
@@ -1232,6 +1263,11 @@ final class VideoPlayerViewModel: ObservableObject {
 				let settings = selection.settings
 				let video = selection.video
 				let audioMode = selection.audioMode
+				if selection.captionDelivery == .burnedIn {
+					try await ClipExporter.burnCaptions(exportCues, source: mediaSource.originalURL,
+						ranges: sourceRanges, selection: selection, progress: progress)
+					return
+				}
 				if let mixedAudio, format.isAudioOnly {
 					try await mixedAudio.mix.exportAudio(asset: mixedAudio.asset, range: mixedAudio.range,
 														format: format, to: outputURL, settings: settings, progress: progress)
@@ -1261,9 +1297,10 @@ final class VideoPlayerViewModel: ObservableObject {
 		let end = outMarker
 		let preview = activeAudioPreviewURL
 		let mix = standaloneMix
+		let revision = captions.revision
 		session.valid = { [weak self] in
 			guard let self else { return false }
-			return self.mediaSource?.originalURL == source && self.editTimeline == timeline &&
+			return self.captions.revision == revision && self.mediaSource?.originalURL == source && self.editTimeline == timeline &&
 				self.inMarker == start && self.outMarker == end && self.standaloneMix == mix && self.activeAudioPreviewURL == preview
 		}
 		session.available = { [weak self] in self?.isExporting == false }
@@ -1415,7 +1452,7 @@ final class VideoPlayerViewModel: ObservableObject {
         duration: CMTime,
         inMarker: CMTime?,
         outMarker: CMTime?,
-        sourceRanges: [CMTimeRange] = []
+        sourceRanges: [CMTimeRange] = [], captions: [CaptionCue] = []
     ) -> [TimelinePoint] {
         guard duration.isValid, CMTimeCompare(duration, .zero) > 0 else { return [] }
         var points = [TimelinePoint(kind: .start, time: .zero)]
@@ -1430,7 +1467,10 @@ final class VideoPlayerViewModel: ObservableObject {
                 points.append(.init(kind: .edit, time: point.time, editNumber: point.index + 1))
             }
         }
-        points.append(.init(kind: .end, time: duration))
+        for cue in captions where cue.start.cmTime < duration {
+			points.append(.init(kind: .caption, time: cue.start.cmTime, caption: cue.text))
+		}
+		points.append(.init(kind: .end, time: duration))
         points.sort {
             let comparison = CMTimeCompare($0.time, $1.time)
             return comparison == 0 ? $0.kind.rawValue < $1.kind.rawValue : comparison < 0
@@ -1438,7 +1478,10 @@ final class VideoPlayerViewModel: ObservableObject {
 
         return points.reduce(into: []) { result, point in
             if let last = result.last, CMTimeCompare(last.time, point.time) == 0 {
-                if let number = point.editNumber { result[result.count - 1].editNumber = number }
+                if let text = point.caption {
+					result[result.count - 1].caption = [last.caption, text].compactMap { $0 }.joined(separator: ", ")
+				}
+				if let number = point.editNumber { result[result.count - 1].editNumber = number }
                 return
             }
             result.append(point)
@@ -1451,13 +1494,13 @@ final class VideoPlayerViewModel: ObservableObject {
         duration: CMTime,
         inMarker: CMTime?,
         outMarker: CMTime?,
-        sourceRanges: [CMTimeRange] = []
+        sourceRanges: [CMTimeRange] = [], captions: [CaptionCue] = []
     ) -> TimelinePoint? {
         let points = orderedTimelinePoints(
             duration: duration,
             inMarker: inMarker,
             outMarker: outMarker,
-            sourceRanges: sourceRanges
+            sourceRanges: sourceRanges, captions: captions
         )
         if movingForward {
             return points.first { CMTimeCompare($0.time, currentTime) > 0 }

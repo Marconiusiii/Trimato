@@ -7,6 +7,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     let id = UUID()
     let controller: ProjectController
     let scope: CuttingBoardScope
+	let captions = ClipCaptionSession()
     @Published private(set) var track: TimelineTrack
     @Published private(set) var baseline: TrimatoProject
     @Published private(set) var filters: [ClipFilter]
@@ -129,6 +130,7 @@ struct TrackCuttingBoardView: View {
     }
     @State private var additionResult = AdditionResult()
     @State private var boardProject: TrimatoProject?
+	@State private var captionSecond = 0
     @State private var trimmingSilences = false
     @State private var jumpInput: JumpToTimeInput?
     @State private var error: ApplicationMessageDescriptor?
@@ -187,6 +189,7 @@ struct TrackCuttingBoardView: View {
         .scrollBounceBehavior(.basedOnSize)
         .frame(minWidth: 680, idealWidth: 760, minHeight: 660, idealHeight: 840)
         .focusedObject(player)
+		.modifier(ClipCaptionImporter(captions: session.captions))
         .sheet(item: $jumpInput) { input in
             JumpToTimeView(input: input, cancel: { jumpInput = nil }, seek: player.jump) { jumpInput = nil }
         }
@@ -195,7 +198,8 @@ struct TrackCuttingBoardView: View {
         }) { completed in
             TrackTrimSilencesView(controller: session.controller, trackID: session.track.id,
                 markedRange: player.exportRange, selectedIDs: session.selectedIDs, applied: { result in
-                    player.remapAfterSilenceTrim(result.map)
+                    session.captions.trim(result.map)
+					player.remapAfterSilenceTrim(result.map)
                     completed(result)
                     session.refresh()
                 })
@@ -261,10 +265,15 @@ struct TrackCuttingBoardView: View {
         ZStack {
             EditorTheme.workspace
             if session.track.kind == .video {
-				EditorVideoPreview(player: player.player, accessibleFrame: true,
+				EditorVideoPreview(player: player.player, captionCues: ClipCaptionSession.preview(player.boardCaptions, second: captionSecond),
+					captionDuration: player.duration, captionRenderSize: ClipCaptionSession.previewSize(player.player.currentItem?.presentationSize), accessibleFrame: true,
 					frameDescription: player.accessibilityTimecodeLabel,
 					frameIdentifier: "trimato.cutting-board.frame", minimumHeight: 120,
 					focus: $previewFocus, focusTarget: .videoFrame) { EmptyView() }
+					.onReceive(player.playbackClock.$time.map { Int($0.seconds) }.removeDuplicates()) {
+						if !player.boardCaptions.isEmpty { captionSecond = $0 }
+					}
+					.onChange(of: player.boardCaptions) { captionSecond = Int(player.currentTime.seconds) }
             } else if showAudioWaveforms {
                 AudioWaveformView(samples: waveformSamples, isLoading: waveformLoading)
             }
@@ -302,7 +311,7 @@ struct TrackCuttingBoardView: View {
 
     private var playbackArea: some View {
         VStack(spacing: 10) {
-            TrackCuttingBoardPlayhead(player: player, points: ProjectPlayerViewModel.editPoints(in: boardProject ?? session.baseline, trackID: session.track.id),
+            TrackCuttingBoardPlayhead(player: player, points: player.editPoints,
 				markers: boardProject?.track(id: session.track.id)?.markers ?? [], label: session.selectedIDs == nil ? "Track playhead" : "Clips playhead",
 				entry: openingRequest)
                 .disabled(!player.canControlPlayback)
@@ -360,6 +369,8 @@ struct TrackCuttingBoardView: View {
         do {
             let project = try session.previewProject()
             boardProject = project
+			session.captions.changed = { [weak player] in player?.setBoardCaptions($0) }
+			session.captions.prepareBoard(project.track(id: session.track.id)?.sortedClips ?? [], duration: project.duration)
             player.requestPreparation(project: project, mediaURLs: session.controller.resolvedMediaURLs(), initialTime: player.precisePlayhead)
             player.selectEditPointTrack(session.track.id, in: project)
         } catch {
