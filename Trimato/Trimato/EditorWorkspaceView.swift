@@ -97,7 +97,7 @@ struct EditorWorkspaceView: View {
 				let undoAlreadyRequestedPreview = projectPlayer.consumeUndoPreviewRequest(for: project)
                 guard !controller.consumePreparedTransitionPreview(for: project),
                       !undoAlreadyRequestedPreview,
-                      ProjectPreviewInput(previous) != ProjectPreviewInput(project) else { return }
+					previous.previewWithoutCaptionSources != project.previewWithoutCaptionSources else { return }
                 requestProjectPreparation()
             }
             .onChange(of: preserveHDR) { _, _ in requestProjectPreparation() }
@@ -140,6 +140,21 @@ struct EditorWorkspaceView: View {
                     projectWindowSaveCoordinator.toolDraftDidClose()
                 }
             }
+			.sheet(item: $controller.captionConflict) { selection in
+				CaptionConflictReview(controller: controller, sourceID: selection.id)
+			}
+			.task(id: controller.captionWatches) { [weak controller] in
+				let watches = controller?.captionWatches ?? []
+				await withTaskGroup(of: Void.self) { group in
+					for watch in watches {
+						group.addTask { [weak controller] in
+							await watch.observe { [weak controller] update in
+								controller?.receiveCaptionUpdate(update, watch: watch)
+							}
+						}
+					}
+				}
+			}
             .sheet(item: $controller.editingMarker) { marker in
                 MarkerEditorSheet(marker: marker, save: controller.saveMarker, cancel: { controller.editingMarker = nil })
             }
@@ -264,7 +279,7 @@ struct EditorWorkspaceView: View {
                 importOperation,
                 outcome: controller.importOutcome,
 				completionPending: controller.isImporting,
-				completionRequested: controller.pendingCaptionImport != nil,
+				completionRequested: controller.pendingCaptionImport != nil || controller.captionImportMessage != nil,
                 returnWindow: projectWindowSaveCoordinator.attachedWindow,
                 waitsForReturnWindow: true,
                 dismissed: restoreImportFocus
@@ -308,6 +323,12 @@ struct EditorWorkspaceView: View {
 
     private var importOperation: OperationProgress? {
         guard controller.isImporting, controller.importDetail != nil else { return nil }
+		if controller.importingOnlyCaptions && !controller.mediaFiles.isBusy {
+			var captions = OperationProgress(title: "Importing Captions", progress: controller.importProgress,
+				announceCompletion: false, announcesUpdates: false)
+			if controller.canCancelImport { captions.cancel = { controller.cancelImport() } }
+			return captions
+		}
         var operation = OperationProgress(
             title: "Importing Files",
             progress: controller.mediaFiles.progress ?? controller.importProgress,

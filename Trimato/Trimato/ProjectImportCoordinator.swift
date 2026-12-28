@@ -68,8 +68,7 @@ enum ProjectImportCoordinator {
 
 	@concurrent
 	static func readCaptions(at url: URL, limit: ProjectTime) async throws -> CaptionFileCodec.Import {
-		guard let format = CaptionFileFormat.format(for: url) else { throw CaptionFileError.unsupportedFormat }
-		return try CaptionFileCodec.read(data: Data(contentsOf: url), format: format, limit: limit)
+		try CaptionWatch.read(url, limit: limit)
 	}
 
     @concurrent

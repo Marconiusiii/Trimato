@@ -80,7 +80,7 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 		present(session, finished: finished)
 	}
 
-	private func present(_ session: CaptionEditorWindowSession, finished: @escaping () -> Void) {
+	private func present(_ session: CaptionEditorWindowSession, editingID: UUID? = nil, finished: @escaping () -> Void) {
 		guard let controller else { return }
 		session.closeAction = { [weak self, weak controller, weak session] in
 			guard let self, let controller, let session, self.activeSession === session else { return }
@@ -96,7 +96,7 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 		}
 		activeSession = session
 		controller.captionHasPendingEdits = { [weak session] in session?.hasPendingQuitEdits == true }
-		controller.setCaptionEditorOpen(true)
+		controller.setCaptionEditorOpen(true, editingID: editingID)
 	}
 
     private func open(cue: CaptionCue?, range: ProjectTimeRange, origin: FocusOrigin) {
@@ -127,7 +127,7 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 				play: { [weak controller] edited in controller?.playCaptionRange(edited) },
                 finished: { [weak self] in self?.finish() }
             )
-			self.present(session) { [weak self] in
+			self.present(session, editingID: cue?.id) { [weak self] in
 				self?.restoreFocus(origin: origin)
 			}
         }

@@ -187,6 +187,7 @@ struct ProjectBrowserView: View {
         }
         .onChange(of: importFilesHasKeyboardFocus) { _, focused in
             if focused {
+				controller.finishCaptionAnnouncement()
                 controller.confirmInitialWorkspaceEntry(.importFiles, isKeyboardDestination: true)
             }
         }
@@ -239,7 +240,8 @@ struct ProjectBrowserView: View {
         handledInitialImportFocusRequest = initialImportFocusRequest
         Task { @MainActor in
             await Task.yield()
-            importFilesHasKeyboardFocus = true
+			if importFilesHasKeyboardFocus { controller.finishCaptionAnnouncement() }
+			else { importFilesHasKeyboardFocus = true }
         }
     }
 
@@ -264,55 +266,70 @@ struct ProjectBrowserView: View {
                     Button("Remove Folder") { controller.removeFolder(id) }
                 }
             case .asset(let id):
-                Button("Open Cutting Board") { openClipEditor(.asset(id)) }
-                Divider()
-                ForEach(PlacementAction.allCases) { placement in
-                    Button(placement.title) {
-                        guard let asset = controller.project.asset(id: id) else { return }
-                        controller.place(placement, editing: .asset(id), segments: asset.sourceEdit)
-                    }
-                }
-                if let asset = controller.project.asset(id: id) {
-                    Divider()
-                    ForEach(trackPlacementActions) { placement in
-                        Menu("\(placement.title) to Track") {
-                            ForEach(compatibleTracks(for: asset)) { track in
-                                Button(track.name) {
-                                    place(asset, action: placement, on: track)
-                                }
-                            }
-                        }
-                        .disabled(compatibleTracks(for: asset).isEmpty)
-                    }
-                    Divider()
-                    ForEach(NewTrackSourceKind.availableKinds(
-                        hasVideo: asset.hasVideo,
-                        hasAudio: asset.hasAudio
-                    )) { kind in
-                        Button(kind.commandTitle) {
-                            beginNewTrackFromSource(id, kind)
-                        }
-                    }
-                }
-                Divider()
-                if controller.project.asset(id: id)?.generator == nil {
-                    Menu("Move Clip") {
-                        Button("Project Root") { controller.moveAsset(id, toFolder: nil) }
-                        ForEach(controller.project.folders) { folder in
-                            Button(folder.name) { controller.moveAsset(id, toFolder: folder.id) }
-                        }
-                    }
-                }
-                if let asset = controller.project.asset(id: id), asset.generator == nil {
-                    Button("Relink Media\u{2026}") {
-                        controller.selection = .asset(id)
-                        controller.relinkSelectedAsset()
-                    }
-                }
-                Divider()
-                Button("Delete Media", role: .destructive) {
-                    beginDeletingAsset(id)
-                }
+				if let source = controller.project.captionSource(id) {
+					Button(source.actionTitle) { controller.activateCaptionSource(id) }
+					if controller.canShowInFinder(id) {
+						Button("Show in Finder") { controller.showInFinder(id) }
+					}
+					if source.trackID != nil {
+						Button("Detach from Source") { controller.detachCaptionSource(id) }
+					}
+					Button("Relink Caption File…") { controller.relinkCaptionSource(id) }
+					Button("Remove Caption File", role: .destructive) { controller.removeCaptionSource(id) }
+				} else {
+					Button("Open Cutting Board") { openClipEditor(.asset(id)) }
+					if controller.canShowInFinder(id) {
+						Button("Show in Finder") { controller.showInFinder(id) }
+					}
+					Divider()
+					ForEach(PlacementAction.allCases) { placement in
+						Button(placement.title) {
+							guard let asset = controller.project.asset(id: id) else { return }
+							controller.place(placement, editing: .asset(id), segments: asset.sourceEdit)
+						}
+					}
+					if let asset = controller.project.asset(id: id) {
+						Divider()
+						ForEach(trackPlacementActions) { placement in
+							Menu("\(placement.title) to Track") {
+								ForEach(compatibleTracks(for: asset)) { track in
+									Button(track.name) {
+										place(asset, action: placement, on: track)
+									}
+								}
+							}
+							.disabled(compatibleTracks(for: asset).isEmpty)
+						}
+						Divider()
+						ForEach(NewTrackSourceKind.availableKinds(
+							hasVideo: asset.hasVideo,
+							hasAudio: asset.hasAudio
+						)) { kind in
+							Button(kind.commandTitle) {
+								beginNewTrackFromSource(id, kind)
+							}
+						}
+					}
+					Divider()
+					if controller.project.asset(id: id)?.generator == nil {
+						Menu("Move Clip") {
+							Button("Project Root") { controller.moveAsset(id, toFolder: nil) }
+							ForEach(controller.project.folders) { folder in
+								Button(folder.name) { controller.moveAsset(id, toFolder: folder.id) }
+							}
+						}
+					}
+					if let asset = controller.project.asset(id: id), asset.generator == nil {
+						Button("Relink Media\u{2026}") {
+							controller.selection = .asset(id)
+							controller.relinkSelectedAsset()
+						}
+					}
+					Divider()
+					Button("Delete Media", role: .destructive) {
+						beginDeletingAsset(id)
+					}
+				}
             case .project, .timeline, .clips, .generators, .none:
                 Text("No Actions Available")
             }

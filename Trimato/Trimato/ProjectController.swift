@@ -151,6 +151,13 @@ final class ProjectController: ObservableObject {
     @Published private(set) var timelineContentRevision = 0
     @Published private(set) var applyingTransitionName: String?
     @Published private(set) var applyingTransitionProgress: Double?
+	@Published var captionConflict: CaptionConflictReview.ID?
+	@Published private(set) var missingCaptionSources = Set<UUID>()
+	@Published private(set) var invalidCaptionSources = Set<UUID>()
+	@Published private(set) var captionImportMessage: String?
+	private(set) var importingOnlyCaptions = false
+	private var canAnnounceCaptionImport = false
+	private var captionLocationOverrides: [UUID: MediaFileReference] = [:]
 	@Published var pendingCaptionImport: CaptionImportReport?
     @Published var isImporting = false
     @Published private(set) var isRelinkingMedia = false
@@ -438,7 +445,9 @@ final class ProjectController: ObservableObject {
         closeCaptionEditorAction = close
     }
 
-    func setCaptionEditorOpen(_ isOpen: Bool) {
+	private var captionBeingEdited: UUID?
+	func setCaptionEditorOpen(_ isOpen: Bool, editingID: UUID? = nil) {
+		captionBeingEdited = editingID
         isCaptionEditorOpen = isOpen
     }
 
@@ -1414,7 +1423,14 @@ final class ProjectController: ObservableObject {
     }
 
     func deleteTrack(id: UUID) throws {
-        try mutateProjectThrowing(actionName: "Delete Track") { try $0.removeTrack(id: id) }
+		try mutateProjectThrowing(actionName: "Delete Track") { project in
+			guard project.track(id: id)?.recordingPurpose != .descriptionTranscript else { throw ProjectTimelineError.protectedPrimaryTrack }
+			try project.removeTrack(id: id)
+			for i in project.captionSources.indices where project.captionSources[i].trackID == id {
+				project.captionSources[i].detach()
+			}
+		}
+		if selectedCaptionCue == nil { selectedCaptionCueID = nil }
         if activeTimelineTrackID == id || activeTimelineTrackID.flatMap({ project.track(id: $0) }) == nil {
             activeTimelineTrackID = Self.preferredTimelineTrackID(in: project)
         }
@@ -1597,17 +1613,20 @@ final class ProjectController: ObservableObject {
     }
 
     func beginProjectSourceImportFocus(returningTo item: ProjectSourceItemID?) {
-        sourceImportFocus = (Set(project.media.map(\.id)), item ?? .clips(project.id))
+		sourceImportFocus = (Set(project.media.map(\.id) + project.captionSources.map(\.id)), item ?? .clips(project.id))
     }
 
     /// Called only after import progress has dismissed and the project window has returned.
     @discardableResult
     func finishProjectSourceImportFocus() -> Bool {
-        guard !isImporting, let pending = sourceImportFocus else { return false }
+		guard !isImporting else { return false }
+		canAnnounceCaptionImport = captionImportMessage != nil
+		guard let pending = sourceImportFocus else { return false }
         sourceImportFocus = nil
         let importedID = ProjectSourcePasteFocus.firstImportedAssetID(
             existingAssetIDs: pending.existingIDs, assets: project.media)
-        requestProjectSourceFocus(to: importedID.map { .asset($0) } ?? pending.fallback)
+		let newCaption = project.captionSources.first { !pending.existingIDs.contains($0.id) }
+		requestProjectSourceFocus(to: (importedID ?? newCaption?.id).map { .asset($0) } ?? pending.fallback)
         return true
     }
 
@@ -2143,6 +2162,13 @@ final class ProjectController: ObservableObject {
 
     func installMediaLocations(_ locations: [UUID: URL], projectFolder: URL) {
         var updated = document.project
+		for i in updated.captionSources.indices {
+			let id = updated.captionSources[i].id
+			guard let url = locations[id] else { continue }
+			let reference = CaptionSource.reference(url, folder: projectFolder)
+			updated.captionSources[i].reference = reference
+			captionLocationOverrides[id] = reference
+		}
         for index in updated.media.indices {
             guard let url = locations[updated.media[index].id] else { continue }
             updated.media[index].originalPath = url.path
@@ -2155,6 +2181,42 @@ final class ProjectController: ObservableObject {
         timelineContentRevision += 1
         mediaFiles.refresh()
     }
+
+	private func sourceFileReference(_ id: UUID) -> MediaFileReference? {
+		if let caption = project.captionSource(id) { return caption.reference }
+		guard let asset = project.asset(id: id), asset.usesExternalMedia else { return nil }
+		return MediaFileReference(originalPath: asset.originalPath, bookmarkData: asset.bookmarkData,
+			projectRelativePath: asset.projectRelativePath ?? asset.recordingRelativePath)
+	}
+
+	func canShowInFinder(_ id: UUID) -> Bool {
+		!mediaFiles.missingIDs.contains(id) && !missingCaptionSources.contains(id) && sourceFileReference(id) != nil
+	}
+
+	func showInFinder(_ id: UUID, reveal: @escaping @MainActor ([URL]) -> Void = {
+		NSWorkspace.shared.activateFileViewerSelecting($0)
+	}) {
+		guard let reference = sourceFileReference(id) else { return }
+		let folder = projectSaveCoordinator?.projectURL?.deletingLastPathComponent()
+		let bookmark = project.recordingsFolderBookmark
+		Task { [weak self] in
+			let destination = await Task.detached(priority: .userInitiated) {
+				reference.resolve(folder: folder, folderBookmark: bookmark)
+			}.value
+			guard let self, sourceFileReference(id) == reference else { return }
+			guard let destination else {
+				let caption = project.captionSource(id) != nil
+				if caption { missingCaptionSources.insert(id) } else { mediaFiles.refresh() }
+				let action = caption ? "Relink Caption File" : "Relink Media"
+				presentedError = .init(title: "File Not Found",
+					message: "Choose \(action) in Project Source to locate \(URL(fileURLWithPath: reference.originalPath).lastPathComponent).")
+				return
+			}
+			let access = destination.startAccessingSecurityScopedResource()
+			defer { if access { destination.stopAccessingSecurityScopedResource() } }
+			reveal([destination])
+		}
+	}
 
     func resolveURL(for asset: MediaAssetRecord) -> URL? {
 		if asset.embeddedFreezeFramePNG != nil {
@@ -2520,7 +2582,7 @@ final class ProjectController: ObservableObject {
         }
     }
 
-    func importFiles(at urls: [URL], into folderID: UUID? = nil) {
+	func importFiles(at urls: [URL], into folderID: UUID? = nil, reapplying: UUID? = nil) {
         guard !isImporting, !mediaFiles.isBusy, !isRelinkingMedia, !urls.isEmpty else { return }
         isImporting = true
         canCancelImport = true
@@ -2530,19 +2592,27 @@ final class ProjectController: ObservableObject {
         importTask = Task { @MainActor in
             defer {
                 if Task.isCancelled { importOutcome = .cancelled }
+				importingOnlyCaptions = false
                 isImporting = false
                 canCancelImport = false
                 importTask = nil
             }
-			// Caption files are read into the project, never transferred into Clips.
+			canAnnounceCaptionImport = false
+			captionImportMessage = nil
 			let captionsOnly = urls.allSatisfy { !$0.hasDirectoryPath && ProjectImportCoordinator.isCaptionFile($0) }
-			let choice = captionsOnly ? ImportedFileHandling.keep : await mediaFiles.importHandling()
+			importingOnlyCaptions = captionsOnly
+			let known = Set(project.captionSources.map { $0.reference.originalPath })
+			let alreadyImported = captionsOnly && urls.allSatisfy { known.contains($0.standardizedFileURL.path) }
+			let choice = reapplying != nil || alreadyImported ? ImportedFileHandling.keep : await mediaFiles.importHandling()
 			guard let handling = choice, !Task.isCancelled else { return }
             if handling == .move, projectSaveCoordinator?.projectURL == nil {
                 presentedError = .init(title: "Save Project First", message: "Save the project before moving imported media into its Clips folder.")
                 return
             }
-            importDetail = "Finding files"
+			importDetail = captionsOnly ? "Importing Captions" : "Finding files"
+			var sources: [CaptionSource] = []
+			var refreshes: [(UUID, [CaptionCue])] = []
+			var processed = Set<String>()
             struct ImportGroup {
                 var folderName: String?
                 var assets: [MediaAssetRecord]
@@ -2550,6 +2620,9 @@ final class ProjectController: ObservableObject {
             var groups: [ImportGroup] = []
 			var importedCaptionCues: [CaptionCue] = []
 			var report = CaptionImportReport()
+			let linkedIDs = Set(project.captionSources.flatMap { $0.baseline.map(\.id) })
+			let unlinked = (project.captionTrack?.captionCues ?? []).filter { !$0.isDraft && !linkedIDs.contains($0.id) }
+			var available = Dictionary(grouping: unlinked, by: CaptionImportReport.Key.init)
 			var seen = Set((project.captionTrack?.captionCues ?? []).map(CaptionImportReport.Key.init))
             var failures: [(name: String, message: String)] = []
             var importPaths = Set(project.media.map {
@@ -2633,17 +2706,37 @@ final class ProjectController: ObservableObject {
                     }
                     for candidate in captionCandidates {
                         guard !Task.isCancelled else { return }
-                        importDetail = "\(candidate.lastPathComponent): Importing captions"
+						if !captionsOnly { importDetail = "\(candidate.lastPathComponent): Importing captions" }
                         do {
 							let limit = project.nonCaptionDuration
 							guard limit.isPositive else {
 								throw CaptionFileError.invalidCue("Add audio or video to the timeline before importing captions.")
 							}
 							let result = try await ProjectImportCoordinator.readCaptions(at: candidate, limit: limit)
-							report.rows += result.issues.map { .init(file: candidate.lastPathComponent, issue: $0) }
-							for cue in result.cues {
-								if seen.insert(.init(cue)).inserted { importedCaptionCues.append(cue) }
-								else { report.duplicates += 1 }
+							guard processed.insert(candidate.standardizedFileURL.path).inserted else { finishCandidate(); continue }
+							let prior = project.captionSources.first { $0.id == reapplying || $0.reference.originalPath == candidate.standardizedFileURL.path }
+							if let prior, prior.trackID != nil {
+								guard result.issues.isEmpty else {
+									throw CaptionFileError.invalidCue("Correct the invalid captions in the source file and save it again.")
+								}
+								refreshes.append((prior.id, result.cues))
+								report.duplicates += result.cues.filter { seen.contains(.init($0)) }.count
+							} else {
+								report.rows += result.issues.map { .init(file: candidate.lastPathComponent, issue: $0) }
+								var source = prior ?? CaptionSource(url: candidate, folder: captionFolder, cues: result.cues)
+								source.baseline = result.cues
+								source.ignored = []
+								for (i, cue) in result.cues.enumerated() {
+									let key = CaptionImportReport.Key(cue)
+									if seen.insert(key).inserted { importedCaptionCues.append(cue) }
+									else {
+										report.duplicates += 1
+										if let matches = available.removeValue(forKey: key), matches.count == 1 {
+											source.baseline[i].id = matches[0].id
+										} else { source.ignored.insert(cue.id) }
+									}
+								}
+								if !result.cues.isEmpty { sources.append(source) }
 							}
                         } catch {
                             failures.append((candidate.lastPathComponent, error.localizedDescription))
@@ -2656,7 +2749,7 @@ final class ProjectController: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             let additions = groups.flatMap(\.assets)
-            if !additions.isEmpty || !importedCaptionCues.isEmpty {
+			if !additions.isEmpty || !sources.isEmpty || !refreshes.isEmpty {
                 let actionName = additions.isEmpty ? "Import Captions"
                     : importedCaptionCues.isEmpty ? "Import Media"
                     : "Import Media and Captions"
@@ -2681,22 +2774,39 @@ final class ProjectController: ObservableObject {
                             ))
                         }
                     }
-                    if !importedCaptionCues.isEmpty {
-                        let trackID = project.ensureCaptionTrack()
+					for (id, cues) in refreshes { project.syncCaptions(cues, from: id, editingID: captionBeingEdited) }
+					if !sources.isEmpty {
+						let trackID = project.ensureCaptionTrack()
+						for var source in sources {
+							source.trackID = trackID
+							if let i = project.captionSources.firstIndex(where: { $0.id == source.id }) {
+								project.captionSources[i] = source
+							} else { project.captionSources.append(source) }
+						}
                         if let trackIndex = project.tracks.firstIndex(where: { $0.id == trackID }) {
                             project.tracks[trackIndex].captionCues.append(contentsOf: importedCaptionCues)
                         }
                     }
                 }
             }
-            if handling == .move, !additions.isEmpty {
-                do { try await mediaFiles.transfer(ids: Set(additions.map(\.id)), move: true) }
+			let transferIDs = Set(additions.map(\.id) + sources.filter { !known.contains($0.reference.originalPath) }.map(\.id))
+			if handling == .move, !transferIDs.isEmpty {
+				do { try await mediaFiles.transfer(ids: transferIDs, move: true) }
                 catch { failures.append(("Move to Project", error.localizedDescription)) }
             }
             mediaFiles.refresh()
 			if !report.rows.isEmpty { pendingCaptionImport = report }
 			if failures.isEmpty {
-				announce(report.summary(clips: additions.count, captions: importedCaptionCues.count))
+				let summary = report.summary(clips: additions.count, captions: importedCaptionCues.count)
+				if report.rows.isEmpty && (!sources.isEmpty || !refreshes.isEmpty) {
+					if importedCaptionCues.isEmpty && additions.isEmpty {
+						let addedCount = sources.reduce(0) { $0 + $1.baseline.count }
+						let count = refreshes.reduce(addedCount) { $0 + $1.1.count }
+						captionImportMessage = count == report.duplicates
+							? (count == 1 ? "This caption is already in the project." : "All \(count.formatted()) captions are already in this project.")
+							: "Captions updated."
+					} else { captionImportMessage = summary }
+				} else { announce(summary) }
 			}
             if !failures.isEmpty {
                 importOutcome = .failed
@@ -3360,6 +3470,11 @@ final class ProjectController: ObservableObject {
             located.media[index].projectRelativePath = location.projectRelativePath
             located.media[index].recordingRelativePath = location.recordingRelativePath
         }
+		for i in located.captionSources.indices {
+			if let reference = captionLocationOverrides[located.captionSources[i].id] {
+				located.captionSources[i].reference = reference
+			}
+		}
         document.project = located
         if project.withoutMarkers != previous.withoutMarkers {
             projectPlayer?.updateMix(project: located)
@@ -3689,4 +3804,131 @@ extension ProjectController {
 
 extension ProjectController {
     var mixerUndoManager: UndoManager? { projectUndoManager }
+}
+
+extension ProjectController {
+	var captionFolder: URL? { projectSaveCoordinator?.projectURL?.deletingLastPathComponent() }
+
+	var captionWatches: [CaptionWatch] {
+		guard !isImporting, !mediaFiles.isBusy else { return [] }
+		let limit = project.nonCaptionDuration
+		return project.captionSources.map {
+			CaptionWatch(id: $0.id, reference: $0.reference, folder: captionFolder,
+				folderBookmark: project.recordingsFolderBookmark, limit: limit, trackID: $0.trackID, editingID: captionBeingEdited)
+		}
+	}
+
+	func receiveCaptionUpdate(_ update: CaptionWatch.Update, watch: CaptionWatch) {
+		guard !Task.isCancelled, captionWatches.contains(watch) else { return }
+		let id = watch.id
+		switch update {
+		case .missing:
+			if invalidCaptionSources.contains(id) { invalidCaptionSources.remove(id) }
+			if !missingCaptionSources.contains(id) {
+				missingCaptionSources.insert(id)
+				announce("Caption file missing. Choose Relink Caption File in Project Files.")
+			}
+		case .invalid:
+			if missingCaptionSources.contains(id) { missingCaptionSources.remove(id) }
+			if !invalidCaptionSources.contains(id) {
+				invalidCaptionSources.insert(id)
+				announce("Caption update paused. Check the timing and text in \(project.captionSource(id)?.name ?? "the caption file").")
+			}
+		case .captions(let cues):
+			if missingCaptionSources.contains(id) { missingCaptionSources.remove(id) }
+			if invalidCaptionSources.contains(id) { invalidCaptionSources.remove(id) }
+			let previous = project.captionSource(id)?.conflicts ?? []
+			var next = project
+			next.syncCaptions(cues, from: id, editingID: watch.editingID)
+			guard next != project else { return }
+			apply(next, undoingTo: project, actionName: "Update Linked Captions", inheritsTrackEffects: false)
+			if captionConflict?.id == id, next.captionSource(id)?.conflicts.isEmpty == true { captionConflict = nil }
+			if selectedCaptionCueID != nil, selectedCaptionCue == nil { selectedCaptionCueID = nil }
+			if let current = next.captionSource(id), !current.conflicts.isEmpty, previous != current.conflicts {
+				announce("Caption edits overlap. Choose Review Caption Changes in Project Files.", priority: .high)
+			}
+		}
+	}
+
+	func finishCaptionAnnouncement() {
+		guard !isImporting, canAnnounceCaptionImport, let message = captionImportMessage else { return }
+		canAnnounceCaptionImport = false
+		captionImportMessage = nil
+		announce(message, priority: .high)
+	}
+
+	func activateCaptionSource(_ id: UUID) {
+		guard let source = project.captionSource(id) else { return }
+		if !source.conflicts.isEmpty { captionConflict = .init(id: id); return }
+		guard let url = source.reference.resolve(folder: captionFolder, folderBookmark: project.recordingsFolderBookmark) else {
+			relinkCaptionSource(id)
+			return
+		}
+		if source.trackID != nil {
+			activeTimelineTrackID = source.trackID
+			requestTimelineListFocusRestore()
+			return
+		}
+		beginProjectSourceImportFocus(returningTo: .asset(id))
+		importFiles(at: [url], reapplying: id)
+	}
+
+	func detachCaptionSource(_ id: UUID) {
+		mutateProject(actionName: "Detach from Source") { project in
+			guard let i = project.captionSources.firstIndex(where: { $0.id == id }) else { return }
+			project.captionSources[i].detach()
+		}
+		announce("Captions detached.", priority: .high)
+	}
+
+	func removeCaptionSource(_ id: UUID) {
+		mutateProject(actionName: "Remove Caption File") { project in
+			project.captionSources.removeAll { $0.id == id }
+		}
+		requestProjectSourceFocus(to: .clips(project.id))
+	}
+
+	func resolveCaption(_ id: UUID, cueID: UUID, useFile: Bool) {
+		mutateProject(actionName: "Resolve Caption Change") {
+			$0.resolveCaptionConflict(sourceID: id, cueID: cueID, useFile: useFile)
+		}
+		if project.captionSource(id)?.conflicts.isEmpty != false { captionConflict = nil }
+	}
+
+	func relinkCaptionSource(_ id: UUID) {
+		guard let window = projectSaveCoordinator?.attachedWindow else { return }
+		let panel = NSOpenPanel()
+		panel.title = "Relink Caption File"
+		panel.prompt = "Relink"
+		panel.allowedContentTypes = [.subRipCaption, .webVTTCaption]
+		panel.beginSheetModal(for: window) { [weak self] response in
+			guard response == .OK, let url = panel.url else { return }
+			Task { @MainActor in
+				do { try await self?.linkCaptionSource(id, to: url) }
+				catch { self?.presentedError = .init(title: "Couldn’t Relink Caption File", message: error.localizedDescription) }
+			}
+		}
+	}
+
+	func linkCaptionSource(_ id: UUID, to url: URL) async throws {
+		let access = url.startAccessingSecurityScopedResource()
+		defer { if access { url.stopAccessingSecurityScopedResource() } }
+		let result = try await ProjectImportCoordinator.readCaptions(at: url, limit: project.nonCaptionDuration)
+		guard result.issues.isEmpty, !result.cues.isEmpty else {
+			throw CaptionFileError.invalidCue("Choose a caption file with valid text and timing.")
+		}
+		guard !project.captionSources.contains(where: { $0.id != id && $0.reference.originalPath == url.standardizedFileURL.path }) else {
+			throw CaptionFileError.invalidCue("That file is already in the project. Choose another caption file.")
+		}
+		let reference = CaptionSource.reference(url, folder: captionFolder)
+		captionLocationOverrides[id] = nil
+		mutateProject(actionName: "Relink Caption File") { project in
+			guard let i = project.captionSources.firstIndex(where: { $0.id == id }) else { return }
+			project.captionSources[i].reference = reference
+			project.syncCaptions(result.cues, from: id)
+		}
+		missingCaptionSources.remove(id)
+		invalidCaptionSources.remove(id)
+		requestProjectSourceFocus(to: .asset(id))
+	}
 }

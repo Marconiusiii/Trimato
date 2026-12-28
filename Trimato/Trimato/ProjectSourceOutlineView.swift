@@ -42,6 +42,11 @@ struct ProjectSourceOutlineView: View {
     private func synchronizeControllerSelection(_ item: ProjectSourceItemID?) {
         switch item {
         case .asset(let id):
+			if controller.project.captionSource(id) != nil {
+				if controller.selection != .project { controller.selection = .project }
+				controller.setProjectInfoTarget(.selection(.project))
+				return
+			}
             if controller.selection != .asset(id) { controller.selection = .asset(id) }
             controller.setProjectInfoTarget(.selection(.asset(id)))
         case .project, .timeline, .clips:
@@ -145,7 +150,7 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
                 if let node = outlineView.item(atRow: row) as? ProjectSourceNode,
                    case .asset(let id) = node.id,
                    let button = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? ProjectSourceAssetButton {
-                    button.setSourceMissing(source.controller.mediaFiles.missingIDs.contains(id))
+					button.updateStatus(source.controller, id: id)
                 }
             }
             if snapshot != source.hierarchy {
@@ -302,6 +307,7 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
             NSAccessibility.post(element: outlineView, notification: .selectedRowsChanged)
             focusedElement.setAccessibilityFocused(true)
             NSAccessibility.post(element: focusedElement, notification: .focusedUIElementChanged)
+			source?.controller.finishCaptionAnnouncement()
             return true
         }
 
@@ -348,8 +354,8 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
                 button.configure(
                     assetID: assetID,
                     title: node.name,
-                    kind: source?.controller.project.asset(id: assetID)?.mediaKind ?? .audio,
-                    missing: source?.controller.mediaFiles.missingIDs.contains(assetID) == true,
+					kind: source?.controller.project.captionSource(assetID) != nil ? .caption : (source?.controller.project.asset(id: assetID)?.mediaKind ?? .audio),
+					controller: source?.controller,
                     owner: self,
                     accessibilityIdentifier: accessibilityIdentifier(for: node.id)
                 )
@@ -413,12 +419,20 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
 
         func activateAsset(_ id: UUID) {
             selectAsset(id)
+			if let controller = source?.controller, controller.project.captionSource(id) != nil {
+				controller.activateCaptionSource(id)
+				return
+			}
             source?.openClipEditor(.asset(id))
         }
 
         func deleteSelectedItem() {
             guard case .asset(let id) = selectedID else { return }
             setSelection(.asset(id))
+			if let controller = source?.controller, controller.project.captionSource(id) != nil {
+				controller.removeCaptionSource(id)
+				return
+			}
             source?.requestDeleteAsset(id)
         }
 
@@ -441,8 +455,25 @@ private struct ProjectSourceNativeOutline: NSViewRepresentable {
                 menu.addItem(.separator())
                 add("Remove Folder", to: menu) { source.controller.removeFolder(folderID) }
             case .asset(let assetID):
+				let controller = source.controller
+				func addFinderCommand() {
+					if controller.canShowInFinder(assetID) {
+						add("Show in Finder", to: menu) { controller.showInFinder(assetID) }
+					}
+				}
+				if let caption = source.controller.project.captionSource(assetID) {
+					add(caption.actionTitle, to: menu) { controller.activateCaptionSource(assetID) }
+					addFinderCommand()
+					if caption.trackID != nil {
+						add("Detach from Source", to: menu) { controller.detachCaptionSource(assetID) }
+					}
+					add("Relink Caption File…", to: menu) { controller.relinkCaptionSource(assetID) }
+					add("Remove Caption File", to: menu) { controller.removeCaptionSource(assetID) }
+					return menu
+				}
                 guard let asset = source.controller.project.asset(id: assetID) else { return nil }
                 add("Open Cutting Board", to: menu) { source.openClipEditor(.asset(assetID)) }
+				addFinderCommand()
                 menu.addItem(.separator())
                 for placement in PlacementAction.allCases {
                     add(placement.title, to: menu) {
@@ -686,8 +717,14 @@ private final class ProjectSourceAssetButton: NSButton {
     private var sourceMissing = false
     private var mediaKind = ProjectMediaKind.audio
     private var renderedKind: ProjectMediaKind?
-    func setSourceMissing(_ missing: Bool) {
-        let label = baseTitle + (missing ? ", Source Missing" : "")
+	func updateStatus(_ controller: ProjectController?, id: UUID) {
+		let missing = controller?.mediaFiles.missingIDs.contains(id) == true || controller?.missingCaptionSources.contains(id) == true
+		var label = baseTitle
+		if missing { label += ", Source Missing" }
+		else if controller?.invalidCaptionSources.contains(id) == true { label += ", Caption Updates Paused" }
+		else if mediaKind == .caption && controller?.project.captionSource(id)?.conflicts.isEmpty == false {
+			label += ", Review Caption Changes"
+		}
         guard title != label || sourceMissing != missing || renderedKind != mediaKind else { return }
         renderedKind = mediaKind
 
@@ -719,14 +756,14 @@ private final class ProjectSourceAssetButton: NSButton {
         assetID: UUID,
         title: String,
         kind: ProjectMediaKind,
-        missing: Bool,
+		controller: ProjectController?,
         owner: ProjectSourceNativeOutline.Coordinator,
         accessibilityIdentifier: String
     ) {
         self.assetID = assetID
         self.baseTitle = title
         self.mediaKind = kind
-        setSourceMissing(missing)
+		updateStatus(controller, id: assetID)
         self.owner = owner
         setAccessibilityLabel(nil)
         setAccessibilityIdentifier(accessibilityIdentifier)

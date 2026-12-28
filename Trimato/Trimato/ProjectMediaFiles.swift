@@ -186,7 +186,8 @@ final class ProjectMediaFiles: ObservableObject {
     func transfer(ids: Set<UUID>, move: Bool) async throws {
         guard !isBusy, let controller else { throw CancellationError() }
 		let media = controller.project.media.filter { ids.contains($0.id) && $0.usesExternalMedia }
-		guard !media.isEmpty else { return }
+		let captions = controller.project.captionSources.filter { ids.contains($0.id) }
+		guard !media.isEmpty || !captions.isEmpty else { return }
         committedTransfer = false
         detail = nil
         operationTitle = "Organizing Media"
@@ -198,11 +199,18 @@ final class ProjectMediaFiles: ObservableObject {
         }
         let folder = try await controller.projectMediaDirectory(named: "Clips")
         let root = folder.deletingLastPathComponent()
-        let sources = await Task.detached(priority: .utility) {
-            Dictionary(uniqueKeysWithValues: media.compactMap { asset in
-                MediaFileAccess.resolve(asset, folder: root).map { (asset.id, $0) }
-            })
-        }.value
+		let sources = await Task.detached(priority: .utility) {
+			var result = Dictionary(uniqueKeysWithValues: media.compactMap { asset in
+				MediaFileAccess.resolve(asset, folder: root).map { (asset.id, $0) }
+			})
+			for caption in captions {
+				result[caption.id] = caption.reference.resolve(folder: root)
+			}
+			return result
+		}.value
+		guard captions.allSatisfy({ sources[$0.id] != nil }) else {
+			throw QuitDraftError(message: "Relink missing caption files before moving them.")
+		}
         let unavailable = media.filter { sources[$0.id] == nil }
         guard unavailable.isEmpty else {
             missingIDs.formUnion(unavailable.map(\.id))
@@ -224,6 +232,10 @@ final class ProjectMediaFiles: ObservableObject {
         guard let saveCoordinator = controller.projectSaveCoordinator else {
             throw QuitDraftError(message: "The project is no longer available. Originals have been kept.")
         }
+		guard captions.allSatisfy({ controller.project.captionSource($0.id)?.reference == $0.reference }) else {
+			for url in result.created { await RecordingFileStorage.remove(url) }
+			throw QuitDraftError(message: "The caption files changed. Choose the files to move again.")
+		}
         for asset in media {
             guard let current = controller.project.asset(id: asset.id),
                   current.originalPath == asset.originalPath,

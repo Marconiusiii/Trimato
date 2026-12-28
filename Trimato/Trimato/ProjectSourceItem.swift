@@ -26,6 +26,7 @@ nonisolated struct ProjectSourceItem: Identifiable, Equatable, Sendable {
         let unfiled = importedAssets(in: project)
             .filter { !filedIDs.contains($0.id) }
             .map { ProjectSourceItem(id: .asset($0.id), name: $0.name, children: []) }
+		let captions = project.captionSources.map { ProjectSourceItem(id: .asset($0.id), name: $0.name, children: []) }
         let folders = project.folders.map { folder in
             ProjectSourceItem(
                 id: .folder(folder.id),
@@ -47,7 +48,7 @@ nonisolated struct ProjectSourceItem: Identifiable, Equatable, Sendable {
             name: project.name,
             children: [
                 ProjectSourceItem(id: .timeline(project.id), name: "Project Timeline", children: []),
-                ProjectSourceItem(id: .clips(project.id), name: "Clips", children: unfiled),
+				ProjectSourceItem(id: .clips(project.id), name: "Clips", children: unfiled + captions),
             ] + folders + generatedItems
         )
     }

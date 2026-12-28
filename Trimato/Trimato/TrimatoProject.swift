@@ -301,6 +301,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
     var format = ProjectFormat()
     var targetDuration: ProjectTime?
     var folders: [ProjectFolder] = []
+	var captionSources: [CaptionSource] = []
     var media: [MediaAssetRecord] = []
     var primaryTimeline: [TimelineClip] = []
     var cutaways: [TimelineCutaway] = []
@@ -316,6 +317,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, documentKind, cuttingBoard, id, name, format, targetDuration, folders, media
+		case captionSources
         case primaryTimeline, cutaways, tracks, transitions, descriptionDucking, recordingsFolderBookmark, masterVolumeDB
     }
 
@@ -335,6 +337,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
         }
         targetDuration = try container.decodeIfPresent(ProjectTime.self, forKey: .targetDuration)
         folders = try container.decodeIfPresent([ProjectFolder].self, forKey: .folders) ?? []
+		captionSources = try container.decodeIfPresent([CaptionSource].self, forKey: .captionSources) ?? []
         media = try container.decodeIfPresent([MediaAssetRecord].self, forKey: .media) ?? []
         primaryTimeline = try container.decodeIfPresent([TimelineClip].self, forKey: .primaryTimeline) ?? []
         cutaways = try container.decodeIfPresent([TimelineCutaway].self, forKey: .cutaways) ?? []
@@ -375,6 +378,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
         try container.encode(format, forKey: .format)
         try container.encodeIfPresent(targetDuration, forKey: .targetDuration)
         try container.encode(folders, forKey: .folders)
+		if !captionSources.isEmpty { try container.encode(captionSources, forKey: .captionSources) }
         try container.encode(media, forKey: .media)
         try container.encode(primaryTimeline, forKey: .primaryTimeline)
         try container.encode(cutaways, forKey: .cutaways)

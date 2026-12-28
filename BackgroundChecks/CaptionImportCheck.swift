@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 @testable import Trimato
 
-// Compile with CaptionMovementCheck and CaptionRoundTripCheck. Optional arguments:
+// Compile with CaptionMovementCheck, CaptionSourceCheck and CaptionRoundTripCheck. Optional arguments:
 // media URL path, source start in seconds, retained seconds, then SRT or VTT paths.
 @main @MainActor
 struct CaptionImportCheck {
@@ -44,7 +44,12 @@ struct CaptionImportCheck {
 		if args.count == 3, let media, picture {
 			try await shortMovie(project, media, root)
 		} else if args.isEmpty {
-			try await fixtures(project, root)
+			if ImportedFileHandling.preference() == .ask {
+				try await importChoices(project, root)
+			} else {
+				try await fixtures(project, root)
+				try await linkedSources(project, root)
+			}
 		} else {
 			var failed = false
 			for path in args.dropFirst(3) where path != "--no-render" {
@@ -70,6 +75,7 @@ struct CaptionImportCheck {
 					let folder = root.appendingPathComponent(file.lastPathComponent)
 					try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 					try await roundTrip(controller.project, folder)
+					try await workshopLink(project, file, folder)
 					if picture && path == args[3] && !args.contains("--no-render") {
 						try await render(controller.project, media!, folder)
 					}
@@ -187,14 +193,29 @@ struct CaptionImportCheck {
 		let repaired = try write("joined.vtt", "WEBVTT\n\n00:00.000 --> 00:00.000\nOne\n\n00:00.000 --> 00:01.000\nTwo")
 		var messages: [String] = []
 		let quiet = ProjectController(document: ProjectDocument(project: project), postAccessibilityNotification: { _, _, info in
-			if let message = info[.announcement] as? String { messages.append(message) }
+			if let message = info[.announcement] as? String {
+				precondition((info[.priority] as? Int) == NSAccessibilityPriorityLevel.high.rawValue)
+				messages.append(message)
+			}
 		})
 		try await load([repaired], quiet)
+		quiet.finishCaptionAnnouncement()
+		precondition(messages.isEmpty)
+		quiet.finishProjectSourceImportFocus()
+		quiet.finishCaptionAnnouncement()
+		quiet.finishCaptionAnnouncement()
 		precondition(quiet.pendingCaptionImport == nil && messages.last == "Imported 1 caption.")
 		messages.removeAll()
 		try await load([repaired], quiet)
-		precondition(quiet.pendingCaptionImport == nil && messages == ["Skipped 1 duplicate caption."])
+		quiet.finishCaptionAnnouncement()
+		precondition(messages.isEmpty)
+		quiet.finishProjectSourceImportFocus()
+		quiet.finishCaptionAnnouncement()
+		quiet.finishCaptionAnnouncement()
+		precondition(quiet.pendingCaptionImport == nil && messages == ["This caption is already in the project."])
 		try await load([repaired, srt], quiet)
+		quiet.finishProjectSourceImportFocus()
+		quiet.finishCaptionAnnouncement()
 		precondition(quiet.pendingCaptionImport == nil && messages.last == "Imported 1 caption. Skipped 1 duplicate caption.")
 		print("PASS correction, playhead, skip, stop, missing times, one completion announcement")
 		print("PASS duplicate prevention, zero-duration text recovery, partial import, issue reporting")

@@ -163,7 +163,7 @@ struct ProjectTimelineView: View {
                     Button("Move Track Down") { controller.moveActiveTrack(by: 1) }
                         .disabled(!canMoveActiveTrack(by: 1))
                     Button("Delete Track", role: .destructive, action: beginDeletingTrack)
-                        .disabled(controller.activeTimelineTrack?.role != .additional || controller.activeTimelineTrack?.kind == .captions)
+						.disabled(controller.activeTimelineTrack?.role != .additional || controller.activeTimelineTrack?.recordingPurpose == .descriptionTranscript)
                 } label: {
                     Text("Track Actions").editorFont(.body)
                 }
@@ -758,7 +758,7 @@ struct ProjectTimelineView: View {
     }
 
     private func beginDeletingTrack() {
-        guard let track = controller.activeTimelineTrack, track.role == .additional, track.kind != .captions else { return }
+		guard let track = controller.activeTimelineTrack, track.role == .additional, track.recordingPurpose != .descriptionTranscript else { return }
         confirmedTrackDeletionID = nil
         if TimelineTrackDeletionConfirmation.isRequired(for: track) {
             trackPendingDeletion = track
