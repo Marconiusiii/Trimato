@@ -62,6 +62,13 @@ nonisolated extension CaptionSource {
 			let file = updated[local.id]
 			if file == original {
 				result.append(local)
+			} else if let file, file.start == original.start, file.end == original.end,
+					  local.start != original.start || local.end != original.end,
+					  local.text == original.text || local.text == file.text {
+				var corrected = local
+				corrected.text = file.text
+				result.append(corrected)
+				pending.remove(local.id)
 			} else if local == original || local == file {
 				if let file { result.append(file) }
 				pending.remove(local.id)
@@ -94,7 +101,9 @@ nonisolated extension TrimatoProject {
 	mutating func syncCaptions(_ incoming: [CaptionCue], from id: UUID, editingID: UUID? = nil) {
 		guard let index = captionSources.firstIndex(where: { $0.id == id }) else { return }
 		if let track = tracks.firstIndex(where: { $0.id == captionSources[index].trackID && $0.kind == .captions && $0.recordingPurpose != .descriptionTranscript }) {
+			let old = tracks[track].captionCues
 			captionSources[index].reconcile(incoming, timeline: &tracks[track].captionCues, editingID: editingID)
+			refreshCaptionConnections(previous: old, current: tracks[track].captionCues)
 		} else {
 			var empty: [CaptionCue] = []
 			captionSources[index].trackID = nil

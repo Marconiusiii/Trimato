@@ -216,6 +216,14 @@ extension TrackSilenceAnalysis {
         }
         if scope == .wholeProject { result.targetDuration = result.targetDuration.map(map.remap) }
         result.synchronizeTracksToLegacyTimeline()
+		if let captions = project.captionTrack {
+			if affected.contains(captions.id) {
+				let live = Set(result.captionTrack?.captionCues.map(\.id) ?? [])
+				result.captionConnections = result.captionConnections.filter { live.contains($0.key) }
+			} else {
+				result.followCaptionEdits(from: project)
+			}
+		}
         return TrackSilenceEdit(baseline: project, project: result, map: map, affectedTrackIDs: affected,
             removedTransitionCount: project.transitions.count - result.transitions.count)
     }

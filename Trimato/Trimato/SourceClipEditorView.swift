@@ -214,13 +214,17 @@ struct SourceClipEditorView: View {
                 commandContext?.isKeyWindow == true
             }
             commandContext.captionSession = viewModel.captions
+			commandContext.timelinePlayer = viewModel
 			viewModel.preparePlayback = { ensureLatestPlayback() }
             loadIfNeeded()
         }
         .onChange(of: preview.state) { _, state in
             if state == .cancelled || preview.errorMessage != nil { viewModel.waitingForClipPreview = false }
         }
-        .onChange(of: controller.project) { commandContext.refreshCommittedEffects() }
+        .onChange(of: controller.project) {
+			commandContext.refreshCommittedEffects()
+			refreshProjectCaptions()
+		}
         .onChange(of: currentAsset.id) {
             preview.reset()
             previewRequest = nil
@@ -368,9 +372,16 @@ struct SourceClipEditorView: View {
         loadIfNeeded(preserveDraft: true)
     }
 
+	private func refreshProjectCaptions() {
+		let cues = commandContext.editedClip.map { controller.project.cuttingBoardCaptions(for: $0) } ?? []
+		viewModel.captions.useProjectCaptions(cues)
+	}
+
     private func loadIfNeeded(preserveDraft: Bool = false) {
         guard loadedAssetID != currentAsset.id else { return }
         loadedAssetID = currentAsset.id
+        let projectTime = commandContext.openingTime
+		let clip = commandContext.editedClip
         let segments = preserveDraft ? commandContext.segments : controller.segments(for: editSelection) ?? initialSegments
         if !preserveDraft { commandContext.setSegments(segments) }
         let requestID = UUID()
@@ -426,9 +437,11 @@ struct SourceClipEditorView: View {
                     preparedSource: source,
                     initialInMarker: opening.inMarker,
                     initialOutMarker: opening.outMarker,
+					initialPosition: preserveDraft ? nil : clip.map { opening.position(in: $0, at: projectTime) },
                     audioOnly: !commandContext.editsVideo,
                     loaded: {
                         guard preparationID == requestID else { return }
+						refreshProjectCaptions()
                         viewModel.preparePlayback = { ensureLatestPlayback() }
                         scheduleAudioPreview(for: commandContext.audioSettings, debounce: false)
                     }

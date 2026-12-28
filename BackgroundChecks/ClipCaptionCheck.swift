@@ -217,9 +217,12 @@ private struct CaptionMenuHost: View {
 			_ = try await model.makeProjectFromCurrentClip()
 			throw ExportProblem("Created a project without media")
 		} catch StandaloneProjectCreationError.clipNotReady {}
-		model.load(url: input, initialInMarker: t(0.5), initialOutMarker: t(1.5),
+		model.load(url: input, initialInMarker: t(0.5), initialOutMarker: t(1.5), initialPosition: t(1.25),
 			initialStandaloneMix: audio ? .neutral : nil)
 		for _ in 0..<2000 where model.isLoadingMedia { try await Task.sleep(for: .milliseconds(5)) }
+		guard model.hasMedia, abs(model.currentTime - 1.25) < 0.001,
+			abs(model.player.currentTime().seconds - 1.25) < 0.001 else { throw ExportProblem("Incorrect opening position") }
+		print("PASS exact initial seek", audio ? "audio" : "video")
 		let task = Task { @MainActor in try await model.makeProjectFromCurrentClip() }
 		task.cancel()
 		do {
@@ -272,7 +275,149 @@ private struct CaptionMenuHost: View {
 			context.creationError = nil
 			precondition(context.takeCreatedProject() == nil)
 		}
+		for project in [marked, reopened] {
+			let entry = project.primaryTimeline[0]
+			let opening = try ClipEditorOpeningConfiguration.make(segments: entry.segments, sourceDuration: t(3))
+			let controller = ProjectController(document: ProjectDocument(project: project), postAccessibilityNotification: { _,_,_ in })
+			controller.timelinePlayhead = project.captionTrack!.sortedCaptionCues[1].start
+			let board = ClipPlacementCommandContext(controller: controller, editSelection: .timelineClip(entry.id), segments: entry.segments)
+			controller.timelinePlayhead = .zero
+			let position = opening.position(in: board.editedClip!, at: board.openingTime)
+			model.load(url: input, sourceSegments: opening.playbackSegments, initialInMarker: opening.inMarker,
+				initialOutMarker: opening.outMarker, initialPosition: position, audioOnly: audio)
+			for _ in 0..<2000 where model.isLoadingMedia { try await Task.sleep(for: .milliseconds(5)) }
+			guard model.hasMedia, abs(model.player.currentTime().seconds - position.seconds) < 0.001 else {
+				throw ExportProblem("Caption seek failed when reopening \(input.lastPathComponent)")
+			}
+			model.captions.useProjectCaptions(project.cuttingBoardCaptions(for: board.editedClip!))
+			let inherited = model.visibleCaptions
+			precondition(inherited.count == 2 && inherited[1].start == position)
+			await model.captions.load(guide)
+			precondition(model.captions.hasFile)
+			model.captions.remove()
+			precondition(model.visibleCaptions == inherited)
+			model.closeMedia()
+			precondition(model.visibleCaptions.isEmpty)
+		}
+		print("PASS reopened single and multiple ranges, caption position, override, restore, close", input.lastPathComponent)
 		print("PASS project creation, selection, deletion, effects, reopen, immediate handoff, cancellation, failure, retry",input.lastPathComponent)
+	}
+
+	static func checkConnections(source: MediaAssetRecord, input: [CaptionCue], file: URL,
+		edited: ClipEditTimeline, after: [CaptionCue]) throws {
+		let full = [SourceSegment(sourceRange: .init(start: .zero, duration: source.duration))]
+		let original = try StandaloneClipProjectBuilder.build(asset: source, timelineSegments: full, captions: input)
+		let controller = ProjectController(document: ProjectDocument(project: original), postAccessibilityNotification: { _,_,_ in })
+		let undo = UndoManager()
+		undo.groupsByEvent = false
+		controller.installUndoManager(undo)
+		let id = original.primaryTimeline[0].id
+		let segments = edited.sourceRanges.map { SourceSegment(sourceRange: ProjectTimeRange($0)) }
+		undo.beginUndoGrouping()
+		try controller.updateClipDraft(.timelineClip(id), segments: segments, audio: nil, filters: [])
+		undo.endUndoGrouping()
+		let cut = controller.project
+		let live = cut.captionTrack?.sortedCaptionCues ?? []
+		guard live.map(\.text) == after.map(\.text), live.map(\.start) == after.map(\.start),
+			live.map(\.end) == after.map(\.end) else { throw ExportProblem("Project cut differs from standalone cut \(live.count) vs \(after.count)") }
+		undo.undo()
+		precondition(controller.project.captionTrack == original.captionTrack)
+		undo.redo()
+		precondition(controller.project.captionTrack == cut.captionTrack)
+		let reopened = try JSONDecoder().decode(TrimatoProject.self, from: JSONEncoder().encode(cut))
+		precondition(reopened.captionConnections == cut.captionConnections && !cut.captionConnections.isEmpty)
+		let clip = reopened.timelineClip(id: id)!
+		let board = ClipCaptionSession()
+		board.update(edited.sourceRanges)
+		board.useProjectCaptions(reopened.cuttingBoardCaptions(for: clip))
+		precondition(!board.hasFile && board.cues == live)
+		let opening = try ClipEditorOpeningConfiguration.make(segments: segments, sourceDuration: source.duration)
+		precondition(opening.position(in: clip, at: live[1].start) == live[1].start)
+		let track = cut.tracks.first { $0.role == .primaryVideo }!
+		let session = TrackEffectsSession(controller: controller, track: track)
+		let preview = try session.previewProject()
+		precondition(session.previewCaptions(in: preview) == live)
+		print("PASS project trim, undo, redo, reopen and inherited cues", live.count)
+		var short = TrimatoProject(name: "Connections")
+		short.media = [source]
+		let excerpt = [SourceSegment(sourceRange: ProjectTimeRange(span(30,40)))]
+		let first = try short.append(asset: source, segments: excerpt)
+		let second = try short.append(asset: source, segments: excerpt)
+		let cue = CaptionCue(start: t(12), end: t(16), text: "Only on the second clip")
+		try short.addCaptionCues([cue])
+		let secondClip = short.timelineClip(id: second)!
+		let single = try ClipEditorOpeningConfiguration.make(segments: excerpt, sourceDuration: source.duration)
+		precondition(single.position(in: secondClip, at: t(12)) == t(32))
+		precondition(short.cuttingBoardCaptions(for: secondClip).first?.start == t(32))
+		precondition(short.cuttingBoardCaptions(for: short.timelineClip(id: first)!).isEmpty)
+		let selected = TrackEffectsSession(controller: ProjectController(document: ProjectDocument(project: short),
+			postAccessibilityNotification: { _,_,_ in }), track: short.tracks.first { $0.role == .primaryVideo }!, selectedIDs: [second])
+		let packed = try selected.previewProject()
+		precondition(selected.previewTime(t(12), in: packed) == t(2) && selected.previewCaptions(in: packed).first?.start == t(2))
+		var reordered = short
+		try reordered.moveTrackClip(id: second, to: 0)
+		reordered.followCaptionEdits(from: short)
+		precondition(reordered.captionTrack?.captionCues.first?.start == t(2))
+		var manual = reordered
+		try manual.moveCaptions([cue.id], to: t(11))
+		manual.followCaptionEdits(from: reordered)
+		var rebased = manual
+		try rebased.removeTrackClip(id: second)
+		rebased.followCaptionEdits(from: manual)
+		precondition(rebased.captionTrack?.captionCues.first?.start == t(1))
+		let audioTrack = short.tracks.first { $0.role == .primaryAudio }!
+		let analysis = TrackSilenceAnalysis(project: short, trackID: audioTrack.id, pauses: [ProjectTimeRange(span(13,15))])
+		for scope in TrackSilenceRippleScope.allCases {
+			let trimmed = try analysis.edit(including: [0], scope: scope)
+			precondition(trimmed.project.captionTrack?.captionCues.first?.end == t(14))
+		}
+		var inserted = short
+		_ = try inserted.insert(asset: source, segments: excerpt, at: t(14))
+		inserted.followCaptionEdits(from: short)
+		precondition(inserted.captionTrack?.sortedCaptionCues.map(\.start) == [t(12), t(24)])
+		var frozen = short
+		let request = FreezeFrameRequest(trackID: short.tracks.first { $0.role == .primaryVideo }!.id,
+			clip: secondClip, time: t(14))
+		let image = MediaAssetRecord(name: "Hold", originalPath: "", duration: t(3), naturalWidth: 640,
+			naturalHeight: 360, hasAudio: false, sourceEdit: [.init(sourceRange: .init(span(0,3)))], image: ImageAppearance())
+		_ = try frozen.insertFreezeFrame(image, at: request)
+		frozen.followCaptionEdits(from: short)
+		precondition(frozen.captionTrack?.sortedCaptionCues.map(\.start) == [t(12),t(17)])
+		precondition(frozen.captionTrack?.sortedCaptionCues.map(\.end) == [t(14),t(19)])
+		var audio = source
+		audio.naturalWidth = nil
+		audio.naturalHeight = nil
+		let speech = try StandaloneClipProjectBuilder.build(asset: audio, timelineSegments: full, captions: [cue])
+		var excerpted = speech
+		let sound = speech.tracks.first { $0.role == .primaryAudio }!.clips[0]
+		try excerpted.updateTrackClip(id: sound.id, segments: [.init(sourceRange: .init(span(10, 20)))])
+		excerpted.followCaptionEdits(from: speech)
+		precondition(excerpted.captionTrack?.captionCues.first?.start == t(2))
+		print("PASS move, manual retiming, both silence scopes, freeze frame, audio-only")
+		var split = short
+		_ = try split.splitClip(id: second, atTimelineTime: t(14))
+		split.followCaptionEdits(from: short)
+		precondition(split.captionTrack?.captionCues == [cue] && split.captionConnections[cue.id]?.count == 2)
+		var moved = split
+		try moved.removeTrackClip(id: first)
+		moved.followCaptionEdits(from: split)
+		precondition(moved.captionTrack?.captionCues.first?.start == t(2))
+		var link = CaptionSource(url: file, folder: nil, cues: [cue])
+		link.trackID = moved.captionTrack?.id
+		moved.captionSources = [link]
+		var correction = cue
+		correction.text = "Corrected"
+		moved.syncCaptions([correction], from: link.id)
+		precondition(moved.captionTrack?.captionCues.first?.start == t(2) && moved.captionTrack?.captionCues.first?.text == correction.text)
+		var copied = short
+		let copy = try copied.duplicateTrackClip(id: second, after: second)
+		copied.followCaptionEdits(from: short)
+		precondition(copied.captionTrack?.sortedCaptionCues.map(\.start) == [t(12), t(22)])
+		var deleted = copied
+		try deleted.removeTrackClip(id: copy)
+		deleted.followCaptionEdits(from: copied)
+		precondition(deleted.captionTrack?.captionCues == [cue])
+		print("PASS source offsets, selected clips, split, ripple, external correction, duplicate and delete")
 	}
 
 	static func main() async throws {
@@ -332,6 +477,7 @@ private struct CaptionMenuHost: View {
 			precondition(saved.map(\.text) == selected.map(\.text) && saved.map(\.start) == selected.map(\.start))
 			let source = MediaAssetRecord(name: "Workshop", originalPath: movie.path, duration: ProjectTime(length),
 				naturalWidth: 640, naturalHeight: 360, frameRate: 25, hasAudio: true, sourceEdit: [], playbackMode: .nativePassthrough)
+			try checkConnections(source: source, input: input, file: file, edited: edited, after: after)
 			let segments = edited.sourceRanges(in: span(1,4)).map { SourceSegment(sourceRange: ProjectTimeRange($0)) }
 			let created = try StandaloneClipProjectBuilder.build(asset: source, timelineSegments: segments,
 				captions: captions.projectCues(segments))

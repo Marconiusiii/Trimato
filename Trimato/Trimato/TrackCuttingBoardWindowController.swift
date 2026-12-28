@@ -28,6 +28,9 @@ final class TrackCuttingBoardWindowRegistry: ObservableObject {
     func open(controller: ProjectController, track: TimelineTrack, selectedIDs: Set<UUID>? = nil, origin: UUID? = nil) -> TrackCuttingBoardWindowController {
         let key = Key(controller: ObjectIdentifier(controller), track: track.id, clips: selectedIDs)
         if let editor = editors[key], editor.session.controller === controller {
+			if let preview = try? editor.session.previewProject() {
+				editor.player.seek(to: editor.session.previewTime(controller.timelinePlayhead, in: preview))
+			}
             editor.showAndFocus(origin: origin)
             return editor
         }

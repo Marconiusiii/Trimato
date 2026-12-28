@@ -5,6 +5,12 @@ nonisolated struct ClipEditorOpeningConfiguration: Equatable, Sendable {
     var inMarker: ProjectTime?
     var outMarker: ProjectTime?
 
+	func position(in clip: TimelineClip, at time: ProjectTime) -> ProjectTime {
+		let start = inMarker ?? .zero
+		guard time >= clip.timelineStart, time <= clip.timelineEnd else { return start }
+		return start + (time - clip.timelineStart)
+	}
+
     static func make(
         segments: [SourceSegment],
         sourceDuration: ProjectTime,

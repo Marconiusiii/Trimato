@@ -3467,7 +3467,10 @@ final class ProjectController: ObservableObject {
         guard project != previous else { return }
         if movingTimelineClipID != nil { clearClipMovement() }
         var located = project
-        if inheritsTrackEffects { located.inheritTrackEffects(from: previous) }
+        if inheritsTrackEffects {
+			located.followCaptionEdits(from: previous)
+			located.inheritTrackEffects(from: previous)
+		}
         for ti in located.tracks.indices {
             for ci in located.tracks[ti].clips.indices where located.tracks[ti].clips[ci].imageAppearance == nil {
                 located.tracks[ti].clips[ci].imageAppearance = located.asset(id: located.tracks[ti].clips[ci].assetID)?.image

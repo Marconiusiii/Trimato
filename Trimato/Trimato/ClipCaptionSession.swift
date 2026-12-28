@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 nonisolated struct ClipCaptionMap: Sendable {
 	let source: [CaptionCue]
 
-	func project(_ ranges: [CMTimeRange]) -> [CaptionCue] {
+	func project(_ ranges: [CMTimeRange], joinFragments: Bool = false) -> [CaptionCue] {
 		var result = [CaptionCue]()
 		var last = [UUID: Int]()
 		var offset = ProjectTime.zero
@@ -30,7 +30,7 @@ nonisolated struct ClipCaptionMap: Sendable {
 				item.start = offset + (start - range.start)
 				item.end = offset + (end - range.start)
 				if let i = last[cue.id] {
-					if result[i].end == item.start && start > cue.start {
+					if result[i].end == item.start && (joinFragments || start > cue.start) {
 						result[i].end = item.end
 						continue
 					}
@@ -63,6 +63,15 @@ final class ClipCaptionSession: ObservableObject {
 	@Published var includeOnAppend = false
 	private(set) var file: URL?
 	private var map = ClipCaptionMap(source: [])
+	private var inherited: [CaptionCue] = []
+	private var boardClock = false
+
+	func useProjectCaptions(_ cues: [CaptionCue], boardClock: Bool = false) {
+		guard inherited != cues || self.boardClock != boardClock else { return }
+		inherited = cues
+		self.boardClock = boardClock
+		if !hasFile { refresh() }
+	}
 	private var ranges: [CMTimeRange] = []
 	private struct Part: Hashable {
 		let asset: UUID
@@ -106,13 +115,17 @@ final class ClipCaptionSession: ObservableObject {
 
 	func update(_ ranges: [CMTimeRange]) {
 		self.ranges = ranges
-		guard hasFile else { return }
+		guard hasFile || !inherited.isEmpty else { return }
 		refresh()
 	}
 
 	private func refresh() {
 		revision = UUID()
-		cues = map.project(ranges)
+		if hasFile {
+			cues = map.project(ranges)
+		} else {
+			cues = boardClock ? inherited : ClipCaptionMap(source: inherited).project(ranges, joinFragments: true)
+		}
 		changed?(cues)
 	}
 
@@ -219,7 +232,7 @@ struct ClipCaptionControls: View {
 	let export: () -> Void
 	var body: some View {
 		Button("Import Captions…") { captions.choosing = true }
-			.disabled(!ready || captions.reading)
+			.disabled(!ready || captions.reading || captions.choosing)
 		Button("Remove Captions") {
 			captions.remove()
 			captions.status("Captions removed")
@@ -236,6 +249,7 @@ struct ClipCaptionControls: View {
 struct ClipCaptionImporter: ViewModifier {
 	@ObservedObject var captions: ClipCaptionSession
 	let owner: () -> NSWindow?
+	@State private var picker: NSOpenPanel?
 
 	func body(content: Content) -> some View {
 		content
@@ -247,10 +261,17 @@ struct ClipCaptionImporter: ViewModifier {
 					return
 				}
 				let panel = NSOpenPanel()
+				let revision = captions.revision
 				ClipOpenFilter.captions.configure(panel)
-				panel.beginSheetModal(for: window) { [weak window] response in
+				picker = panel
+				panel.begin { [weak window] response in
+					picker = nil
 					captions.choosing = false
 					guard response == .OK, let url = panel.url, let window, window.isVisible else { return }
+					guard captions.revision == revision else {
+						captions.failure = .init(title: "Couldn’t Open Captions", message: "The clip changed. Choose the caption file again.")
+						return
+					}
 					guard ClipOpenFilter.captions.accepts(url) else {
 						captions.failure = .init(title: "Couldn’t Open Captions", message: "Choose an SRT or VTT file.")
 						return
@@ -266,7 +287,10 @@ struct ClipCaptionImporter: ViewModifier {
 					NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))) { _ in
 				if captions.pendingImport != nil { deliverWhenReady() }
 			}
-			.onDisappear { captions.clearImportFeedback() }
+			.onDisappear {
+				picker?.cancel(nil)
+				captions.clearImportFeedback()
+			}
 			.applicationMessage(captions.failure) { captions.failure = nil }
 	}
 

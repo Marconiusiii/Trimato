@@ -141,6 +141,8 @@ nonisolated struct TimelineClip: Codable, Hashable, Identifiable, Sendable {
     var labelOrdinal: Int?
     var customName: String?
     var timelineStart: ProjectTime = .zero
+	// Used only while applying a split or copy transaction.
+	var captionParentID: UUID? = nil
     var linkedClipID: UUID? = nil
     var audioSettings: AudioClipSettings = .neutral
     var isIndependentAudio = false
@@ -302,6 +304,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
     var targetDuration: ProjectTime?
     var folders: [ProjectFolder] = []
 	var captionSources: [CaptionSource] = []
+	var captionConnections: [UUID: [UUID]] = [:]
     var media: [MediaAssetRecord] = []
     var primaryTimeline: [TimelineClip] = []
     var cutaways: [TimelineCutaway] = []
@@ -317,7 +320,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, documentKind, cuttingBoard, id, name, format, targetDuration, folders, media
-		case captionSources
+		case captionSources, captionConnections
         case primaryTimeline, cutaways, tracks, transitions, descriptionDucking, recordingsFolderBookmark, masterVolumeDB
     }
 
@@ -337,6 +340,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
         }
         targetDuration = try container.decodeIfPresent(ProjectTime.self, forKey: .targetDuration)
         folders = try container.decodeIfPresent([ProjectFolder].self, forKey: .folders) ?? []
+		captionConnections = try container.decodeIfPresent([UUID: [UUID]].self, forKey: .captionConnections) ?? [:]
 		captionSources = try container.decodeIfPresent([CaptionSource].self, forKey: .captionSources) ?? []
         media = try container.decodeIfPresent([MediaAssetRecord].self, forKey: .media) ?? []
         primaryTimeline = try container.decodeIfPresent([TimelineClip].self, forKey: .primaryTimeline) ?? []
@@ -378,6 +382,7 @@ nonisolated struct TrimatoProject: Codable, Equatable, Sendable {
         try container.encode(format, forKey: .format)
         try container.encodeIfPresent(targetDuration, forKey: .targetDuration)
         try container.encode(folders, forKey: .folders)
+		if !captionConnections.isEmpty { try container.encode(captionConnections, forKey: .captionConnections) }
 		if !captionSources.isEmpty { try container.encode(captionSources, forKey: .captionSources) }
         try container.encode(media, forKey: .media)
         try container.encode(primaryTimeline, forKey: .primaryTimeline)

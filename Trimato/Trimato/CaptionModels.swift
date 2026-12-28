@@ -127,13 +127,15 @@ nonisolated extension TrimatoProject {
 	mutating func appendCaptions(_ cues: [CaptionCue], to clipID: UUID) throws {
 		guard !cues.isEmpty else { return }
 		guard let start = startTime(of: clipID) else { throw ProjectTimelineError.clipNotFound }
-		try addCaptionCues(cues.map { cue in
+		let copies = cues.map { cue in
 			var copy = cue
 			copy.id = UUID()
 			copy.start = start + cue.start
 			copy.end = start + cue.end
 			return copy
-		})
+		}
+		try addCaptionCues(copies)
+		for cue in copies { captionConnections[cue.id] = [clipID] }
 	}
 
     mutating func addCaptionCues(_ cues: [CaptionCue]) throws {

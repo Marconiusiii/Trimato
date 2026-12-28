@@ -677,6 +677,7 @@ extension TrimatoProject {
 
         var copied = source
         copied.id = UUID()
+		copied.captionParentID = source.id
         copied.effectDefaultsTrackID = nil
         copied.linkedClipID = nil
         copied.isIndependentAudio = tracks[targetTrackIndex].role == .primaryAudio
@@ -701,6 +702,7 @@ extension TrimatoProject {
            let audioIndex = tracks.firstIndex(where: { $0.role == .primaryAudio }) {
             var audio = sourceAudio
             audio.id = UUID()
+			audio.captionParentID = sourceAudio.id
             audio.effectDefaultsTrackID = nil
             audio.linkedClipID = copied.id
             audio.timelineStart = timelineClip(id: copied.id)?.timelineStart ?? .zero
@@ -1805,7 +1807,9 @@ extension TrimatoProject {
         right.effectDefaultsTrackID = originalTrackID
         left.imageAppearance = clip.imageAppearance
         right.imageAppearance = clip.imageAppearance
-        left.filters = clip.filters
+		left.captionParentID = clip.id
+		right.captionParentID = clip.id
+		left.filters = clip.filters
         right.filters = clip.filters
         left.isIndependentAudio = clip.isIndependentAudio
         right.isIndependentAudio = clip.isIndependentAudio
@@ -1818,6 +1822,8 @@ extension TrimatoProject {
             var rightAudio = originalAudio
             leftAudio.id = UUID()
             rightAudio.id = UUID()
+			leftAudio.captionParentID = originalAudio.id
+			rightAudio.captionParentID = originalAudio.id
             leftAudio.segments = leftSegments
             rightAudio.segments = rightSegments
             leftAudio.timelineStart = left.timelineStart

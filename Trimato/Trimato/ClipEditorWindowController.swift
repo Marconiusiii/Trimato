@@ -157,6 +157,15 @@ final class ClipEditorCommandRouter: ObservableObject {
 @MainActor
 final class ClipPlacementCommandContext: ObservableObject {
 	weak var captionSession: ClipCaptionSession?
+	weak var timelinePlayer: VideoPlayerViewModel?
+	let openingTime: ProjectTime
+
+	var editedClip: TimelineClip? {
+		switch editSelection {
+		case .timelineClip(let id), .cutaway(let id): return controller.project.timelineClip(id: id)
+		default: return nil
+		}
+	}
 	private func captions(for action: PlacementAction) -> [CaptionCue] {
 		action == .append ? captionSession?.appendedCues(segments) ?? [] : []
 	}
@@ -252,6 +261,7 @@ final class ClipPlacementCommandContext: ObservableObject {
         editSelection: EditorSelection,
         segments: [SourceSegment]
     ) {
+		openingTime = controller.timelinePlayhead
         self.controller = controller
         self.editSelection = editSelection
         self.segments = segments
@@ -711,7 +721,13 @@ final class ClipEditorWindowCoordinator: ObservableObject {
               let segments = controller.segments(for: editSelection) else { return }
 
         if let existing = windows[editSelection] {
-            existing.showAndFocus()
+            let context = existing.commandContext
+			if let clip = context.editedClip, !context.hasPendingQuitChanges,
+				let player = context.timelinePlayer,
+				let opening = try? ClipEditorOpeningConfiguration.make(segments: segments, sourceDuration: asset.duration) {
+				player.jump(to: opening.position(in: clip, at: controller.timelinePlayhead).seconds) { _ in }
+			}
+			existing.showAndFocus()
             return
         }
 

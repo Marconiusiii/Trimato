@@ -13,6 +13,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     @Published private(set) var filters: [ClipFilter]
     @Published private(set) var changedKinds: Set<ClipFilterKind> = []
 
+	let initialTime: ProjectTime
     let selectedIDs: Set<UUID>?
     var title: String { selectedIDs == nil ? "Track Cutting Board" : "Clips Cutting Board" }
 
@@ -32,6 +33,7 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     }
 
     init(controller: ProjectController, track: TimelineTrack, selectedIDs: Set<UUID>? = nil) {
+        initialTime = controller.timelinePlayhead
         self.selectedIDs = selectedIDs
         self.controller = controller
         self.track = track
@@ -86,6 +88,38 @@ final class TrackEffectsSession: ObservableObject, Identifiable {
     }
 
     func reapplyAll() { changedKinds.formUnion(filters.map(\.kind)) }
+
+	func previewTime(_ time: ProjectTime, in project: TrimatoProject) -> ProjectTime {
+		guard selectedIDs != nil else { return min(time, project.duration) }
+		for part in project.track(id: track.id)?.sortedClips ?? [] {
+			guard let clip = baseline.timelineClip(id: part.id),
+				clip.visibleTimelineStart <= time, time <= clip.timelineEnd else { continue }
+			return part.visibleTimelineStart + (time - clip.visibleTimelineStart)
+		}
+		return .zero
+	}
+
+	func previewCaptions(in project: TrimatoProject) -> [CaptionCue] {
+		let parts = project.track(id: track.id)?.sortedClips ?? []
+		var cues = [CaptionCue]()
+		var last = [UUID: Int]()
+		for part in parts {
+			guard let clip = baseline.timelineClip(id: part.id) else { continue }
+			for var cue in baseline.cuttingBoardCaptions(for: clip, preview: part) {
+				let original = cue.id
+				if let i = last[original] {
+					if cues[i].end == cue.start {
+						cues[i].end = cue.end
+						continue
+					}
+					cue.id = UUID()
+				}
+				last[original] = cues.count
+				cues.append(cue)
+			}
+		}
+		return cues.sorted { $0.start < $1.start }
+	}
 
     func previewProject() throws -> TrimatoProject {
         var draft = baseline
@@ -368,10 +402,12 @@ struct TrackCuttingBoardView: View {
     private func preparePreview() {
         do {
             let project = try session.previewProject()
+			let position = boardProject == nil ? session.previewTime(session.initialTime, in: project) : player.precisePlayhead
             boardProject = project
 			session.captions.changed = { [weak player] in player?.setBoardCaptions($0) }
 			session.captions.prepareBoard(project.track(id: session.track.id)?.sortedClips ?? [], duration: project.duration)
-            player.requestPreparation(project: project, mediaURLs: session.controller.resolvedMediaURLs(), initialTime: player.precisePlayhead)
+			session.captions.useProjectCaptions(session.previewCaptions(in: project), boardClock: true)
+			player.requestPreparation(project: project, mediaURLs: session.controller.resolvedMediaURLs(), initialTime: position)
             player.selectEditPointTrack(session.track.id, in: project)
         } catch {
             self.error = ApplicationMessageDescriptor(title: session.selectedIDs == nil ? "Track Preview Failed" : "Clips Preview Failed", message: error.localizedDescription)

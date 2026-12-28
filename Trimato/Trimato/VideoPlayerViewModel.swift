@@ -510,13 +510,15 @@ final class VideoPlayerViewModel: ObservableObject {
         preparedSource: MediaSource? = nil,
         initialInMarker: ProjectTime? = nil,
         initialOutMarker: ProjectTime? = nil,
+		initialPosition: ProjectTime? = nil,
         restoringClipFile: Bool = false,
         relinkingOriginalFilename: String? = nil,
         audioOnly: Bool = false,
         initialStandaloneMix: StandaloneClipMix? = nil,
         loaded: (@MainActor () -> Void)? = nil
     ) {
-        captions.remove()
+		captions.useProjectCaptions([])
+		captions.remove()
 		captions.changed = { [weak self] cues in self?.visibleCaptions = cues }
 		sourceFilename = url.lastPathComponent
         loadID = nil
@@ -666,7 +668,15 @@ final class VideoPlayerViewModel: ObservableObject {
                     sourceTimestamps: sourceFrameTimestamps,
                     sourceRanges: timeline.sourceRanges
                 )
-                self.hasMedia = true
+                if let position = initialPosition, position > .zero {
+					let target = min(position.cmTime, timeline.duration)
+					let finished = await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+					try Task.checkCancellation()
+					guard self.loadID == operationID, self.player.currentItem === item else { throw CancellationError() }
+					guard finished else { throw MediaSourceError.unreadable("Couldn’t move to the selected frame. Reopen the clip.") }
+					self.updateStoppedPlayhead()
+				}
+				self.hasMedia = true
                 self.mediaProgress = nil
                 self.mediaStatus = source.usesProxy && !self.hasSpatialAudio ? "Ready using a playback proxy" : "Ready"
                 if source.hasAudio && !source.hasVideo {
@@ -716,6 +726,7 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     func closeMedia() {
+		captions.useProjectCaptions([])
 		captions.remove()
         editPointInput = nil
         originalMediaDuration = .zero
