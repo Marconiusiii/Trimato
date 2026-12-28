@@ -849,6 +849,15 @@ nonisolated enum ProjectCompositionBuilder {
 			if exportTimeline != nil {
 				try await supplyGapFrames(in: instructions, asset: exportAsset, rate: projectFrameRate)
 			}
+			if purpose == .finalExport, colorPolicy == .sdr, let cues = project.captionTrack?.captionCues, !cues.isEmpty {
+				try CaptionOverlayRenderer.apply(
+					cues: cues,
+					to: composition,
+					trackID: exportAsset.unusedTrackID(),
+					renderSize: renderSize,
+					duration: timeline.duration
+				)
+			}
             if !imageBlends.isEmpty {
                 composition.customVideoCompositorClass = ImageBlendCompositor.self
                 composition.instructions = composition.instructions.compactMap { ($0 as? AVVideoCompositionInstruction).map { {
@@ -856,14 +865,6 @@ nonisolated enum ProjectCompositionBuilder {
                     if colorPolicy == .hlg { instruction.outputColorSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)! }
                     return instruction
                 }($0) } }
-            }
-            if purpose == .finalExport, colorPolicy == .sdr {
-                try CaptionOverlayRenderer.apply(
-                    cues: project.captionTrack?.captionCues ?? [],
-                    to: composition,
-                    renderSize: renderSize,
-					duration: timeline.duration
-                )
             }
             videoComposition = composition
         } else {

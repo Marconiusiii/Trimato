@@ -5,30 +5,25 @@ nonisolated enum CaptionOverlayRenderer {
     static func apply(
         cues: [CaptionCue],
         to videoComposition: AVMutableVideoComposition,
+		trackID: CMPersistentTrackID,
         renderSize: CGSize,
         duration: ProjectTime
     ) throws {
-        let cues = cues.filter { $0.start < duration && $0.end > .zero }
-        guard !cues.isEmpty, duration.isPositive else { return }
-
-        let root = CALayer()
-        root.frame = CGRect(origin: .zero, size: renderSize)
-        root.isGeometryFlipped = true
-        let video = CALayer()
-        video.frame = root.bounds
-        root.addSublayer(video)
-
-        try addCaptionLayers(cues: cues, to: root, renderSize: renderSize, duration: duration)
-
-		// The SDR Core Animation pass can replace non-709 footage with white
-		// when the composition forces Rec. 709. Inherit the source color properties.
-		videoComposition.colorPrimaries = nil
-		videoComposition.colorTransferFunction = nil
-		videoComposition.colorYCbCrMatrix = nil
-		videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
-            postProcessingAsVideoLayer: video,
-            in: root
-        )
+		guard let artwork = try previewLayer(cues: cues, renderSize: renderSize, duration: duration) else { return }
+		// Give Core Animation only the artwork. Post-processing the picture as
+		// well converts the reader's SDR frames to Generic RGB before encoding.
+		let overlay = AVMutableVideoCompositionLayerInstruction()
+		overlay.trackID = trackID
+		// AVVideoComposition copies can share the same underlying instructions.
+		videoComposition.instructions = try videoComposition.instructions.map { item in
+			guard let original = item as? AVVideoCompositionInstruction,
+				let instruction = original.mutableCopy() as? AVMutableVideoCompositionInstruction else {
+				throw ProjectCompositionError.cannotCreateTrack
+			}
+			instruction.layerInstructions = [overlay] + instruction.layerInstructions
+			return instruction
+		}
+		videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(additionalLayer: artwork, asTrackID: trackID)
     }
 
     static func previewLayer(

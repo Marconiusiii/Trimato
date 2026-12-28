@@ -151,7 +151,7 @@ extension CaptionImportCheck {
 			if mode.hasSuffix("Text") {
 				let offset = isProject ? ProjectTime.zero : project.primaryTimeline[0].segments[0].sourceRange.start
 				let cue = CaptionCue(start: offset + time(1), end: offset + time(3), text: "Test caption")
-				try CaptionOverlayRenderer.apply(cues: [cue], to: composition, renderSize: composition.renderSize,
+				try await CaptionOverlayRenderer.apply(cues: [cue], to: composition, trackID: asset.findUnusedTrackID(), renderSize: composition.renderSize,
 					duration: isProject ? project.duration : project.media[0].duration)
 			} else if mode != "video" {
 				composition.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: video, in: parent)

@@ -73,13 +73,27 @@ import Testing
         let composition = AVMutableVideoComposition()
         composition.renderSize = CGSize(width: 640, height: 360)
         composition.frameDuration = CMTime(value: 1, timescale: 30)
+		VideoColorPolicy.sdr.apply(to: composition)
+		let instruction = AVMutableVideoCompositionInstruction()
+		instruction.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 1))
+		let picture = AVMutableVideoCompositionLayerInstruction()
+		picture.trackID = 1
+		instruction.layerInstructions = [picture]
+		composition.instructions = [instruction]
         try CaptionOverlayRenderer.apply(
             cues: [CaptionCue(start: ProjectTime(seconds: 1), end: ProjectTime(seconds: 2), text: "Hello")],
             to: composition,
+			trackID: 2,
             renderSize: composition.renderSize,
             duration: ProjectTime(seconds: 3)
         )
         #expect(composition.animationTool != nil)
+		let rendered = try #require(composition.instructions.first as? AVVideoCompositionInstruction)
+		#expect(rendered.layerInstructions.map(\.trackID) == [2, 1])
+		#expect(instruction.layerInstructions.map(\.trackID) == [1])
+		#expect(composition.colorPrimaries == AVVideoColorPrimaries_ITU_R_709_2)
+		#expect(composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_709_2)
+		#expect(composition.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_709_2)
     }
 
     @MainActor
