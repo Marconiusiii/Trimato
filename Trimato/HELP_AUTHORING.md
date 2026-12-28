@@ -13,9 +13,10 @@ Each Help topic is a separate HTML file. Open the file whose name matches the to
 - `workspace.html`: Project, Editor, Timeline, and Command-I Get Info.
 - `projects-and-media.html`: Projects, importing, folders, and relinking.
 - `storage-and-temporary-media.html`: Projects, playback proxies, temporary renders, storage limits, and cleanup.
-- `clip-editor.html`: Clip editing and clip placement.
+- `clip-editor.html`: Cutting Boards, image adjustments, transcript navigation, and creating a project from a clip.
 - `playback-and-markers.html`: Playback, navigation, In, and Out.
-- `timeline-editing.html`: Timeline placement, blading, arrangement, and deletion.
+- `timeline-editing.html`: Timeline placement, blading, arrangement, deletion, and connected captions.
+- `captioner.html`: Writing, connecting, moving, importing, and finalizing captions, including linked caption files.
 - `saving-and-exporting.html`: Saving, project export, clip export, and progress.
 - `keyboard-shortcuts.html`: Shortcut tables.
 - `voiceover.html`: VoiceOver workflow.
@@ -26,6 +27,8 @@ Each Help topic is a separate HTML file. Open the file whose name matches the to
 - `trimato-help.css`: Shared appearance.
 
 ## Write a Help topic
+
+Use the image editing section of `clip-editor.html` as the voice reference. Lead with the action, name the control, and explain what changes. Keep instructions specific to Trimato.
 
 1. Give the page one `h1` heading.
 2. Use `h2` for sections beneath the page heading.

@@ -12,33 +12,49 @@
     <h1>Create and edit captions</h1>
 
 	<p>Create and edit captions on the Captions track. To work with a transcript before adding a clip to a project, see <a href="clip-editor.html#caption-cuts">Use captions to find a cut</a>.</p>
-    <p>Set In before Out to choose the passage for a new caption.</p>
-    <ol>
-        <li>Set the project In point at the beginning of a spoken passage and the Out point at its end.</li>
-        <li>Press Command-Shift-C or choose Timeline &gt; Captions &gt; New Caption.</li>
-        <li>Write the complete passage as spoken. Choose Insert Caption Description to add a music description, sound description, or lyrics marks.</li>
-        <li>Choose Play Selection to hear the marked section and watch it in the main Editor.</li>
-        <li>Choose Add Caption.</li>
-    </ol>
-    <p>Add Caption places the draft at the marked times and clears In and Out. Repeat for each passage.</p>
-    <h2>Edit a caption</h2>
-    <p>Choose a caption in Timeline Clips to open it in Captioner. Edit its text or times, then update it. Its context menu also provides commands to move the playhead to the caption or delete it.</p>
-    <p>Captioner opens in the tool pane. Press Command-4 to return to it. Choose Cancel, press Escape, or choose File &gt; Close Captioner to close it. For an unfinished draft, choose whether to discard it or continue editing.</p>
+	<h2>Write a caption</h2>
+	<ol>
+		<li>In Editor, set In at the beginning of a spoken passage and Out at its end.</li>
+		<li>Press Command-Shift-C or choose Timeline &gt; Captions &gt; New Caption.</li>
+		<li>Check Connected Clip and enter the passage in Caption Text.</li>
+		<li>Choose Play Selection to review the passage.</li>
+		<li>Choose Add Caption.</li>
+	</ol>
+	<p>Add Caption places the draft at the marked times and clears In and Out. Repeat for each passage.</p>
+	<p>Use Insert Caption Description to add a music description, a sound description, or lyrics marks.</p>
 
-    <h2>Finalize written captions</h2>
-    <ol>
-        <li>Finish marking and writing the spoken passages you want to caption.</li>
-        <li>Choose Timeline &gt; Captions &gt; Finalize Captions.</li>
-        <li>Review any passage Trimato leaves as a draft, adjust its text or marked times, and finalize again.</li>
-    </ol>
-    <p>Finalizing divides written passages into cues of up to two lines, preserving words, punctuation, and entered line breaks.</p>
-    <p>Cues use a reading rate of 160 words per minute and durations from 40 project frames through six seconds. Available space after the marked Out point can provide extra reading time, up to the next caption or the project end.</p>
-    <p>The results identify passages that need timing or text adjustments. Correct those passages and finalize again. Use Undo to reverse finalization in one step.</p>
+	<h2 id="connected-clip">Connect captions to clips</h2>
+	<p>Trimato selects a clip that overlaps the caption. Use Connected Clip to choose a different clip.</p>
+	<p>If you’re captioning a conversation, choose the clip containing the speaker’s dialogue. You can also connect captions to narration and other audio or video clips.</p>
+	<p>When a caption spans several clips on the same track, choose the group of clips or select an individual clip.</p>
 
-    <h2>Import a caption file</h2>
-    <p>Choose Import Files and select an SRT or WebVTT file. Imported cues join the Captions track at their supplied project times, ready for editing and export.</p>
+	<h2>Edit a caption</h2>
+	<p>Open a caption from Timeline Clips. Change the text, In Time, Out Time, or Connected Clip, then choose Update Caption.</p>
+	<p>Choose Set In at Playhead or Set Out at Playhead to use the current playhead position for either end of the caption.</p>
+	<p>Press Command-4 to return to Captioner in the Tool pane. Choose Cancel, press Escape, or choose File &gt; Close Captioner to close it.</p>
 
-<p><a href="saving-and-exporting.html">Include captions in an export or save a caption file.</a></p>
+	<h2 id="move-captions">Move captions</h2>
+	<p>Choose Move Playhead to Caption from a caption’s context menu in Timeline Clips to jump to the beginning of the caption.</p>
+	<p>To move a caption, position the playhead at its new start time and choose Move Caption to Playhead.</p>
+	<p>Select several captions and choose Move Selected Captions to Playhead to move them together while preserving the time between them.</p>
+
+	<h2>Finalize written captions</h2>
+	<p>Choose Timeline &gt; Captions &gt; Finalize Captions to divide written passages into timed captions of up to two lines each.</p>
+	<p>Trimato allows extra reading time after Out when there’s room before the next caption or the end of the project. If a passage remains a draft, adjust its text or timing and finalize again.</p>
+	<p>Finalizing preserves the words, punctuation, and line breaks you entered. Each caption follows the clip it belongs to. Use Undo to reverse finalization in one step.</p>
+	<p>Trimato uses a reading rate of 160 words per minute. Each caption lasts at least 40 project frames and up to six seconds.</p>
+
+	<h2>Import a caption file</h2>
+	<p>Choose Import Files and select an SRT or WebVTT file timed to your project. The captions appear on the Captions track at the times in the file.</p>
+
+	<h2 id="linked-captions">Edit a caption file outside Trimato</h2>
+	<p>Choose Show in Finder from the caption file’s context menu in Project Source. Open the file in your preferred text editor and save your changes.</p>
+	<p>Trimato updates the linked captions when the file changes.</p>
+	<p>If you’ve edited the same caption in both places, choose Review Caption Changes to compare the two versions. Choose Keep Project Caption or Use File Caption.</p>
+	<p>Choose Detach from Source to continue editing the captions independently of the original file.</p>
+
+	<p><a href="timeline-editing.html#connected-captions">Edit clips with connected captions.</a></p>
+	<p><a href="saving-and-exporting.html#export-captions">Include captions in an export or save a caption file.</a></p>
 </main>
 </body>
 </html>
