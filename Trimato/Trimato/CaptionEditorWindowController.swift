@@ -60,9 +60,10 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 			review: row, remaining: report.rows.count - index,
 			playhead: { [weak controller] in controller?.timelinePlayhead ?? .zero },
 			limit: { [weak controller] in controller?.project.nonCaptionDuration ?? .zero },
-			save: { [weak controller] text, range in
+			controller: controller,
+			save: { [weak controller] text, range, ids in
 				try controller?.addReviewedCaption(CaptionCue(start: range.start, end: range.end, text: text,
-					identifier: issue.identifier, webVTTSettings: issue.settings))
+					identifier: issue.identifier, webVTTSettings: issue.settings), connectedTo: ids)
 			},
 			play: { [weak controller] range in controller?.playCaptionRange(range) },
 			finished: { [weak self] in self?.finish() }
@@ -109,7 +110,8 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
                 range: range,
 				playhead: { [weak controller] in controller?.timelinePlayhead ?? .zero },
 				limit: { [weak controller] in controller?.project.nonCaptionDuration ?? .zero },
-				save: { [weak controller] text, edited in
+				controller: controller,
+				save: { [weak controller] text, edited, ids in
                     guard let controller else { return }
 					if var cue {
 						guard controller.project.captionCue(id: cue.id) == cue else {
@@ -118,9 +120,9 @@ final class CaptionEditorWindowCoordinator: ObservableObject {
 						cue.text = text
 						cue.start = edited.start
 						cue.end = edited.end
-                        try controller.updateCaptionCue(cue)
+                        try controller.updateCaptionCue(cue, connectedTo: ids)
                     } else {
-						_ = try controller.addCaptionCue(start: edited.start, end: edited.end, text: text)
+						_ = try controller.addCaptionCue(start: edited.start, end: edited.end, text: text, connectedTo: ids)
                         controller.clearCaptionMarkers()
                     }
                 },
@@ -178,17 +180,53 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
 	var advanceReview: (() -> Void)?
 	private let playhead: () -> ProjectTime
 	private let limit: () -> ProjectTime
-	@Published var start: Boundary
-	@Published var end: Boundary
+	@Published var start: Boundary { didSet { refreshOptions() } }
+	@Published var end: Boundary { didSet { refreshOptions() } }
     let actionTitle: String
     @Published var text: String
     @Published private(set) var errorMessage: String?
     var closeAction: (() -> Void)?
 
     private let initialText: String
-	private let saveAction: (String, ProjectTimeRange) throws -> Void
+	private let saveAction: (String, ProjectTimeRange, [UUID]) throws -> Void
+	private weak var controller: ProjectController?
+	private var updates: AnyCancellable?
+	private var initialConnection: [UUID] = []
+	@Published private var chosenConnection: [UUID]?
+
+	@Published private(set) var options: [CaptionConnectionOption] = []
+	private var savedConnection: [UUID]?
+
+	private func refreshOptions() {
+		let range = try? validatedRange()
+		let next = range.flatMap { controller?.project.captionOptions(in: $0) } ?? []
+		if options != next { options = next }
+	}
+
+	var connection: [UUID] {
+		get {
+			guard let controller else { return [] }
+			return controller.project.captionConnection(options: options, preferring: chosenConnection ?? savedConnection)
+		}
+		set {
+			chosenConnection = newValue
+			errorMessage = nil
+		}
+	}
 	private let playAction: (ProjectTimeRange) -> Void
     private var finishedAction: (() -> Void)?
+
+	convenience init(
+		cue: CaptionCue?, range: ProjectTimeRange,
+		review: CaptionImportReport.Row? = nil, remaining: Int = 0,
+		playhead: @escaping () -> ProjectTime = { .zero },
+		limit: @escaping () -> ProjectTime = { ProjectTime(seconds: 359_999_999) },
+		save: @escaping (String, ProjectTimeRange) throws -> Void,
+		play: @escaping (ProjectTimeRange) -> Void, finished: @escaping () -> Void
+	) {
+		self.init(cue: cue, range: range, review: review, remaining: remaining, playhead: playhead,
+			limit: limit, controller: nil, save: { text, range, _ in try save(text, range) }, play: play, finished: finished)
+	}
 
     init(
         cue: CaptionCue?,
@@ -196,7 +234,8 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
 		review: CaptionImportReport.Row? = nil, remaining: Int = 0,
 		playhead: @escaping () -> ProjectTime = { .zero },
 		limit: @escaping () -> ProjectTime = { ProjectTime(seconds: 359_999_999) },
-		save: @escaping (String, ProjectTimeRange) throws -> Void,
+		controller: ProjectController?,
+		save: @escaping (String, ProjectTimeRange, [UUID]) throws -> Void,
 		play: @escaping (ProjectTimeRange) -> Void,
         finished: @escaping () -> Void
     ) {
@@ -225,6 +264,12 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
         saveAction = save
         playAction = play
         finishedAction = finished
+		self.controller = controller
+		savedConnection = cue.flatMap { controller?.project.captionConnections[$0.id] }
+		refreshOptions()
+		initialConnection = connection
+		updates = controller?.document.objectWillChange.receive(on: RunLoop.main)
+			.sink { [weak self] in self?.refreshOptions() }
     }
 
     var canSave: Bool {
@@ -235,7 +280,7 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
 		func changed(_ current: Boundary, _ initial: Boundary) -> Bool {
 			current.value != initial.value || (current.value == nil && current.input != initial.input)
 		}
-		return text != initialText || changed(start, initialStart) || changed(end, initialEnd)
+		return (chosenConnection != nil && connection != initialConnection) || text != initialText || changed(start, initialStart) || changed(end, initialEnd)
 	}
 
 	func validatedRange() throws -> ProjectTimeRange {
@@ -268,13 +313,19 @@ final class CaptionEditorWindowSession: ObservableObject, Identifiable {
 
     func saveForQuit() throws {
         guard canSave else { throw QuitDraftError(message: "Enter caption text before saving.") }
-		try saveAction(text, validatedRange())
+		let range = try validatedRange()
+		let selected = connection
+		refreshOptions()
+		guard connection == selected else {
+			throw QuitDraftError(message: "The timeline changed. Check Connected Clip before saving.")
+		}
+		try saveAction(text, range, selected)
     }
 
     func save() {
         guard canSave else { return }
         do {
-			try saveAction(text, validatedRange())
+			try saveForQuit()
 			(advanceReview ?? closeAction)?()
         } catch {
             errorMessage = error.localizedDescription
@@ -371,6 +422,16 @@ struct CaptionEditorView: View {
 			}
 			.onChange(of: session.start) { _, _ in session.dismissError() }
 			.onChange(of: session.end) { _, _ in session.dismissError() }
+			Picker("Connected Clip", selection: $session.connection) {
+				if session.options.isEmpty {
+					Text("No Overlapping Clip").tag([UUID]())
+				}
+				ForEach(session.options) { option in
+					Text(option.label).tag(option.id)
+				}
+			}
+			.pickerStyle(.menu)
+			.disabled(session.options.isEmpty)
 			Button("Move Caption to Playhead", action: session.moveToPlayhead)
 			LabeledContent("Caption Text") {
 				TextEditor(text: $session.text)
@@ -401,7 +462,7 @@ struct CaptionEditorView: View {
         }
         .padding(EditorTheme.dialogPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-		.pendingQuitDraft([session.text, session.start.input, session.end.input], pending: session.hasPendingQuitEdits,
+		.pendingQuitDraft([session.text, session.start.input, session.end.input, session.connection.map(\.uuidString).joined()], pending: session.hasPendingQuitEdits,
 			validate: {
 				guard session.canSave else { throw QuitDraftError(message: "Enter caption text before saving.") }
 				_ = try session.validatedRange()

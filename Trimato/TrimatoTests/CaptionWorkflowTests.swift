@@ -42,7 +42,8 @@ struct CaptionWorkflowTests {
 
     @Test func captionControlsUseNativeOrderAndQualifiedTimecodes() async throws {
         let range = ProjectTimeRange(start: ProjectTime(seconds: 2), duration: ProjectTime(seconds: 3))
-		let session = CaptionEditorWindowSession(cue: nil, range: range, save: { _, _ in }, play: { _ in }, finished: {})
+		let owner = controller()
+		let session = CaptionEditorWindowSession(cue: nil, range: range, controller: owner, save: { _, _, _ in }, play: { _ in }, finished: {})
         session.text = "A caption for review."
 		let host = NSHostingView(rootView: CaptionEditorView(session: session, focusRevision: 0, cancel: {}).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 520),
@@ -68,6 +69,7 @@ struct CaptionWorkflowTests {
         let names = controls.map { item in
             let role = accessibilityAttribute(item, "accessibilityRole") as? String
             if role == "AXTextArea" { return "AXTextArea" }
+			if role == "AXPopUpButton" { return accessibilityAttribute(item, "accessibilityValue") as? String ?? "" }
             // SwiftUI's menu title is unavailable through this in-process AX reader.
             // Its native role still verifies its position between text and playback.
             if role == "AXMenuButton" { return "AXMenuButton" }
@@ -76,7 +78,7 @@ struct CaptionWorkflowTests {
                 ?? (accessibilityAttribute(item, "accessibilityValue") as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? ""
         }
-		#expect(names == ["Set In at Playhead", "Set Out at Playhead", "Move Caption to Playhead", "AXTextArea", "AXMenuButton", "Play Selection", "Cancel", "Add Caption", "Help"])
+		#expect(names == ["Set In at Playhead", "Set Out at Playhead", "Primary Video, Picture", "Move Caption to Playhead", "AXTextArea", "AXMenuButton", "Play Selection", "Cancel", "Add Caption", "Help"])
         #expect(host.fittingSize.width <= 441)
     }
 

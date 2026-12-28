@@ -1051,7 +1051,7 @@ final class ProjectController: ObservableObject {
         }
     }
 
-	func addReviewedCaption(_ cue: CaptionCue) throws {
+	func addReviewedCaption(_ cue: CaptionCue, connectedTo ids: [UUID]? = nil) throws {
 		let validated = try cue.validated()
 		guard validated.end <= project.nonCaptionDuration else {
 			throw CaptionFileError.invalidCue("Set Out at or before the end of the project media.")
@@ -1061,15 +1061,21 @@ final class ProjectController: ObservableObject {
 			announce("Skipped 1 duplicate caption.")
 			return
 		}
-		try mutateProjectThrowing(actionName: "Add Caption") { try $0.addCaptionCues([validated]) }
+		try mutateProjectThrowing(actionName: "Add Caption") {
+			try $0.addCaptionCues([validated])
+			$0.connectCaption(validated, to: ids)
+		}
 	}
 
-    func addCaptionCue(start: ProjectTime, end: ProjectTime, text: String) throws -> UUID {
+    func addCaptionCue(start: ProjectTime, end: ProjectTime, text: String, connectedTo ids: [UUID]? = nil) throws -> UUID {
         let cue = try CaptionCue(start: start, end: end, text: text, isDraft: true).validated()
         guard end <= project.nonCaptionDuration else {
             throw CaptionFileError.invalidCue("The caption ends after the project media.")
         }
-        try mutateProjectThrowing(actionName: "Add Caption") { try $0.addCaptionCues([cue]) }
+        try mutateProjectThrowing(actionName: "Add Caption") {
+			try $0.addCaptionCues([cue])
+			$0.connectCaption(cue, to: ids)
+		}
         activeTimelineTrackID = project.captionTrack?.id
         selection = .project
         selectedCaptionCueID = cue.id
@@ -1088,7 +1094,7 @@ final class ProjectController: ObservableObject {
         do {
             if result.changed {
                 try mutateProjectThrowing(actionName: "Finalize Captions") {
-                    try $0.replaceCaptionCues(result.cues)
+                    try $0.replaceFinalizedCaptions(result.cues)
                 }
             }
             activeTimelineTrackID = project.captionTrack?.id
@@ -1124,11 +1130,14 @@ final class ProjectController: ObservableObject {
         requestTimelineFocusRestore(to: .caption(cueID))
     }
 
-    func updateCaptionCue(_ cue: CaptionCue) throws {
+    func updateCaptionCue(_ cue: CaptionCue, connectedTo ids: [UUID]? = nil) throws {
         guard cue.end <= project.nonCaptionDuration else {
             throw CaptionFileError.invalidCue("The caption ends after the project media.")
         }
-        try mutateProjectThrowing(actionName: "Update Caption") { try $0.updateCaptionCue(cue) }
+        try mutateProjectThrowing(actionName: "Update Caption") {
+			try $0.updateCaptionCue(cue)
+			$0.connectCaption(cue, to: ids)
+		}
         selection = .project
         selectedCaptionCueID = cue.id
     }

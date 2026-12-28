@@ -209,6 +209,128 @@ private struct CaptionMenuHost: View {
 		print("PASS transfer closes only matching unchanged untitled board after workspace success")
 	}
 
+	static func checkCaptioner(asset: MediaAssetRecord, input: URL) async throws {
+		var project = TrimatoProject()
+		project.media = [asset]
+		let ranges = [SourceSegment(sourceRange: ProjectTimeRange(span(0,3)))]
+		let ids = try (0..<3).map { _ in try project.append(asset: asset, segments: ranges) }
+		let voice = TimelineClip(assetID: asset.id, name: "Introduction", segments: ranges, timelineStart: t(3))
+		project.tracks.append(TimelineTrack(name: "Voicer", kind: .audio, clips: [voice]))
+		let controller = ProjectController(document: ProjectDocument(project: project), postAccessibilityNotification: { _,_,_ in })
+		let player = ProjectPlayerViewModel(announcementHandler: { _ in })
+		player.player.isMuted = true
+		controller.installProjectPlayer(player)
+		player.prepare(project: project, mediaURLs: [asset.id: input])
+		defer { player.cancelPreparation() }
+		for _ in 0..<2000 where !player.canControlPlayback { try await Task.sleep(for: .milliseconds(5)) }
+		let pane = CaptionEditorWindowCoordinator(controller: controller)
+		func seek(_ time: Double) async throws {
+			let ok = await withCheckedContinuation { continuation in
+				player.jump(to: time) { continuation.resume(returning: $0) }
+			}
+			guard ok else { throw ExportProblem("Captioner could not seek to \(time)") }
+		}
+		for i in 0..<3 {
+			try await seek(Double(i * 3) + 0.5)
+			player.markIn()
+			try await seek(Double(i * 3) + 2.5)
+			player.markOut()
+			pane.openNew()
+			guard let session = pane.activeSession, session.connection == [ids[i]] else {
+				throw ExportProblem("Unexpected initial Captioner connection at \(i)")
+			}
+			session.text = "Part \(i)"
+			if i == 1 {
+				guard session.options.contains(where: { $0.label == "Voicer, Introduction" }) else {
+					throw ExportProblem("Missing alternate clip")
+				}
+				try await checkCaptionPicker(session)
+			}
+			session.save()
+			guard session.errorMessage == nil, pane.activeSession == nil else { throw ExportProblem("Captioner save failed") }
+		}
+		let middle = controller.project.captionTrack!.sortedCaptionCues[1]
+		pane.open(cue: middle)
+		let draft = pane.activeSession!
+		draft.connection = [voice.id]
+		precondition(draft.hasPendingQuitEdits)
+		draft.cancel()
+		precondition(controller.project.captionConnections[middle.id] == [ids[1]])
+		pane.open(cue: middle)
+		pane.activeSession!.connection = [voice.id]
+		pane.activeSession!.save()
+		pane.open(cue: middle)
+		precondition(pane.activeSession!.connection == [voice.id])
+		pane.activeSession!.start = .init(t(6.5))
+		pane.activeSession!.end = .init(t(8.5))
+		precondition(pane.activeSession!.connection == [ids[2]])
+		pane.activeSession!.cancel()
+		controller.finalizeCaptions()
+		let saved = try JSONDecoder().decode(TrimatoProject.self, from: JSONEncoder().encode(controller.project))
+		let cues = saved.captionTrack!.sortedCaptionCues
+		guard cues.count == 3, cues.allSatisfy({ !$0.isDraft }), saved.captionConnections[middle.id] == [voice.id] else {
+			throw ExportProblem("Finalization lost the selected connection")
+		}
+		let reopened = ProjectController(document: ProjectDocument(project: saved), postAccessibilityNotification: { _,_,_ in })
+		let undo = UndoManager()
+		undo.groupsByEvent = false
+		reopened.installUndoManager(undo)
+		func remove(_ id: UUID) {
+			undo.beginUndoGrouping()
+			reopened.deleteTimelineClip(id: id, selecting: .project)
+			undo.endUndoGrouping()
+		}
+		remove(voice.id)
+		precondition(reopened.project.captionCue(id: middle.id) == nil)
+		undo.undo()
+		precondition(reopened.project.captionConnections[middle.id] == [voice.id])
+		remove(ids[1])
+		precondition(reopened.project.captionCue(id: middle.id) == cues[1])
+		precondition(reopened.project.captionCue(id: cues[2].id)?.start == cues[2].start - t(3))
+		undo.undo()
+		undo.beginUndoGrouping()
+		try reopened.updateCaptionCue(cues[1], connectedTo: [ids[1]])
+		undo.endUndoGrouping()
+		remove(ids[1])
+		let remaining = reopened.project.captionTrack!.sortedCaptionCues
+		precondition(remaining.count == 2 && remaining[0] == cues[0] && remaining[1].start == cues[2].start - t(3))
+		undo.undo()
+		precondition(reopened.project.captionTrack?.sortedCaptionCues == cues)
+		undo.redo()
+		precondition(reopened.project.captionTrack?.sortedCaptionCues == remaining)
+		print("PASS Captioner creation, reconnect, cancel, finalize, reopen, timeline deletion, ripple, Undo and Redo", input.lastPathComponent)
+	}
+
+	static func checkCaptionPicker(_ session: CaptionEditorWindowSession) async throws {
+		let root = CaptionEditorView(session: session, focusRevision: 0, cancel: {}).environment(\.accessibilityEnabled, true)
+		let host = NSHostingView(rootView: root)
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		window.contentView = host
+		defer { window.close() }
+		host.layoutSubtreeIfNeeded()
+		try await Task.sleep(for: .milliseconds(250))
+		func read(_ obj: NSObject, _ key: String) -> Any? {
+			obj.responds(to: NSSelectorFromString(key)) ? obj.value(forKey: key) : nil
+		}
+		func tree(_ obj: NSObject) -> [NSObject] {
+			[obj] + ((read(obj, "accessibilityChildren") as? [NSObject]) ?? []).flatMap(tree)
+		}
+		let items = tree(host)
+		let roles = items.map { read($0, "accessibilityRole") as? String ?? "" }
+		guard let popup = roles.firstIndex(of: "AXPopUpButton"), let out = roles.lastIndex(of: "AXTextField"),
+			let text = roles.firstIndex(of: "AXTextArea"), out < popup, popup < text,
+			!window.isVisible, !NSApp.isActive else { throw ExportProblem("Captioner order \(roles)") }
+		let label = read(items[popup], "accessibilityLabel") as? String
+		let title = read(items[popup], "accessibilityTitleUIElement") as? NSObject
+		guard label == "Connected Clip" || title.flatMap({ read($0, "accessibilityValue") as? String }) == "Connected Clip" else {
+			throw ExportProblem("Missing Connected Clip label")
+		}
+		guard let value = read(items[popup], "accessibilityValue") as? String, value == session.options.first?.label,
+			host.fittingSize.width <= 441 else { throw ExportProblem("Unexpected Captioner value or width") }
+		print("PASS Captioner native picker label and order", value)
+	}
+
 	static func checkCreation(input: URL, guide: URL, audio: Bool) async throws {
 		let model = VideoPlayerViewModel(announcementHandler: { _ in })
 		model.player.isMuted = true
@@ -232,6 +354,7 @@ private struct CaptionMenuHost: View {
 		try await checkProgressWindow(model)
 		let plain = try await model.makeProjectFromCurrentClip()
 		precondition(plain.captionTrack == nil)
+		try await checkCaptioner(asset: plain.media[0], input: input)
 		await model.captions.load(guide)
 		let effect = ClipFilter(kind: audio ? .tone : .brightnessContrast)
 		let marked = try await model.makeProjectFromCurrentClip(filters: [effect])
@@ -343,6 +466,24 @@ private struct CaptionMenuHost: View {
 		let excerpt = [SourceSegment(sourceRange: ProjectTimeRange(span(30,40)))]
 		let first = try short.append(asset: source, segments: excerpt)
 		let second = try short.append(asset: source, segments: excerpt)
+		var layered = short
+		let narration = TimelineClip(assetID: source.id, name: "Narration", segments: excerpt)
+		layered.tracks.append(.init(name: "Voicer", kind: .audio, clips: [narration]))
+		let author = ProjectController(document: ProjectDocument(project: layered), postAccessibilityNotification: { _,_,_ in })
+		let passage = try author.addCaptionCue(start: t(1), end: t(9), text: "The first sentence. The second sentence.", connectedTo: [narration.id])
+		author.finalizeCaptions()
+		let parts = author.project.captionTrack!.sortedCaptionCues
+		guard parts.count >= 2, parts.first?.id == passage,
+			parts.allSatisfy({ author.project.captionConnections[$0.id] == [narration.id] }) else {
+			throw ExportProblem("Finalized passage lost its narration connection")
+		}
+		author.deleteTimelineClip(id: narration.id, selecting: .project)
+		precondition(author.project.captionTrack?.captionCues.isEmpty == true)
+		let across = try author.addCaptionCue(start: t(9), end: t(12), text: "Across the cut")
+		precondition(author.project.captionConnections[across] == [first, second])
+		author.deleteTimelineClip(id: first, selecting: .project)
+		precondition(author.project.captionCue(id: across)?.start == .zero && author.project.captionCue(id: across)?.end == t(2))
+		print("PASS Captioner split passage follows narration and cross-cut caption follows surviving clip")
 		let cue = CaptionCue(start: t(12), end: t(16), text: "Only on the second clip")
 		try short.addCaptionCues([cue])
 		let secondClip = short.timelineClip(id: second)!
