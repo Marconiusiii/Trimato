@@ -21,7 +21,11 @@ nonisolated enum VideoColorPolicy: String, Sendable {
 
     static func resolve(project: TrimatoProject, urls: [UUID: URL], preserveHDR: Bool) async throws -> Self {
         guard preserveHDR else { return .sdr }
+        // Still images are rendered to SDR movies by StillImageRenderer, and
+        // their URLs here point at the original JPEG/PNG, which AVFoundation
+        // can't open as a movie. Probing them failed export preparation.
         let ids = Set(project.tracks.filter { $0.kind == .video }.flatMap(\.clips).map(\.assetID))
+            .filter { project.asset(id: $0)?.image == nil }
         for id in ids {
             if let url = urls[id], try await resolve(asset: AVURLAsset(url: url), preserveHDR: true) == .hlg { return .hlg }
         }

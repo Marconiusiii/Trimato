@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import Foundation
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -936,6 +937,12 @@ final class ProjectController: ObservableObject {
                 policy = try await VideoColorPolicy.resolve(project: self.project, urls: urls,
 															preserveHDR: true)
 			} catch {
+				// Preparation fails before an Export Report exists, so record the
+				// underlying system error for diagnosis.
+				let failure = error as NSError
+				let underlying = failure.userInfo[NSUnderlyingErrorKey] as? NSError
+				Logger(subsystem: "com.marconius.trimato", category: "Export").error(
+					"Export preparation failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public); underlying \(underlying?.domain ?? "none", privacy: .public) \(underlying?.code ?? 0, privacy: .public)")
 				self.presentedError = .export(title: "Export Could Not Be Prepared", message: ExportFailure.message(error, context: .project))
                 return
             }
